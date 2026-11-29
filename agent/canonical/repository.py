@@ -31,9 +31,9 @@ from canonical.semantics import (
     cosine_similarity,
     market_is_compatible,
     request_semantic_profile,
-    semantic_key,
 )
 from canonical.website_evidence import trusted_website_evidence
+from territories.location_keys import market_key as canonical_market_key, market_key_aliases
 from business_attributes.repository import BusinessAttributeRepository, BusinessAttributeValue
 from business_attributes.source_payloads import (
     SOURCE_PAYLOAD_PREFIX,
@@ -1003,13 +1003,18 @@ class CanonicalRepository:
             source_input=source_input,
         ):
             return
-        market_key = resolution.market_key or semantic_key(business.geography) or "unknown"
+        market = resolution.market_key or business.geography
+        market_key = canonical_market_key(market) or "unknown"
         membership = self.session.scalar(
             select(BusinessNicheMembershipModel)
             .where(
                 BusinessNicheMembershipModel.business_id == business.id,
                 BusinessNicheMembershipModel.niche_id == resolution.niche_id,
-                BusinessNicheMembershipModel.market_key == market_key,
+                BusinessNicheMembershipModel.market_key.in_(market_key_aliases(market) or (market_key,)),
+            )
+            .order_by(
+                (BusinessNicheMembershipModel.market_key == market_key).desc(),
+                BusinessNicheMembershipModel.id,
             )
             .limit(1)
         )

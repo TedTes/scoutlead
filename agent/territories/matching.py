@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -23,7 +22,6 @@ from canonical.normalization import (
     normalize_phone,
     phone_from_raw,
 )
-from canonical.semantics import semantic_key
 from db.models import (
     BusinessAttributeModel,
     BusinessModel,
@@ -37,6 +35,7 @@ from shared.geospatial import haversine_distance_km_expression
 from shared.utils import utcnow
 from signal_validation.pitch_scope import pitch_scope_decision
 from seeding.batches import active_membership_condition, observation_is_quarantined
+from territories.location_keys import market_key_aliases
 from territories.opportunities import OPPORTUNITY_BY_KEY
 
 
@@ -945,29 +944,18 @@ class ProfileMatchService:
 
 
 def _profile_location_market_keys(profile) -> list[str]:
-    keys: list[str] = []
-    for location in profile.locations or []:
-        # Existing index memberships were stored with the city key (for
-        # example, ``toronto``), while canonical place selection stores the
-        # full label (``Toronto, Ontario, Canada``).  Keep both aliases so a
-        # saved search can read the shared index regardless of which version
-        # created the membership.
-        for value in (location.get("city"), location.get("label")):
-            text = str(value or "")
-            aliases = (
-                semantic_key(text),
-                semantic_key(
-                    "".join(
-                        character
-                        for character in unicodedata.normalize("NFKD", text)
-                        if not unicodedata.combining(character)
-                    )
-                ),
-            )
-            for key in aliases:
-                if key and key not in keys:
-                    keys.append(key)
-    return keys
+    return list(dict.fromkeys(
+        key
+        for location in profile.locations or []
+        for key in market_key_aliases(
+            location.get("label"),
+            city=location.get("city"),
+            country_code=location.get("country_code"),
+            region_code=location.get("region_code"),
+            region_name=location.get("region_name"),
+            include_legacy_city=True,
+        )
+    ))
 
 
 def _selected_profile_signals(profile) -> list[str]:

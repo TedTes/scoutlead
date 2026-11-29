@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
 from business_index.refresh import (
@@ -18,6 +18,7 @@ from business_index.scheduler import (
 from campaigns.service import CampaignService
 from campaigns.schemas import CampaignRead
 from db.models import (
+    BusinessIndexSegmentModel,
     BusinessNicheMembershipModel,
     NicheModel,
     QueueJobModel,
@@ -81,6 +82,33 @@ class EmptySourceRegistry:
             confidence=80,
             data=[],
         )
+
+
+def test_segment_reuses_legacy_abbreviation_and_uses_canonical_keys_for_new_rows() -> None:
+    engine = create_engine("sqlite:///:memory:")
+    create_database(engine)
+    session_factory = sessionmaker(bind=engine, expire_on_commit=False)
+    with session_factory() as session:
+        repo = BusinessIndexRepository(session)
+        created = repo.resolve_or_create_segment(
+            business_category="Law firms",
+            market_label="Toronto, ON, Canada",
+            source_plan=[],
+            target_business_count=25,
+        )
+        assert created.market_key == "toronto ontario canada"
+
+        created.market_key = "toronto on canada"
+        session.commit()
+        reused = repo.resolve_or_create_segment(
+            niche_id=created.niche_id,
+            business_category="Law firms",
+            market_label="Toronto, Ontario, Canada",
+            source_plan=[],
+            target_business_count=25,
+        )
+        assert reused.id == created.id
+        assert list(session.scalars(select(BusinessIndexSegmentModel.id))) == [created.id]
 
 
 def test_review_first_admin_job_blocks_scheduled_refresh_until_released() -> None:

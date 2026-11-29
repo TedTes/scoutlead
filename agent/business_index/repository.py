@@ -16,6 +16,7 @@ from db.models import (
 from niches.resolver import resolve_niche
 from seeding.batches import active_membership_condition
 from shared.utils import new_id, normalize_text, utcnow
+from territories.location_keys import market_key as canonical_market_key, market_key_aliases
 
 
 class BusinessIndexRepository:
@@ -53,12 +54,18 @@ class BusinessIndexRepository:
                 niche_id = resolution.niche_id
         elif self.session.get(NicheModel, niche_id) is None:
             raise ValueError(f"niche not found: {niche_id}")
-        market_key = semantic_key(market_label) or "unknown"
+        market_key = canonical_market_key(market_label) or "unknown"
         segment = self.session.scalar(
             select(BusinessIndexSegmentModel)
             .where(
                 BusinessIndexSegmentModel.niche_id == niche_id,
-                BusinessIndexSegmentModel.market_key == market_key,
+                BusinessIndexSegmentModel.market_key.in_(
+                    market_key_aliases(market_label) or (market_key,)
+                ),
+            )
+            .order_by(
+                (BusinessIndexSegmentModel.market_key == market_key).desc(),
+                BusinessIndexSegmentModel.id,
             )
             .limit(1)
         )
@@ -141,12 +148,18 @@ class BusinessIndexRepository:
         business_id: str,
         source_evidence_id: str | None,
     ) -> BusinessNicheMembershipModel:
+        market_key = canonical_market_key(segment.market_label or segment.market_key) or "unknown"
+        equivalent_keys = market_key_aliases(segment.market_label) or (market_key,)
         membership = self.session.scalar(
             select(BusinessNicheMembershipModel)
             .where(
                 BusinessNicheMembershipModel.business_id == business_id,
                 BusinessNicheMembershipModel.niche_id == segment.niche_id,
-                BusinessNicheMembershipModel.market_key == segment.market_key,
+                BusinessNicheMembershipModel.market_key.in_((*equivalent_keys, segment.market_key)),
+            )
+            .order_by(
+                (BusinessNicheMembershipModel.market_key == market_key).desc(),
+                BusinessNicheMembershipModel.id,
             )
             .limit(1)
         )
@@ -161,7 +174,7 @@ class BusinessIndexRepository:
                 id=new_id("bizniche"),
                 business_id=business_id,
                 niche_id=segment.niche_id,
-                market_key=segment.market_key,
+                market_key=market_key,
                 confidence=1.0,
                 evidence=[evidence],
                 first_seen_at=now,

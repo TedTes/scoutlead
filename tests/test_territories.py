@@ -644,7 +644,7 @@ def test_profile_source_expansion_can_queue_one_selected_city() -> None:
             openstreetmap_enabled=True,
             apify_sources=[],
             source_recipes=[],
-            market_keys={"ottawa ontario canada"},
+            market_keys={"ottawa on canada"},
         )
 
         segments = list(session.scalars(select(BusinessIndexSegmentModel)))
@@ -856,20 +856,84 @@ def test_multi_city_profile_matches_legacy_city_market_keys() -> None:
                 "label": "Toronto, Ontario, Canada",
             },
             {
-                "city": "Montréal",
-                "label": "Montréal, Quebec, Canada",
+                "city": "Montreal",
+                "label": "Montreal, Quebec, Canada",
             },
         ]
     )
 
-    assert _profile_location_market_keys(profile) == [
+    assert set(_profile_location_market_keys(profile)) >= {
         "toronto",
         "toronto ontario canada",
+        "toronto on canada",
+        "toronto on",
         "montr al",
         "montreal",
         "montr al quebec canada",
         "montreal quebec canada",
-    ]
+        "montreal qc canada",
+        "montr al qu bec canada",
+    }
+
+
+def test_saved_city_search_recovers_legacy_keys_without_mixing_regions() -> None:
+    with _session_factory()() as session:
+        offer = _offer(session, workspace_id="workspace:first")
+        niche = _niche(session, slug="law_firms", label="Law firms")
+        now = utcnow()
+        for name, stored_key in (
+            ("Toronto Law", "toronto on canada"),
+            ("Illinois Law", "springfield il us"),
+            ("Massachusetts Law", "springfield massachusetts united states"),
+            ("Unqualified Springfield Law", "springfield"),
+        ):
+            business = BusinessModel(
+                id=new_id("business"),
+                display_name=name,
+                normalized_name=name.lower(),
+                market_key=stored_key,
+                website_url=f"https://{name.lower().replace(' ', '-')}.example",
+                first_seen_at=now,
+                last_seen_at=now,
+            )
+            session.add(business)
+            session.add(BusinessNicheMembershipModel(
+                id=new_id("bizniche"),
+                business=business,
+                niche_id=niche.id,
+                market_key=stored_key,
+                evidence=[],
+                first_seen_at=now,
+                last_seen_at=now,
+            ))
+        session.commit()
+        profile = TerritoryService(session, workspace_id="workspace:first").create_profile(
+            ProfileCreate(
+                product_id=offer.id,
+                niche_id=niche.id,
+                customer_kind="both",
+                markets=[
+                    {
+                        "city": "Toronto", "place_label": "Toronto, Ontario, Canada",
+                        "place_provider": "geonames", "place_external_id": "geonames:6167865",
+                        "country_code": "ca", "region_code": "08", "region_name": "Ontario",
+                        "latitude": 43.70643, "longitude": -79.39864,
+                    },
+                    {
+                        "city": "Springfield",
+                        "place_label": "Springfield, Illinois, United States",
+                        "place_provider": "geonames", "place_external_id": "geonames:4250542",
+                        "country_code": "us", "region_code": "IL", "region_name": "Illinois",
+                        "latitude": 39.8017, "longitude": -89.6437,
+                    },
+                ],
+                services=[],
+                exclude=[],
+            )
+        )
+        matches = ProfileMatchService(session).match(profile=profile, niche_ids=[niche.id], limit=25)
+
+        assert {result["title"] for result in matches} == {"Toronto Law", "Illinois Law"}
 
 
 def test_profile_rejects_more_than_five_cities() -> None:

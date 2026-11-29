@@ -24,6 +24,7 @@ from products.repository import DEFAULT_WORKSPACE_ID, ProductRepository
 from shared.errors import NotFoundError, ValidationError
 from shared.utils import new_id, normalize_text, utcnow
 from territories.geocoding import GeocodedMarket, MarketGeocoder
+from territories.location_keys import market_key as canonical_market_key
 from territories.repository import TerritoryRepository
 from territories.opportunities import (
     normalize_opportunity_keys,
@@ -62,7 +63,7 @@ class TerritoryService:
             request.request,
             default_market=product.target_geography,
         )
-        market_key = semantic_key(market_label) or "unknown"
+        market_key = canonical_market_key(market_label) or "unknown"
         source_inputs = {
             "query": request.request,
             "source_request_intent": {
@@ -168,7 +169,7 @@ class TerritoryService:
             update={
                 "niche_slug": niche.slug,
                 "niche_label": niche.label,
-                "market_key": semantic_key(data.market_key) or "unknown",
+                "market_key": canonical_market_key(data.market_key) or "unknown",
                 "city": normalize_text(data.city or data.market_key),
                 "place_label": normalize_text(data.place_label or data.city or data.market_key),
                 "latitude": coordinates[0],
@@ -300,7 +301,13 @@ class TerritoryService:
                 niche_slug=niche.slug,
                 niche_label=niche.label,
                 niche_category=niche.category,
-                market_key=place_label,
+                market_key=canonical_market_key(
+                    place_label,
+                    city=primary_market.city or city,
+                    country_code=country_code,
+                    region_code=primary_market.region_code,
+                    region_name=primary_market.region_name,
+                ) or place_label,
                 city=city,
                 place_label=resolved_market.label,
                 place_provider=resolved_market.provider,
@@ -593,7 +600,13 @@ class TerritoryService:
                 "country_code": primary["country_code"],
                 "latitude": primary["latitude"],
                 "longitude": primary["longitude"],
-                "market_key": semantic_key(primary["label"]) or model.market_key,
+                "market_key": canonical_market_key(
+                    primary["label"],
+                    city=primary["city"],
+                    country_code=primary["country_code"],
+                    region_code=primary["region_code"],
+                    region_name=primary["region_name"],
+                ) or model.market_key,
             })
         if "niche_id" in values:
             niche = self.session.get(NicheModel, values["niche_id"])
@@ -641,7 +654,7 @@ class TerritoryService:
                 "country_code": country_code,
                 "latitude": resolved_market.latitude,
                 "longitude": resolved_market.longitude,
-                "market_key": semantic_key(resolved_market.label) or model.market_key,
+                "market_key": canonical_market_key(resolved_market.label) or model.market_key,
             })
         if "signal_keys" in values:
             values["signal_keys"] = _clean_profile_keys(values["signal_keys"])

@@ -5,7 +5,6 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from business_index.repository import BusinessIndexRepository
-from canonical.semantics import semantic_key
 from db.models import TerritoryModel
 from job_queue.service import QueueService
 from products.repository import ProductRepository
@@ -13,6 +12,7 @@ from products.schemas import ProductRead
 from source_requests.compiler import SourceRequestCompiler
 from source_requests.schemas import SourceRequestCreate, SourceRequestIntent
 from source_providers.registry import SourceProviderRegistry
+from territories.location_keys import market_key
 
 
 def enqueue_profile_source_expansion(
@@ -61,10 +61,11 @@ def enqueue_profile_source_expansion(
         )
     ) or [profile.city]
     if market_keys is not None:
+        selected_keys = {market_key(key) for key in market_keys}
         market_labels = [
             market_label
             for market_label in market_labels
-            if semantic_key(market_label) in market_keys
+            if market_key(market_label) in selected_keys
         ]
     segment_ids: list[str] = []
     for market_label in market_labels:

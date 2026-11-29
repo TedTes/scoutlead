@@ -11,6 +11,7 @@ from canonical.normalization import (
     query_from_source_input,
 )
 from shared.utils import normalize_text, safe_json_loads
+from territories.location_keys import market_key
 
 
 @dataclass(frozen=True)
@@ -66,7 +67,7 @@ def business_semantic_profile(
     ]
     return SemanticProfile(
         category_key=semantic_key(category or query),
-        market_key=semantic_key(market or geography),
+        market_key=market_key(market or geography),
         text=_join_parts(parts),
     )
 
@@ -101,7 +102,7 @@ def request_semantic_profile(
     ]
     return SemanticProfile(
         category_key=semantic_key(category or query),
-        market_key=semantic_key(market),
+        market_key=market_key(market),
         text=_join_parts(parts),
     )
 

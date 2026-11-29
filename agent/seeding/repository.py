@@ -9,7 +9,6 @@ from sqlalchemy.orm import Session
 from agents.embeddings import EmbeddingClient
 from canonical.normalization import normalize_business_name, normalize_domain, normalize_phone
 from canonical.repository import CanonicalLeadLink, CanonicalRepository
-from canonical.semantics import semantic_key
 from business_attributes.source_payloads import SOURCE_PAYLOAD_PREFIX
 from db.models import (
     BusinessModel,
@@ -21,6 +20,7 @@ from db.models import (
 from niches.catalog import search_config_for_slug
 from seeding.schemas import BusinessSeedInput
 from shared.utils import normalize_text, new_id, utcnow
+from territories.location_keys import market_key as canonical_market_key, market_key_aliases
 
 
 class BusinessSeedRepository:
@@ -136,13 +136,18 @@ class BusinessSeedRepository:
         source_evidence_id: str | None,
     ) -> BusinessNicheMembershipModel:
         now = utcnow()
-        market_key = _seed_market_key(seed)
+        market = seed.seed_market or seed.geography
+        market_key = canonical_market_key(market) or "unknown"
         membership = self.session.scalar(
             select(BusinessNicheMembershipModel)
             .where(
                 BusinessNicheMembershipModel.business_id == business_id,
                 BusinessNicheMembershipModel.niche_id == niche_id,
-                BusinessNicheMembershipModel.market_key == market_key,
+                BusinessNicheMembershipModel.market_key.in_(market_key_aliases(market) or (market_key,)),
+            )
+            .order_by(
+                (BusinessNicheMembershipModel.market_key == market_key).desc(),
+                BusinessNicheMembershipModel.id,
             )
             .limit(1)
         )
@@ -249,10 +254,6 @@ def _niche_slug(value: str | None) -> str:
 def _niche_label(value: str | None) -> str:
     slug = _niche_slug(value)
     return " ".join(part.capitalize() for part in slug.split("_") if part) or "Uncategorized"
-
-
-def _seed_market_key(seed: BusinessSeedInput) -> str:
-    return semantic_key(seed.seed_market or seed.geography) or "unknown"
 
 
 def _membership_evidence(
