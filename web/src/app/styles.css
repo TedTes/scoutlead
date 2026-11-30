@@ -353,6 +353,38 @@
   width: auto;
 }
 
+.lead-vetting {
+  background: #fff;
+  border: 1px solid #d9e0e6;
+  border-radius: 8px;
+  margin-bottom: 10px;
+  padding: 10px 14px;
+}
+
+.lead-vetting summary {
+  cursor: pointer;
+}
+
+.lead-vetting ul {
+  list-style: none;
+  margin: 10px 0 0;
+  max-height: 240px;
+  overflow: auto;
+  padding: 0;
+}
+
+.lead-vetting li {
+  border-top: 1px solid #e4e8ec;
+  padding: 8px 0;
+}
+
+.lead-vetting li span,
+.lead-vetting li p {
+  color: #596575;
+  display: block;
+  margin: 3px 0 0;
+}
+
 .outreach-input-evidence,
 .outreach-input-form,
 .generated-proposal-summary,

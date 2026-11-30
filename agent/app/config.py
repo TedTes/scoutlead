@@ -153,6 +153,9 @@ class Settings(BaseSettings):
     demo_cloudflare_publish_token: str | None = None
     demo_cloudflare_d1_id: str | None = None
     demo_cloudflare_d1_read_token: str | None = None
+    demo_vetting_audience_id: str | None = None
+    demo_vetting_daily_limit: int = Field(default=5, ge=1, le=20)
+    demo_vetting_capture_enabled: bool = False
     llm_timeout_seconds: float = Field(default=60.0, gt=0)
     llm_max_attempts: int = Field(default=3, ge=1, le=6)
 

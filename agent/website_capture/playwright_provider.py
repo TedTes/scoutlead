@@ -24,9 +24,11 @@ class PlaywrightBrowserCapture:
         *,
         timeout_seconds: float = 25.0,
         max_screenshot_height: int = 8000,
+        viewport_only: bool = False,
     ) -> None:
         self.timeout_ms = max(1, round(timeout_seconds * 1000))
         self.max_screenshot_height = max(844, max_screenshot_height)
+        self.viewport_only = viewport_only
 
     def capture(self, url: str) -> WebsiteCaptureResult:
         _require_public_http_url(url)
@@ -51,9 +53,13 @@ class PlaywrightBrowserCapture:
                         device_scale_factor=1,
                         ignore_https_errors=True,
                         java_script_enabled=True,
+                        service_workers="block" if self.viewport_only else "allow",
                     )
                     try:
-                        context.route("**/*", _safe_route)
+                        context.route(
+                            "**/*",
+                            _read_only_route if self.viewport_only else _safe_route,
+                        )
                         page = context.new_page()
                         response = page.goto(
                             url,
@@ -70,7 +76,9 @@ class PlaywrightBrowserCapture:
                         metrics = _page_metrics(page)
                         metrics["status_code"] = response.status if response else None
                         screenshot = page.screenshot(
-                            full_page=bool(metrics["document_height"] <= self.max_screenshot_height),
+                            full_page=not self.viewport_only and bool(
+                                metrics["document_height"] <= self.max_screenshot_height
+                            ),
                             type="png",
                         )
                         captures.append(
@@ -168,6 +176,13 @@ def _safe_route(route, request) -> None:
         route.abort("blockedbyclient")
         return
     route.continue_()
+
+
+def _read_only_route(route, request) -> None:
+    if request.method not in {"GET", "HEAD"}:
+        route.abort("blockedbyclient")
+        return
+    _safe_route(route, request)
 
 
 def _require_public_http_url(url: str) -> None:

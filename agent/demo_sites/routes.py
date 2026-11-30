@@ -4,10 +4,24 @@ from fastapi import APIRouter, Depends
 
 from app.dependencies import AppServices, CurrentAuth, DbSession, get_services
 from demo_sites.service import DemoAttachment, DemoRead, DemoVisit, LeadDemoService
+from demo_sites.vetting import VetReview, recent_reviews
+from db.models import TerritoryModel
+from shared.errors import NotFoundError
 
 
 router = APIRouter(prefix="/lead-demos", tags=["lead-demos"])
 Services = Annotated[AppServices, Depends(get_services)]
+
+
+@router.get("/vetting/{audience_id}", response_model=list[VetReview])
+def list_vetting(audience_id: str, session: DbSession, auth: CurrentAuth, services: Services):
+    settings = services.settings
+    if audience_id != settings.demo_vetting_audience_id:
+        return []
+    audience = session.get(TerritoryModel, audience_id)
+    if not audience or not auth.workspace_id or audience.workspace_id != auth.workspace_id:
+        raise NotFoundError("Saved search not found.")
+    return recent_reviews(session, audience_id)
 
 
 @router.get("/{lead_id}", response_model=DemoRead)

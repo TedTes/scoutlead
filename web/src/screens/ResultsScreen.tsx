@@ -32,7 +32,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AudienceProfileScreen } from "./AudienceProfileScreen";
-import { DemoVisitActivity, LeadDemoPanel } from "../components/LeadDemoPanel";
+import { DemoVisitActivity, LeadDemoPanel, LeadVettingReview } from "../components/LeadDemoPanel";
 import { searchIntentFromRun } from "../components/SearchIntentChips";
 import { BusinessSelectionList, ExportBusinessesDialog, Modal, useBusinessSelection, useToast } from "../shared-ui";
 import { dedupeContacts, useAppData } from "../state/app-data";
@@ -864,6 +864,10 @@ export function ResultsScreen({
 
       <div className={detailContact ? "results-body has-detail" : "results-body"}>
         <section className="lead-feed-pane" aria-label="Lead list">
+          {visibleProfileBatch && !leadListPending ? (
+            <LeadVettingReview key={visibleProfileBatch.audience.id}
+              api={territoryApi} audienceId={visibleProfileBatch.audience.id} />
+          ) : null}
           {leadListPending ? (
             <section
               className="lead-list-loading"

@@ -109,6 +109,7 @@ class QueueRepository:
                 QueueJobModel.type.in_([
                     JobType.SIGNAL_COLLECTION.value,
                     JobType.WEBSITE_CAPTURE.value,
+                    JobType.DEMO_VET.value,
                 ]),
                 20,
             ),

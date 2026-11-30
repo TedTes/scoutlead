@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import create_engine, func, select
@@ -19,6 +19,7 @@ from db.session import create_database
 from app.config import Settings
 from demo_sites.cloudflare import DemoCloudflare
 from demo_sites.service import DemoAttachment, LeadDemoService, build_demo
+from demo_sites.vetting import enqueue_nightly_vetting, recent_reviews, vet_business
 from job_queue.repository import QueueRepository
 from job_queue.schemas import JobType
 from db.models import QueueJobModel
@@ -571,6 +572,33 @@ def test_demo_drafts_are_tagged_after_generation_and_keep_other_channels() -> No
         assert f"{proof}?r=i" in regenerated.instagram.initial
         assert regenerated.sms == drafts.sms
         assert regenerated.email == drafts.email
+
+
+def test_nightly_vetting_is_deduplicated_and_does_not_shortlist(monkeypatch) -> None:
+    now = datetime(2026, 11, 30, 8, tzinfo=timezone.utc)
+    monkeypatch.setattr("demo_sites.vetting.utcnow", lambda: now)
+    with _session_factory()() as session:
+        result = _seed_result(session, confirmed=True)
+        lead = session.get(LeadModel, result.outreach_lead_id)
+        lead.shortlisted_at = None
+        result.outreach_lead_id = None
+        session.commit()
+        settings = Settings(
+            _env_file=None, demo_workspace_id="workspace:first",
+            demo_vetting_audience_id=result.audience_id, demo_vetting_daily_limit=1,
+        )
+        enqueue_nightly_vetting(session, settings, now)
+        enqueue_nightly_vetting(session, settings, now)
+        assert session.scalar(select(func.count()).select_from(QueueJobModel)) == 1
+        queue = QueueRepository(session)
+        job = queue.claim_next()
+        vet_business(session, settings, _StructuredLLM(), job)
+        queue.complete(job.id)
+        review, = recent_reviews(session, result.audience_id)
+        assert review.business_id == result.business_id
+        assert review.recommendation == "insufficient_evidence"
+        assert not result.outreach_lead_id
+        assert not lead.shortlisted_at
 
 
 def test_explicit_generation_requires_configured_llm_provider() -> None:

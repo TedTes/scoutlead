@@ -433,6 +433,10 @@ export class ApiClient {
     return this.request<import("../types/domain").LeadDemo>(`/lead-demos/${leadId}`);
   }
 
+  listLeadVetting(audienceId: string) {
+    return this.request<import("../types/domain").VettingReview[]>(`/lead-demos/vetting/${audienceId}`);
+  }
+
   attachLeadDemo(leadId: string, url: string, features: string[]) {
     return this.request<import("../types/domain").LeadDemo>(`/lead-demos/${leadId}`, {
       method: "PUT", body: { url, features },

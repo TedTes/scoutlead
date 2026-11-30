@@ -257,6 +257,14 @@ export type DemoVisit = {
   seconds: number;
 };
 
+export type VettingReview = {
+  business_id: string;
+  business_name: string;
+  checked_at: string;
+  recommendation: "high_potential" | "pass" | "insufficient_evidence";
+  reason: string;
+};
+
 export type DiscoveryResult = {
   id: string;
   campaign_id: string;

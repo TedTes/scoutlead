@@ -22,6 +22,7 @@ from db.models import (
     TerritoryModel,
 )
 from demo_sites.service import build_demo
+from demo_sites.vetting import enqueue_nightly_vetting, vet_business
 from job_queue.repository import QueueRepository
 from job_queue.schemas import JobStatus, JobType
 from job_queue.service import QueueService
@@ -43,7 +44,7 @@ _last_business_index_scheduler_tick = 0.0
 _last_outcome_maintenance_date: date | None = None
 _last_evidence_expiry_tick = 0.0
 _last_signal_collection_tick = 0.0
-_last_demo_recovery_tick = 0.0
+_last_demo_vetting_tick = 0.0
 
 
 def run_once() -> bool:
@@ -210,6 +211,8 @@ def _execute_job(
         ).capture(str(job.payload["business_id"]))
     elif job.type == JobType.DEMO_BUILD.value:
         build_demo(session, services.settings, services.llm, job.id, str(job.payload["lead_id"]))
+    elif job.type == JobType.DEMO_VET.value:
+        vet_business(session, services.settings, services.llm, job)
     else:
         raise ValueError(f"unknown job type: {job.type}")
 
@@ -356,20 +359,22 @@ def _campaign_service(*, session: Session, services: AppServices) -> CampaignSer
 
 
 def _scheduler_tick(session: Session, services: AppServices) -> None:
-    global _last_demo_recovery_tick
+    global _last_demo_vetting_tick
     global _last_business_index_scheduler_tick
     global _last_evidence_expiry_tick
     global _last_signal_collection_tick
     global _last_outcome_maintenance_date, _last_territory_scheduler_tick
     now = monotonic()
     if (
-        services.settings.demo_build_enabled
-        and now - _last_demo_recovery_tick >= 300
+        (services.settings.demo_build_enabled or services.settings.demo_vetting_audience_id)
+        and now - _last_demo_vetting_tick >= 300
     ):
         QueueRepository(session).recover_stale_running(
-            stale_after_seconds=900, job_types=(JobType.DEMO_BUILD,),
+            stale_after_seconds=900, job_types=(JobType.DEMO_BUILD, JobType.DEMO_VET),
         )
-        _last_demo_recovery_tick = now
+        if getattr(services.llm, "provider", "missing") != "missing":
+            enqueue_nightly_vetting(session, services.settings, datetime.now(timezone.utc))
+        _last_demo_vetting_tick = now
     if (
         services.settings.business_index_scheduler_enabled
         and now - _last_business_index_scheduler_tick >= 60

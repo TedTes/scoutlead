@@ -1,7 +1,7 @@
 import { ExternalLink, RotateCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { ApiClient } from "../api/client";
-import type { DemoVisit, LeadDemo, OutreachDraftChannel, OutreachTemplate } from "../types/domain";
+import type { DemoVisit, LeadDemo, OutreachDraftChannel, OutreachTemplate, VettingReview } from "../types/domain";
 
 const channelOptions: { value: OutreachDraftChannel; label: string }[] = [
   { value: "sms", label: "Text" },
@@ -176,5 +176,38 @@ export function DemoVisitActivity({ api, leadId }: { api: ApiClient; leadId: str
         </ol>
       )}
     </section>
+  );
+}
+
+const recommendationLabels = {
+  high_potential: "High potential",
+  pass: "Low potential",
+  insufficient_evidence: "Insufficient evidence",
+};
+
+export function LeadVettingReview({ api, audienceId }: { api: ApiClient; audienceId: string }) {
+  const [reviews, setReviews] = useState<VettingReview[]>([]);
+  useEffect(() => {
+    let current = true;
+    void api.listLeadVetting(audienceId).then((items) => {
+      if (current) setReviews(items);
+    }).catch(() => undefined);
+    return () => { current = false; };
+  }, [api, audienceId]);
+  if (!reviews.length) return null;
+  const recommended = reviews.filter((review) => review.recommendation === "high_potential").length;
+  return (
+    <details className="lead-vetting">
+      <summary>Vetting pilot · {recommended} of {reviews.length} recommended</summary>
+      <ul>
+        {reviews.map((review) => (
+          <li key={review.business_id}>
+            <strong>{review.business_name}</strong>
+            <span>{recommendationLabels[review.recommendation]} · {new Date(review.checked_at).toLocaleDateString()}</span>
+            <p>{review.reason}</p>
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }

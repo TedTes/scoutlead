@@ -14,6 +14,7 @@ class JobType(StrEnum):
     SIGNAL_COLLECTION = "signal.collection"
     WEBSITE_CAPTURE = "website.capture"
     DEMO_BUILD = "demo.build"
+    DEMO_VET = "demo.vet"
 
 
 class JobStatus(StrEnum):

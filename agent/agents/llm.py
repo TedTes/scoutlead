@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from base64 import b64encode
 from time import sleep
 from typing import Any, Callable, Protocol, TypeVar
 
@@ -275,8 +276,24 @@ class AnthropicStructuredLLMClient:
         prompt: str,
         response_model: type[TModel],
         context: dict[str, Any] | None = None,
+        images: tuple[bytes, ...] = (),
         max_tokens: int = 2400,
     ) -> TModel:
+        prompt_text = "\n\n".join(
+            [prompt, f"Task: {task}", f"Context JSON: {json.dumps(context or {}, default=str)}"]
+        )
+        content = prompt_text
+        if images:
+            content = [
+                {"type": "text", "text": prompt_text},
+                *[
+                    {"type": "image", "source": {
+                        "type": "base64", "media_type": "image/png",
+                        "data": b64encode(image).decode("ascii"),
+                    }}
+                    for image in images
+                ],
+            ]
         try:
             response = _post_with_retry(
                 provider="anthropic",
@@ -298,13 +315,7 @@ class AnthropicStructuredLLMClient:
                         "messages": [
                             {
                                 "role": "user",
-                                "content": "\n\n".join(
-                                    [
-                                        prompt,
-                                        f"Task: {task}",
-                                        f"Context JSON: {json.dumps(context or {}, default=str)}",
-                                    ]
-                                ),
+                                "content": content,
                             }
                         ],
                         "tools": [
