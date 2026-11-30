@@ -13,6 +13,7 @@ class JobType(StrEnum):
     BUSINESS_OPPORTUNITY_AUDIT = "business.opportunity_audit"
     SIGNAL_COLLECTION = "signal.collection"
     WEBSITE_CAPTURE = "website.capture"
+    DEMO_BUILD = "demo.build"
 
 
 class JobStatus(StrEnum):

@@ -711,6 +711,7 @@ class LeadModel(TimestampMixin, Base):
         DateTime(timezone=True), nullable=True
     )
     approach: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    demo: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     outcome_adjustment: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
     rank_score: Mapped[float | None] = mapped_column(Float, nullable=True, index=True)
 

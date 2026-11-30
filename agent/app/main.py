@@ -19,6 +19,7 @@ from leads.routes import router as leads_router
 from messages.routes import router as messages_router
 from outcomes.routes import router as outcomes_router
 from outreach_packages.routes import router as outreach_packages_router
+from demo_sites.routes import router as lead_demos_router
 from products.routes import router as products_router
 from shared.errors import SoutleadError
 from shared.logger import configure_logging
@@ -70,6 +71,7 @@ def create_app() -> FastAPI:
     app.include_router(messages_router)
     app.include_router(outcomes_router)
     app.include_router(outreach_packages_router)
+    app.include_router(lead_demos_router)
     app.include_router(audience_router)
     app.include_router(audience_folder_router)
     app.include_router(workspaces_router)

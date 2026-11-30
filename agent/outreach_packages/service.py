@@ -368,6 +368,14 @@ class OutreachPackageService:
         generation_input = self._resolve_generation_input(
             outreach_input or OutreachGenerationInput()
         )
+        lead = self._shortlisted_lead(result)
+        demo = lead.demo if lead and lead.demo else {}
+        demo_url = demo.get("url") if demo.get("approved_at") else None
+        if generate_channels and demo:
+            generation_input = generation_input.model_copy(update={
+                "concept_url": demo_url,
+                "concept_features": demo.get("features", []) if demo_url else [],
+            })
         fallback_proposal = OutreachProposal(
             positive_detail=(
                 generation_input.personal_detail
@@ -394,6 +402,7 @@ class OutreachPackageService:
                 evidence=evidence,
                 outreach_input=generation_input,
                 fallback_proposal=fallback_proposal,
+                demo_url=demo_url,
             )
             generated_channels = generated_outreach.channels
             proposal = generated_outreach.proposal
@@ -589,11 +598,12 @@ class OutreachPackageService:
         package_id: str,
         data: OutreachMarkSentRequest,
     ) -> OutreachPackageRead:
-        row = self._owned(package_id)
+        row = self._owned(package_id, write=True)
         result, _, _, business, _ = self._context(row.audience_result_id)
         content = OutreachPackageContent.model_validate(row.content)
         generated = content.generated_outreach
-        if generated is None or getattr(generated.channels, data.channel, None) is None:
+        draft = getattr(generated.channels, data.channel, None) if generated else None
+        if draft is None:
             raise WorkflowBoundaryError(
                 "Generate this channel before marking it sent.",
                 {"package_id": package_id, "channel": data.channel},
@@ -611,6 +621,19 @@ class OutreachPackageService:
             self.session,
             workspace_id=self.workspace_id,
         ).promote(result.id)
+        events.record(
+            package_id,
+            OutreachEventCreate(
+                channel=data.channel,
+                event_type="message_sent",
+                metadata={
+                    "audience_result_id": result.id,
+                    "lead_id": lead.id,
+                    "draft": draft.model_dump(),
+                },
+            ),
+            commit=lead.last_contacted_at is not None,
+        )
         if lead.last_contacted_at is None:
             OutcomeService(
                 self.session,
@@ -625,14 +648,6 @@ class OutreachPackageService:
                 ),
             )
 
-        events.record(
-            package_id,
-            OutreachEventCreate(
-                channel=data.channel,
-                event_type="message_sent",
-                metadata={"audience_result_id": result.id, "lead_id": lead.id},
-            ),
-        )
         self.session.refresh(row)
         return self._read(row, business, result)
 
@@ -744,8 +759,8 @@ class OutreachPackageService:
             },
         )
 
-    def _owned(self, package_id: str) -> MessageModel:
-        row = self.session.get(MessageModel, package_id)
+    def _owned(self, package_id: str, *, write: bool = False) -> MessageModel:
+        row = self.session.get(MessageModel, package_id, with_for_update=write)
         if row is None or row.channel != "outreach_package":
             raise NotFoundError("outreach package not found", {"package_id": package_id})
         if self.workspace_id is not None:

@@ -429,6 +429,28 @@ export class ApiClient {
     return this.request<import("../types/domain").OutreachTemplate[]>("/outreach-packages/templates");
   }
 
+  getLeadDemo(leadId: string) {
+    return this.request<import("../types/domain").LeadDemo>(`/lead-demos/${leadId}`);
+  }
+
+  attachLeadDemo(leadId: string, url: string, features: string[]) {
+    return this.request<import("../types/domain").LeadDemo>(`/lead-demos/${leadId}`, {
+      method: "PUT", body: { url, features },
+    });
+  }
+
+  buildLeadDemo(leadId: string) {
+    return this.request<import("../types/domain").LeadDemo>(`/lead-demos/${leadId}/build`, { method: "POST" });
+  }
+
+  approveLeadDemo(leadId: string) {
+    return this.request<import("../types/domain").LeadDemo>(`/lead-demos/${leadId}/approve`, { method: "POST" });
+  }
+
+  listDemoVisits(leadId: string) {
+    return this.request<import("../types/domain").DemoVisit[]>(`/lead-demos/${leadId}/visits`);
+  }
+
   createOutreachTemplate(input: { name: string; structure: string; example?: string | null }) {
     return this.request<import("../types/domain").OutreachTemplate>("/outreach-packages/templates", {
       method: "POST",

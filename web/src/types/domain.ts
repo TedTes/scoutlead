@@ -239,6 +239,24 @@ export type LeadContactPolicyInput = {
   scope?: SuppressionScope;
 };
 
+export type LeadDemo = {
+  enabled: boolean;
+  status: "empty" | "queued" | "building" | "ready" | "approved" | "failed";
+  url: string | null;
+  slug: string | null;
+  features: string[];
+  approved_at: string | null;
+  can_build: boolean;
+  tracking_available: boolean;
+};
+
+export type DemoVisit = {
+  id: string;
+  visited_at: string;
+  channel: string | null;
+  seconds: number;
+};
+
 export type DiscoveryResult = {
   id: string;
   campaign_id: string;

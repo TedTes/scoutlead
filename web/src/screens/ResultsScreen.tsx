@@ -32,6 +32,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AudienceProfileScreen } from "./AudienceProfileScreen";
+import { DemoVisitActivity, LeadDemoPanel } from "../components/LeadDemoPanel";
 import { searchIntentFromRun } from "../components/SearchIntentChips";
 import { BusinessSelectionList, ExportBusinessesDialog, Modal, useBusinessSelection, useToast } from "../shared-ui";
 import { dedupeContacts, useAppData } from "../state/app-data";
@@ -44,6 +45,7 @@ import type {
   DiscoveryRun,
   DiscoveryResult,
   LeadContactPolicyInput,
+  LeadDemo,
   LeadOutcomeChannel,
   LeadOutcomeRecord,
   LeadReviewStatus,
@@ -1012,6 +1014,15 @@ export function ResultsScreen({
             onClose={() => setDetailPanelOpen(false)}
             onDirtyChange={setOutreachDraftDirty}
             onGetPackage={() => territoryApi.getOutreachPackage(detailAudienceResultId)}
+            onGeneratePackage={(input) => territoryApi.generateOutreachPackage(detailAudienceResultId, input)}
+            onMarkSent={async (packageId, channel) => {
+              await territoryApi.markOutreachSent(packageId, channel);
+              setDetailPanelOpen(false);
+              await refreshAll({ showLoading: false });
+              if (isGlobalView) {
+                await loadWorkspaceLeads("shortlisted", workspaceLeadPage?.offset || 0, leadSearch);
+              }
+            }}
             onGetContactHistory={() => territoryApi.listLeadOutcomes(detailContact.outreach_lead_id || detailContact.id)}
             onRecordAttempt={(outcome, channel, note, followUpAt) => recordContactOutcome(
               detailContact.id,
@@ -1372,6 +1383,8 @@ function OutreachWorkspace({
   mode = "shortlisted",
   onClose,
   onGetPackage,
+  onGeneratePackage,
+  onMarkSent,
   onGetContactHistory,
   onDismiss,
   onRecordAttempt,
@@ -1385,6 +1398,8 @@ function OutreachWorkspace({
   mode?: "shortlisted" | "contacted";
   onClose: () => void;
   onGetPackage: () => Promise<OutreachPackage | null>;
+  onGeneratePackage: (input: OutreachGenerationInput) => Promise<OutreachPackage>;
+  onMarkSent: (packageId: string, channel: OutreachDraftChannel) => Promise<void>;
   onGetContactHistory: () => Promise<LeadOutcomeRecord[]>;
   onDismiss: () => Promise<void>;
   onRecordAttempt: (
@@ -1399,6 +1414,12 @@ function OutreachWorkspace({
   persistent?: boolean;
 }) {
   const { showToast } = useToast();
+  const { territoryApi } = useAppData();
+  const leadId = contact.outreach_lead_id || contact.id;
+  const [demo, setDemo] = useState<LeadDemo | null>(null);
+  const [generatingDemoDrafts, setGeneratingDemoDrafts] = useState(false);
+  const [demoGenerationError, setDemoGenerationError] = useState("");
+  const [markingSent, setMarkingSent] = useState(false);
   const [outreachPackage, setOutreachPackage] = useState<OutreachPackage | null>(null);
   const [draft, setDraft] = useState<OutreachPackageContent | null>(null);
   const [loading, setLoading] = useState(true);
@@ -1421,10 +1442,18 @@ function OutreachWorkspace({
   const [followUpAt, setFollowUpAt] = useState(() => tomorrowDateTimeLocal());
   const [savingAttempt, setSavingAttempt] = useState(false);
   const [activeGeneratedChannel, setActiveGeneratedChannel] = useState<OutreachDraftChannel>("instagram");
-  const [workspaceTab, setWorkspaceTab] = useState<"outreach" | "drafts" | "json" | "history">("outreach");
+  const [workspaceTab, setWorkspaceTab] = useState<"outreach" | "drafts" | "json" | "history" | "demo">("outreach");
   const lastBulkGeneratedPackage = useRef(bulkGeneratedPackage);
   const [outreachInput, setOutreachInput] = useState<OutreachGenerationInput>({ channels: ["instagram"], concept_features: [], persuasion_style: "friendly_adviser" });
   const isContactedHistory = mode === "contacted";
+
+  useEffect(() => {
+    let current = true;
+    void territoryApi.getLeadDemo(leadId)
+      .then((state) => { if (current) setDemo(state); })
+      .catch(() => undefined);
+    return () => { current = false; };
+  }, [territoryApi, leadId]);
 
   const selectedEvidence = visibleAudienceEvidence(contact);
   const copiedEvidence = draft?.evidence?.length
@@ -1566,6 +1595,39 @@ function OutreachWorkspace({
     }
   };
 
+  const generateDemoDrafts = async (channels: OutreachDraftChannel[], templateId: string | null) => {
+    setGeneratingDemoDrafts(true);
+    setDemoGenerationError("");
+    try {
+      const generated = await onGeneratePackage({
+        ...outreachInput,
+        channels,
+        ...(templateId ? { structure_template_id: templateId, message_structure: null, example_message: undefined } : {}),
+      });
+      setOutreachPackage(generated);
+      setDraft(withTemplate(generated.content));
+      setOutreachInput(generated.content.outreach_input);
+      setActiveGeneratedChannel(channels[0]);
+      setWorkspaceTab("drafts");
+    } catch (error) {
+      setDemoGenerationError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setGeneratingDemoDrafts(false);
+    }
+  };
+
+  const markChannelSent = async () => {
+    if (!outreachPackage || markingSent) return;
+    setMarkingSent(true);
+    try {
+      await onMarkSent(outreachPackage.id, activeGeneratedChannel);
+    } catch (error) {
+      showToast({ title: "Could not record the sent message", message: error instanceof Error ? error.message : String(error), tone: "red" });
+    } finally {
+      setMarkingSent(false);
+    }
+  };
+
   const generatedOutreach = outreachPackage?.provider === "template"
     ? undefined
     : draft?.generated_outreach;
@@ -1581,18 +1643,16 @@ function OutreachWorkspace({
   const channelCopy = generatedOutreach
     ? activeGeneratedChannel === "instagram"
       ? generatedOutreach.channels.instagram
-        ? [generatedOutreach.channels.instagram.initial, generatedOutreach.channels.instagram.follow_up].join("\n\nFollow-up:\n")
+        ? generatedOutreach.channels.instagram.initial
         : ""
       : activeGeneratedChannel === "sms"
         ? generatedOutreach.channels.sms
-          ? [generatedOutreach.channels.sms.initial, generatedOutreach.channels.sms.follow_up].join("\n\nFollow-up:\n")
+          ? generatedOutreach.channels.sms.initial
           : ""
         : activeGeneratedChannel === "email"
           ? generatedOutreach.channels.email ? [
               `Subject: ${generatedOutreach.channels.email.subject}`,
               generatedOutreach.channels.email.body,
-              `Follow-up subject: ${generatedOutreach.channels.email.follow_up_subject}`,
-              generatedOutreach.channels.email.follow_up_body,
             ].join("\n\n") : ""
           : generatedOutreach.channels.call ? [
               generatedOutreach.channels.call.opener,
@@ -1600,6 +1660,13 @@ function OutreachWorkspace({
               generatedOutreach.channels.call.close,
             ].join("\n\n") : ""
     : "";
+  const channelFollowUp = activeGeneratedChannel === "call" ? "" :
+    activeGeneratedChannel === "email" ?
+      (generatedOutreach?.channels.email ? [
+        `Subject: ${generatedOutreach.channels.email.follow_up_subject}`,
+        generatedOutreach.channels.email.follow_up_body,
+      ].join("\n\n") : "") :
+      generatedOutreach?.channels[activeGeneratedChannel]?.follow_up || "";
 
   const updateContextInput = (next: OutreachGenerationInput) => {
     setOutreachInput(next);
@@ -1630,11 +1697,13 @@ function OutreachWorkspace({
     }
   };
 
-  const copyChannel = async () => {
+  const copyChannel = async (text = channelCopy) => {
     try {
-      await navigator.clipboard.writeText(channelCopy);
-      setChannelCopied(true);
-      window.setTimeout(() => setChannelCopied(false), 1600);
+      await navigator.clipboard.writeText(text);
+      if (text === channelCopy) {
+        setChannelCopied(true);
+        window.setTimeout(() => setChannelCopied(false), 1600);
+      }
       showToast({ title: "Channel draft copied", tone: "green" });
     } catch {
       showToast({ title: "Copy failed", tone: "red" });
@@ -1832,11 +1901,14 @@ function OutreachWorkspace({
       {!isContactedHistory ? <button className={workspaceTab === "drafts" ? "active" : ""} type="button" onClick={() => setWorkspaceTab("drafts")}>
         Drafts
       </button> : null}
+      {!isContactedHistory && demo?.enabled ? <button className={workspaceTab === "demo" ? "active" : ""} type="button" onClick={() => setWorkspaceTab("demo")}>
+        Demo
+      </button> : null}
       <button className={workspaceTab === "json" ? "active" : ""} type="button" onClick={() => setWorkspaceTab("json")}>
         Business JSON
       </button>
       <button className={workspaceTab === "history" ? "active" : ""} type="button" onClick={() => setWorkspaceTab("history")}>
-        Contact history{contactHistory.length ? ` (${contactHistory.length})` : ""}
+        {demo?.enabled ? "Activity" : "Contact history"}{contactHistory.length ? ` (${contactHistory.length})` : ""}
       </button>
     </nav>
   );
@@ -1890,7 +1962,17 @@ function OutreachWorkspace({
         ) : workspaceTab === "history" ? (
           <div className="outreach-tab-layout">
             {workspaceTabs}
-            <div className="outreach-history-canvas">{contactHistoryPanel}</div>
+            <div className="outreach-history-canvas">
+              {contactHistoryPanel}
+              {demo?.slug && demo.tracking_available ? <DemoVisitActivity key={demo.slug} leadId={leadId} api={territoryApi} /> : null}
+            </div>
+          </div>
+        ) : workspaceTab === "demo" && demo?.enabled ? (
+          <div className="outreach-tab-layout">
+            {workspaceTabs}
+            <LeadDemoPanel api={territoryApi} leadId={leadId} demo={demo} onChange={setDemo}
+              onGenerate={generateDemoDrafts} blocked={dirty || contextDirty || contextSaving}
+              generating={generatingDemoDrafts} generationError={demoGenerationError} />
           </div>
         ) : isContactedHistory && !outreachPackage ? (
           <div className="outreach-tab-layout">
@@ -1984,7 +2066,7 @@ function OutreachWorkspace({
                     <p>Select this business and choose the channel in Generate drafts.</p>
                   </div>
                 ) : null}
-                {loadError ? <p className="outreach-generation-error"><AlertTriangle size={14} />{loadError}</p> : null}
+                {loadError || demoGenerationError ? <p className="outreach-generation-error"><AlertTriangle size={14} />{loadError || demoGenerationError}</p> : null}
               </div>
 
               <footer className="generated-channel-footer">
@@ -1996,6 +2078,17 @@ function OutreachWorkspace({
                 {saveState !== "idle" ? <em className={`is-${saveState}`}>{saveState === "saving" ? "Saving…" : saveState === "saved" ? "Saved" : "Save failed"}</em> : null}
                 {saveState === "error" ? <button className="secondary" type="button" onClick={() => setSaveState("idle")}>Retry save</button> : null}
                 {channelCopy ? <button type="button" onClick={() => void copyChannel()}>{channelCopied ? <Check size={14} /> : <Copy size={14} />}{channelCopied ? "Copied" : "Copy"}</button> : null}
+                {channelFollowUp && isContactedHistory ? <button className="secondary" type="button" onClick={() => void copyChannel(channelFollowUp)}>Copy follow-up</button> : null}
+                {!isContactedHistory && demo?.status === "approved" ? (
+                  <button className="secondary" type="button" disabled={dirty || contextDirty || generatingDemoDrafts || saveState === "saving"}
+                    onClick={() => void generateDemoDrafts([activeGeneratedChannel], null)}>
+                    {generatingDemoDrafts ? "Generating…" : channelCopy ? "Regenerate" : "Generate"}
+                  </button>
+                ) : null}
+                {!isContactedHistory && channelCopy && activeGeneratedChannel !== "call" ? (
+                  <button className="secondary" type="button" disabled={dirty || markingSent || saveState === "saving"}
+                    onClick={() => void markChannelSent()}>{markingSent ? "Saving…" : "Mark sent"}</button>
+                ) : null}
               </footer>
               </section>
             </>}
@@ -2021,13 +2114,13 @@ function OutreachWorkspace({
                 <summary><span>Add context</span><em>Business-specific notes used in outreach</em></summary>
                 <div>
                   <label><span>Review notes <em>optional</em></span><textarea disabled={contextSaving} rows={5} value={outreachInput.review_notes || ""} onChange={(event) => updateContextInput({ ...outreachInput, review_notes: event.target.value || null })} placeholder="Note what you found on their website: strengths, issues, projects, or details worth referencing." /></label>
-                  <label><span>Concept or proof link <em>optional</em></span><input disabled={contextSaving} type="url" value={outreachInput.concept_url || ""} onChange={(event) => {
+                  {demo?.url ? null : <label><span>Concept or proof link <em>optional</em></span><input disabled={contextSaving} type="url" value={outreachInput.concept_url || ""} onChange={(event) => {
                     const conceptUrl = event.target.value || null;
                     updateContextInput({
                       ...outreachInput,
                       concept_url: conceptUrl,
                     });
-                  }} placeholder="https://…" /></label>
+                  }} placeholder="https://…" /></label>}
                 </div>
               </details>
               {loadError ? <p className="outreach-generation-error"><AlertTriangle size={14} />{loadError}</p> : null}

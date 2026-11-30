@@ -322,6 +322,8 @@ def _ensure_lead_review_columns(engine: Engine) -> None:
             connection.execute(text(f"ALTER TABLE leads ADD COLUMN reviewed_at {timestamp_type}"))
         if "shortlisted_at" not in existing_columns:
             connection.execute(text(f"ALTER TABLE leads ADD COLUMN shortlisted_at {timestamp_type}"))
+        if "demo" not in existing_columns:
+            connection.execute(text("ALTER TABLE leads ADD COLUMN demo JSON"))
 
 
 def _ensure_lead_verification_columns(engine: Engine) -> None:

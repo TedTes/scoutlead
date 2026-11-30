@@ -16,6 +16,12 @@ from db.models import (
     TerritoryModel,
 )
 from db.session import create_database
+from app.config import Settings
+from demo_sites.cloudflare import DemoCloudflare
+from demo_sites.service import DemoAttachment, LeadDemoService, build_demo
+from job_queue.repository import QueueRepository
+from job_queue.schemas import JobType
+from db.models import QueueJobModel
 from outreach_packages.schemas import (
     OutreachEventCreate,
     OutreachGenerateRequest,
@@ -32,7 +38,7 @@ from outreach_packages.service import (
     _evidence,
 )
 from leads.workspace import WorkspaceLeadService
-from shared.errors import ConfigurationError, ValidationError
+from shared.errors import ConfigurationError, NotFoundError, ValidationError
 from shared.utils import new_id, utcnow
 
 
@@ -450,12 +456,121 @@ def test_mark_sent_moves_shortlisted_result_to_contacted_once() -> None:
         assert session.scalar(select(func.count()).select_from(LeadOutcomeModel)) == 1
         package_row = session.get(MessageModel, package.id)
         assert len((package_row.generation_context or {}).get("events") or []) == 1
+        event = package_row.generation_context["events"][0]
+        assert event["metadata"]["draft"]["initial"] == package.content.generated_outreach.channels.instagram.initial
         contacted_page = WorkspaceLeadService(
             session,
             workspace_id="workspace:first",
         ).page(view="contacted")
         assert contacted_page.total == 1
         assert contacted_page.items[0].audience_result_id == result.id
+
+
+def test_demo_is_built_only_on_request_and_reuses_copy_after_a_publish_retry(monkeypatch) -> None:
+    class DemoLLM:
+        provider = "anthropic"
+
+        def generate_object(self, **kwargs):
+            calls.append(kwargs["context"])
+            return kwargs["response_model"](
+                design_idea="A local painting concept",
+                body_html="<header><h1>Lakeside Painting</h1><p>Explore a homepage concept.</p></header>",
+                styles_css=".concept { padding: 2rem }",
+            )
+
+    calls = []
+    published = []
+
+    def publish(self, slug, html):
+        published.append((slug, html))
+        if len(published) == 1:
+            raise ConfigurationError("Temporary Cloudflare error.")
+
+    monkeypatch.setattr(DemoCloudflare, "publish", publish)
+    monkeypatch.setattr("demo_sites.service.validate_demo_layout", lambda html: None)
+    settings = Settings(
+        _env_file=None,
+        demo_workspace_id="workspace:first",
+        demo_build_enabled=True,
+        demo_cloudflare_account_id="account",
+        demo_cloudflare_zone_id="zone",
+        demo_cloudflare_publish_token="worker-token",
+    )
+    with _session_factory()() as session:
+        result = _seed_result(session, confirmed=True)
+        lead_id = result.outreach_lead_id
+        service = LeadDemoService(session, settings, "workspace:first")
+        llm = DemoLLM()
+
+        assert service.get(lead_id).status == "empty"
+        assert session.scalar(select(func.count()).select_from(QueueJobModel)) == 0
+        assert service.queue_build(lead_id, llm=llm).status == "queued"
+        assert service.queue_build(lead_id, llm=llm).status == "queued"
+        assert session.scalar(select(func.count()).select_from(QueueJobModel)) == 1
+        queue = QueueRepository(session)
+        job = queue.claim_next()
+        assert job.type == JobType.DEMO_BUILD.value
+        assert service.get(lead_id).status == "building"
+        with pytest.raises(ConfigurationError):
+            build_demo(session, settings, llm, job.id, lead_id)
+        build_demo(session, settings, llm, job.id, lead_id)
+        queue.complete(job.id)
+
+        ready = service.get(lead_id)
+        assert ready.status == "ready"
+        assert ready.url == f"https://preview.tedtes.com/{ready.slug}/"
+        assert len(calls) == 1
+        assert published[0] == published[1]
+        assert "noindex" in published[0][1]
+        assert "/_t/v" in published[0][1]
+        assert service.approve(lead_id).status == "approved"
+        assert service.attach(lead_id, DemoAttachment(url="https://preview.tedtes.com/other/")).status == "ready"
+        with pytest.raises(NotFoundError):
+            LeadDemoService(session, settings, "workspace:other").visits(lead_id)
+
+
+def test_demo_drafts_are_tagged_after_generation_and_keep_other_channels() -> None:
+    class DemoOutreachLLM(_StructuredLLM):
+        def generate_object(self, **kwargs):
+            original = super().generate_object(**kwargs).model_dump()
+            for channel, field in (("instagram", "initial"), ("email", "body"), ("sms", "initial")):
+                original["channels"][channel][field] = "Hi Lakeside Painting, I built a website concept: [DEMO_LINK]. Interested?"
+            return kwargs["response_model"].model_validate(original)
+
+    with _session_factory()() as session:
+        result = _seed_result(session, confirmed=True)
+        settings = Settings(_env_file=None, demo_workspace_id="workspace:first")
+        demo = LeadDemoService(session, settings, "workspace:first")
+        proof = "https://preview.tedtes.com/lakeside/"
+        demo.attach(result.outreach_lead_id, DemoAttachment(url=f"{proof}?r=e", features=["Photo gallery"]))
+        llm = DemoOutreachLLM()
+        service = OutreachPackageService(session, workspace_id="workspace:first", llm=llm)
+
+        # An attached URL and supplied features stay out of the prompt until approved.
+        service.generate(result.id, OutreachGenerateRequest(outreach_input=OutreachGenerationInput(
+            channels=["call"], concept_url=proof, concept_features=["Photo gallery"],
+        )))
+        assert llm.calls[-1]["context"]["outreach_input"]["concept_url"] is None
+        assert llm.calls[-1]["context"]["outreach_input"]["concept_features"] == []
+
+        demo.approve(result.outreach_lead_id)
+        package = service.generate(result.id, OutreachGenerateRequest(outreach_input=OutreachGenerationInput(
+            channels=["email", "sms"],
+        )))
+        drafts = package.content.generated_outreach.channels
+        assert llm.calls[-1]["context"]["outreach_input"]["concept_url"] == "[DEMO_LINK]"
+        assert llm.calls[-1]["context"]["outreach_input"]["concept_features"] == ["Photo gallery"]
+        assert f"{proof}?r=e" in drafts.email.body
+        assert f"{proof}?r=t" in drafts.sms.initial
+        assert len(drafts.sms.initial) <= 160
+        assert drafts.call is not None
+
+        regenerated = service.generate(result.id, OutreachGenerateRequest(outreach_input=OutreachGenerationInput(
+            channels=["instagram"],
+        ))).content.generated_outreach.channels
+        assert f"{proof}?r=i" in regenerated.instagram.initial
+        assert regenerated.sms == drafts.sms
+        assert regenerated.email == drafts.email
 
 
 def test_explicit_generation_requires_configured_llm_provider() -> None:

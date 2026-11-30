@@ -10,6 +10,7 @@ def _services(*, territory_scheduler_enabled: bool):
             signal_collection_scheduler_enabled=False,
             territory_scheduler_enabled=territory_scheduler_enabled,
             no_response_days=14,
+            demo_build_enabled=False,
         )
     )
 

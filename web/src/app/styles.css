@@ -265,6 +265,94 @@
   color: #087a49;
 }
 
+.outreach-workspace-tabs {
+  overflow-x: auto;
+}
+
+.outreach-workspace-tabs button {
+  white-space: nowrap;
+}
+
+.lead-demo-body {
+  display: grid;
+  gap: 12px;
+  padding: 18px 20px;
+}
+
+.lead-demo-body + .lead-demo-body {
+  border-top: 1px solid #e4e8ec;
+}
+
+.outreach-history-canvas > .lead-demo-body {
+  margin-top: 14px;
+}
+
+.lead-demo-body p,
+.lead-demo-body ul {
+  margin: 0;
+}
+
+.lead-demo-body a,
+.lead-demo-body p[role="status"],
+.lead-demo-actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.lead-demo-body a {
+  color: #087a49;
+  justify-self: start;
+}
+
+.lead-demo-fields {
+  display: grid;
+  gap: 12px;
+}
+
+.lead-demo-fields label > span {
+  display: block;
+  margin-bottom: 5px;
+}
+
+.lead-demo-fields > button {
+  justify-self: start;
+}
+
+.lead-demo-body button {
+  background: #1d2329;
+  border: 1px solid #1d2329;
+  border-radius: 7px;
+  color: #fff;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 650;
+  padding: 7px 12px;
+}
+
+.lead-demo-body button.secondary {
+  background: #fff;
+  border-color: #d9e0e6;
+  color: #37424d;
+}
+
+.lead-demo-body button:disabled {
+  cursor: default;
+  opacity: .55;
+}
+
+.lead-demo-channel {
+  align-items: center;
+  display: inline-flex;
+  gap: 5px;
+}
+
+.outreach-input-form .lead-demo-channel input {
+  accent-color: #087a49;
+  width: auto;
+}
+
 .outreach-input-evidence,
 .outreach-input-form,
 .generated-proposal-summary,

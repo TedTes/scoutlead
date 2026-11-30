@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from typing import Literal
+from urllib.parse import urlsplit, urlunsplit
+import re
 
 from pydantic import BaseModel, Field, ValidationError as PydanticValidationError
 
@@ -60,6 +62,7 @@ class StructuredOutreachGenerator:
         evidence: list[OutreachEvidence],
         outreach_input: OutreachGenerationInput,
         fallback_proposal: OutreachProposal,
+        demo_url: str | None = None,
     ) -> GeneratedOutreach:
         persuasion_instruction = PERSUASION_STYLE_INSTRUCTIONS[
             outreach_input.persuasion_style
@@ -98,6 +101,15 @@ class StructuredOutreachGenerator:
             "Do not fill missing sections with generic claims. "
             f"Selected message structure: {selected_structure}. {example_instruction}"
         )
+        if demo_url:
+            system += (
+                " A reviewed demo exists. Put the exact token [DEMO_LINK] once in each selected "
+                "written initial message or email body. Do not put URLs or that token in subjects, "
+                "follow-ups or call notes. For SMS the token expands to the actual URL length, "
+                f"so the remaining SMS text (including spaces) may use at most {156 - len(demo_url)} characters. "
+                "Use plain ASCII for SMS. Never refer to an internal shortlist or selection. "
+                "If there is no verified issue, use one confirmed feature of the reviewed demo."
+            )
         prompt = (
             "Generate a proposal and outreach drafts that preserve the same factual substance across "
             "channels while adapting length and delivery to each channel."
@@ -113,38 +125,35 @@ class StructuredOutreachGenerator:
             "example_message": outreach_input.example_message,
             "fallback_proposal": fallback_proposal.model_dump(),
         }
+        if demo_url:
+            context["outreach_input"]["concept_url"] = "[DEMO_LINK]"
+            context["fallback_proposal"]["proof_url"] = "[DEMO_LINK]"
+
+        def request(current_system: str, current_prompt: str) -> GeneratedOutreachResponse:
+            response = self._request(system=current_system, prompt=current_prompt, context=context)
+            if not demo_url:
+                return response
+            return _insert_demo_links(response, demo_url, set(outreach_input.channels))
+
         try:
-            generated = self._request(
-                system=system,
-                prompt=prompt,
-                context=context,
-            )
-        except PydanticValidationError as exc:
-            validation_feedback = exc.errors(
-                include_url=False,
-                include_context=False,
-                include_input=False,
-            )
+            generated = request(system, prompt)
+        except (PydanticValidationError, DemoLinkError) as exc:
+            validation_feedback = _validation_feedback(exc)
             try:
-                generated = self._request(
-                    system=(
+                generated = request(
+                    (
                         f"{system} Your previous structured response failed validation. "
                         "Correct only the invalid fields and return the complete object again."
                     ),
-                    prompt=f"{prompt}\nValidation errors: {validation_feedback}",
-                    context=context,
+                    f"{prompt}\nValidation errors: {validation_feedback}",
                 )
-            except PydanticValidationError as retry_exc:
+            except (PydanticValidationError, DemoLinkError) as retry_exc:
                 raise ConfigurationError(
                     "The LLM returned invalid outreach after one corrective retry.",
                     {
                         "provider": str(getattr(self.llm, "provider", "unknown")),
                         "model": getattr(self.llm, "model", None),
-                        "validation_errors": retry_exc.errors(
-                            include_url=False,
-                            include_context=False,
-                            include_input=False,
-                        ),
+                        "validation_errors": _validation_feedback(retry_exc),
                         "user_message": (
                             "The generated outreach did not match the required format. Try generating again."
                         ),
@@ -176,6 +185,48 @@ class StructuredOutreachGenerator:
             response_model=GeneratedOutreachResponse,
             context=context,
         )
+
+
+class DemoLinkError(ValueError):
+    pass
+
+
+def _validation_feedback(exc: PydanticValidationError | DemoLinkError) -> list | str:
+    if isinstance(exc, PydanticValidationError):
+        return exc.errors(include_url=False, include_context=False, include_input=False)
+    return str(exc)
+
+
+def _insert_demo_links(
+    response: GeneratedOutreachResponse, url: str, selected: set[str],
+) -> GeneratedOutreachResponse:
+    data = response.model_dump()
+    data["proposal"]["proof_url"] = url
+    parts = urlsplit(url)
+    written_channels = {"sms": ("initial", "t"), "email": ("body", "e"), "instagram": ("initial", "i")}
+    for channel, draft in data["channels"].items():
+        if channel not in selected:
+            data["channels"][channel] = None
+            continue
+        if draft is None:
+            raise DemoLinkError(f"Return the selected {channel} draft.")
+        link_field, tag = written_channels.get(channel, (None, None))
+        for field, value in draft.items():
+            text = " ".join(value) if isinstance(value, list) else value
+            if re.search(r"(?:https?://|www\.)", text, re.IGNORECASE):
+                raise DemoLinkError(f"Use the [DEMO_LINK] token only in the {channel} initial message.")
+            if field == link_field:
+                if text.count("[DEMO_LINK]") != 1:
+                    raise DemoLinkError(f"Include exactly one [DEMO_LINK] token in the {channel} initial message.")
+                link = urlunsplit(parts._replace(query=f"r={tag}"))
+                draft[field] = text.replace("[DEMO_LINK]", link)
+            elif "[DEMO_LINK]" in text:
+                raise DemoLinkError(f"Remove [DEMO_LINK] from {channel}.{field}.")
+        if channel == "sms":
+            for field, message in draft.items():
+                if not message.isascii() or len(message) + sum(char in "^{}\\[~]|" for char in message) > 160:
+                    raise DemoLinkError(f"Keep SMS {field} within one 160-character segment after the link is added.")
+    return GeneratedOutreachResponse.model_validate(data)
 
 class PhrasedSections(BaseModel):
     customer_consequence: str = Field(min_length=8, max_length=320)

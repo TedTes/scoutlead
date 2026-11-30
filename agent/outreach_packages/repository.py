@@ -53,7 +53,7 @@ class OutreachEventRepository:
         self.session = session
         self.workspace_id = workspace_id
 
-    def record(self, package_id: str, event: OutreachEventCreate) -> OutreachEventRead:
+    def record(self, package_id: str, event: OutreachEventCreate, *, commit: bool = True) -> OutreachEventRead:
         row = self._package(package_id)
         created_at = utcnow()
         event_row = {
@@ -70,7 +70,8 @@ class OutreachEventRepository:
         row.generation_context = context
         if event.event_type == "message_sent":
             row.sent_at = created_at
-        self.session.commit()
+        if commit:
+            self.session.commit()
         return OutreachEventRead.model_validate(event_row)
 
     def sent_channels(self, package_id: str) -> dict[OutreachDraftChannel, datetime]:

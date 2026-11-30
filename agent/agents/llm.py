@@ -275,6 +275,7 @@ class AnthropicStructuredLLMClient:
         prompt: str,
         response_model: type[TModel],
         context: dict[str, Any] | None = None,
+        max_tokens: int = 2400,
     ) -> TModel:
         try:
             response = _post_with_retry(
@@ -292,7 +293,7 @@ class AnthropicStructuredLLMClient:
                     timeout=self.timeout_seconds,
                     json={
                         "model": self.model,
-                        "max_tokens": 2400,
+                        "max_tokens": max_tokens,
                         "system": system,
                         "messages": [
                             {

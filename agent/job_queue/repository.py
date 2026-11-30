@@ -132,22 +132,23 @@ class QueueRepository:
         self.session.refresh(job)
         return job
 
-    def recover_stale_running(self, *, stale_after_seconds: int = 3600) -> list[QueueJobModel]:
+    def recover_stale_running(
+        self, *, stale_after_seconds: int = 3600, job_types: tuple[JobType, ...] = (),
+    ) -> list[QueueJobModel]:
         cutoff = utcnow() - timedelta(seconds=stale_after_seconds)
-        jobs = list(
-            self.session.scalars(
-                select(QueueJobModel).where(
-                    QueueJobModel.status == JobStatus.RUNNING.value,
-                    or_(
-                        QueueJobModel.locked_at <= cutoff,
-                        and_(
-                            QueueJobModel.locked_at.is_(None),
-                            QueueJobModel.updated_at <= cutoff,
-                        ),
-                    ),
+        query = select(QueueJobModel).where(
+            QueueJobModel.status == JobStatus.RUNNING.value,
+            or_(
+                QueueJobModel.locked_at <= cutoff,
+                and_(
+                    QueueJobModel.locked_at.is_(None),
+                    QueueJobModel.updated_at <= cutoff,
                 )
-            )
+            ),
         )
+        if job_types:
+            query = query.where(QueueJobModel.type.in_(job_types))
+        jobs = list(self.session.scalars(query.with_for_update(skip_locked=True)))
         for job in jobs:
             job.last_error = "Worker stopped before the job completed."
             if job.attempts < job.max_attempts:
