@@ -33,6 +33,7 @@ import type { CSSProperties, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AudienceProfileScreen } from "./AudienceProfileScreen";
 import { DemoVisitActivity, LeadDemoPanel, LeadVettingReview } from "../components/LeadDemoPanel";
+import { AICostEstimate } from "../components/AICostEstimate";
 import { searchIntentFromRun } from "../components/SearchIntentChips";
 import { BusinessSelectionList, ExportBusinessesDialog, Modal, useBusinessSelection, useToast } from "../shared-ui";
 import { dedupeContacts, useAppData } from "../state/app-data";
@@ -3435,6 +3436,7 @@ function PersonalizedBulkOutreachPanel({
         <div>
           <strong>Generate drafts</strong>
           <p>One structure, personalized per business from its verified evidence.</p>
+          <AICostEstimate api={territoryApi} workflow="outreach" count={targetContacts.length} />
         </div>
         <div className="personalized-outreach-header-actions">
           <button className="link-button" type="button" aria-label="Close bulk outreach" disabled={generating} onClick={onClose}><X size={17} /></button>

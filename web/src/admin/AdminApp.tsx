@@ -1,9 +1,10 @@
-import { Activity, Database, ListChecks, MessageSquareText, ShieldCheck } from "lucide-react";
+import { Activity, Database, ListChecks, MessageSquareText, ShieldCheck, Sparkles } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
 import { ApiClient } from "../api/client";
 import { getApiBaseUrl, getStaticApiToken } from "../config/env";
 import { AdminDataScreen } from "../screens/AdminDataScreen";
 import { AdminDataJobsScreen } from "../screens/AdminDataJobsScreen";
+import { AdminAISettingsScreen } from "../screens/AdminAISettingsScreen";
 import { AdminSignalsScreen } from "../screens/AdminSignalsScreen";
 import { AdminOutreachPlaybooksScreen } from "../screens/AdminOutreachPlaybooksScreen";
 import { ToastProvider } from "../shared-ui";
@@ -15,7 +16,7 @@ type AdminAppProps = {
 };
 
 export function AdminApp({ accountSlot, adminEmail, getAuthToken }: AdminAppProps) {
-  const [view, setView] = useState<"businesses" | "jobs" | "signals" | "outreach">("businesses");
+  const [view, setView] = useState<"businesses" | "jobs" | "signals" | "outreach" | "ai">("businesses");
   const api = useMemo(
     () => new ApiClient({
       baseUrl: getApiBaseUrl(),
@@ -44,13 +45,18 @@ export function AdminApp({ accountSlot, adminEmail, getAuthToken }: AdminAppProp
             <button className={view === "jobs" ? "active" : ""} title="Collection" type="button" onClick={() => setView("jobs")}><Database size={15} /><span>Collection</span></button>
             <button className={view === "signals" ? "active" : ""} title="Attributes" type="button" onClick={() => setView("signals")}><Activity size={15} /><span>Attributes</span></button>
             <button className={view === "outreach" ? "active" : ""} title="Outreach" type="button" onClick={() => setView("outreach")}><MessageSquareText size={15} /><span>Outreach</span></button>
+            <button className={view === "ai" ? "active" : ""} title="AI settings" type="button" onClick={() => setView("ai")}><Sparkles size={15} /><span>AI settings</span></button>
             <div className="admin-sidebar-account">
               {accountSlot}
               {adminEmail ? <span title={adminEmail}>{adminEmail}</span> : null}
             </div>
           </nav>
           <main className="admin-shell-main">
-            {view === "businesses" ? <AdminDataScreen api={api} /> : view === "jobs" ? <AdminDataJobsScreen api={api} /> : view === "signals" ? <AdminSignalsScreen api={api} /> : <AdminOutreachPlaybooksScreen api={api} />}
+            {view === "businesses" && <AdminDataScreen api={api} />}
+            {view === "jobs" && <AdminDataJobsScreen api={api} />}
+            {view === "signals" && <AdminSignalsScreen api={api} />}
+            {view === "outreach" && <AdminOutreachPlaybooksScreen api={api} />}
+            {view === "ai" && <AdminAISettingsScreen api={api} />}
           </main>
         </div>
       </div>

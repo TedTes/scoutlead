@@ -2,6 +2,7 @@ import { ExternalLink, RotateCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { ApiClient } from "../api/client";
 import type { DemoVisit, LeadDemo, OutreachDraftChannel, OutreachTemplate, VettingReview } from "../types/domain";
+import { AICostEstimate } from "./AICostEstimate";
 
 const channelOptions: { value: OutreachDraftChannel; label: string }[] = [
   { value: "sms", label: "Text" },
@@ -73,7 +74,7 @@ export function LeadDemoPanel({
       <section className="outreach-input-form lead-demo">
         <div className="lead-demo-body">
           {running ? <p role="status"><RotateCw className="spin" size={14} />{demo.status === "queued" ? "Demo queued" : "Building demo…"}</p> : null}
-          {demo.status === "failed" ? <p role="alert">The demo build failed. Retry or attach an existing preview.</p> : null}
+          {demo.status === "failed" ? <p role="alert">{demo.error || "The demo build failed. Retry or attach an existing preview."}</p> : null}
           {demo.url ? (
             <>
               <a href={demo.url} target="_blank" rel="noreferrer">Open demo <ExternalLink size={14} /></a>
@@ -81,6 +82,7 @@ export function LeadDemoPanel({
               <p>{demo.status === "approved" ? "Approved for outreach" : "Ready for your review"}</p>
             </>
           ) : null}
+          {!running && !demo.url && demo.can_build && <AICostEstimate api={api} workflow="demo" />}
           {!running ? (
             <div className="lead-demo-actions">
               {!demo.url && demo.can_build ? <button type="button" disabled={busy} onClick={() => void run(() => api.buildLeadDemo(leadId))}>{demo.status === "failed" ? "Retry build" : "Build demo"}</button> : null}
@@ -127,6 +129,7 @@ export function LeadDemoPanel({
               onClick={() => void onGenerate(channels, templateId || null)}>
               {generating ? "Generating…" : "Generate drafts"}
             </button>
+            <AICostEstimate api={api} workflow="outreach" />
             {generationError ? <p className="outreach-generation-error" role="alert">{generationError}</p> : null}
           </div>
         ) : null}

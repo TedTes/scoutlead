@@ -248,6 +248,35 @@ export type LeadDemo = {
   approved_at: string | null;
   can_build: boolean;
   tracking_available: boolean;
+  error?: string | null;
+};
+
+export type AIWorkflow = "vetting" | "demo" | "outreach";
+
+export type AISettingsUpdate = {
+  models: Partial<Record<AIWorkflow, string | null>>;
+  daily_limit_micros: number | null;
+  monthly_limit_micros: number | null;
+};
+
+export type AISettings = AISettingsUpdate & {
+  default_model: string | null;
+  daily_used_micros: number;
+  monthly_used_micros: number;
+  options: {
+    id: string;
+    label: string;
+    provider: string;
+    input_usd_per_million: number;
+    output_usd_per_million: number;
+    available: boolean;
+  }[];
+};
+
+export type AIEstimate = {
+  model: string | null;
+  label: string | null;
+  estimated_micros: number | null;
 };
 
 export type DemoVisit = {

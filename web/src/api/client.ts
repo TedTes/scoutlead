@@ -429,6 +429,21 @@ export class ApiClient {
     return this.request<import("../types/domain").OutreachTemplate[]>("/outreach-packages/templates");
   }
 
+  getAdminAISettings() {
+    return this.request<import("../types/domain").AISettings>("/admin/ai-settings");
+  }
+
+  saveAdminAISettings(settings: import("../types/domain").AISettingsUpdate) {
+    return this.request<import("../types/domain").AISettings>("/admin/ai-settings", {
+      method: "PUT",
+      body: JSON.stringify(settings),
+    });
+  }
+
+  getAIEstimates() {
+    return this.request<Record<"demo" | "outreach", import("../types/domain").AIEstimate>>("/lead-demos/ai-estimates");
+  }
+
   getLeadDemo(leadId: string) {
     return this.request<import("../types/domain").LeadDemo>(`/lead-demos/${leadId}`);
   }

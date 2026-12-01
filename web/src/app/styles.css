@@ -19261,6 +19261,17 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .admin-header-actions button { min-height: 34px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 12px; border: 1px solid #cbd2dc; border-radius: 6px; background: #fff; color: #343a42; font: inherit; font-size: 10px; font-weight: 750; cursor: pointer; }
 .admin-header-actions button:disabled { opacity: .5; cursor: default; }
 .admin-header-actions .admin-primary-button { border-color: #20252c; background: #20252c; color: #fff; }
+.admin-ai-settings { padding: 24px clamp(12px, 3vw, 32px); max-width: 720px; }
+.admin-ai-settings h1 { font-size: 20px; margin: 0 0 18px; }
+.admin-ai-settings form { display: grid; gap: 14px; }
+.admin-ai-settings fieldset { display: grid; min-width: 0; gap: 12px; margin: 0; padding: 12px; border: 1px solid #dfe3e9; border-radius: 8px; background: #fff; }
+.admin-ai-settings legend { font-size: 13px; font-weight: 650; padding: 0 4px; }
+.admin-ai-settings label { display: grid; min-width: 0; gap: 5px; font-size: 12px; }
+.admin-ai-settings label > span { font-weight: 600; }
+.admin-ai-settings :is(select, input) { box-sizing: border-box; width: 100%; min-height: 36px; padding: 0 8px; border: 1px solid #cbd2dc; border-radius: 6px; background: #fff; color: inherit; font: inherit; }
+.admin-ai-budgets { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr)); gap: 12px; }
+.admin-ai-settings small, .ai-action-estimate { color: #596575; font-size: 11px; }
+.ai-action-estimate { display: block; }
 .admin-signals-table th:nth-child(1) { width: 31%; }
 .admin-signals-table th:nth-child(2) { width: 22%; }
 .admin-signals-table th:nth-child(3) { width: 29%; }
