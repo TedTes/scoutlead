@@ -2,7 +2,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
-from app.dependencies import AIControls, AppServices, CurrentAuth, DbSession, get_services
+from app.dependencies import AIControls, AppServices, CurrentAuth, CurrentWorkspaceId, DbSession, get_services
 from campaigns.repository import CampaignRepository
 from job_queue.schemas import QueueJobRead
 from job_queue.service import QueueService
@@ -31,11 +31,12 @@ def create_lead_outreach_draft(
     services: Annotated[AppServices, Depends(get_services)],
     auth: CurrentAuth,
     control: AIControls,
+    workspace_id: CurrentWorkspaceId,
 ):
     return MessageService(
         session=session,
         email=services.email,
-        llm=control.client("outreach"),
+        llm=control.client("outreach", workspace_id=workspace_id),
         workspace_id=auth.workspace_id,
     ).create_outreach_draft_for_lead(lead_id)
 

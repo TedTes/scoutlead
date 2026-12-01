@@ -2,7 +2,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
-from app.dependencies import AIControls, AppServices, CurrentAuth, DbSession, get_services
+from app.dependencies import AIControls, AppServices, CurrentAuth, CurrentWorkspaceId, DbSession, get_services
 from demo_sites.service import DemoAttachment, DemoRead, DemoVisit, LeadDemoService
 from demo_sites.vetting import VetReview, recent_reviews
 from db.models import TerritoryModel
@@ -14,8 +14,11 @@ Services = Annotated[AppServices, Depends(get_services)]
 
 
 @router.get("/ai-estimates")
-def ai_estimates(auth: CurrentAuth, control: AIControls):
-    return {"demo": control.estimate("demo"), "outreach": control.estimate("outreach")}
+def ai_estimates(workspace_id: CurrentWorkspaceId, control: AIControls):
+    return {
+        "demo": control.estimate("demo", workspace_id=workspace_id),
+        "outreach": control.estimate("outreach", workspace_id=workspace_id),
+    }
 
 
 @router.get("/vetting/{audience_id}", response_model=list[VetReview])
@@ -42,8 +45,11 @@ def attach_demo(
 
 
 @router.post("/{lead_id}/build", response_model=DemoRead, status_code=202)
-def queue_demo(lead_id: str, session: DbSession, auth: CurrentAuth, services: Services, control: AIControls):
-    llm = control.client("demo")
+def queue_demo(
+    lead_id: str, session: DbSession, auth: CurrentAuth, services: Services,
+    control: AIControls, workspace_id: CurrentWorkspaceId,
+):
+    llm = control.client("demo", workspace_id=workspace_id)
     return LeadDemoService(session, services.settings, auth.workspace_id).queue_build(lead_id, llm=llm)
 
 

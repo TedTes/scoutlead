@@ -74,7 +74,7 @@ def create_database(engine: Engine) -> None:
     _ensure_outcome_columns(engine)
     _ensure_qualified_contact_columns(engine)
     _ensure_product_workspace_columns(engine)
-    _ensure_workspace_sender_columns(engine)
+    _ensure_workspace_columns(engine)
     _ensure_email_connection_workspace_columns(engine)
 
 
@@ -154,7 +154,7 @@ def _ensure_offer_columns(engine: Engine) -> None:
                 )
 
 
-def _ensure_workspace_sender_columns(engine: Engine) -> None:
+def _ensure_workspace_columns(engine: Engine) -> None:
     inspector = inspect(engine)
     if not inspector.has_table("workspaces"):
         return
@@ -163,6 +163,7 @@ def _ensure_workspace_sender_columns(engine: Engine) -> None:
         "sender_legal_name": "VARCHAR(255)",
         "sender_mailing_address": "TEXT",
         "sender_contact": "VARCHAR(500)",
+        "ai_models": "JSON",
     }
     with engine.begin() as connection:
         for column_name, column_type in columns.items():

@@ -47,6 +47,7 @@ class WorkspaceModel(TimestampMixin, Base):
     sender_legal_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     sender_mailing_address: Mapped[str | None] = mapped_column(Text, nullable=True)
     sender_contact: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    ai_models: Mapped[dict[str, str] | None] = mapped_column(JSON, nullable=True)
 
     owner: Mapped[UserModel | None] = relationship(back_populates="workspaces")
     products: Mapped[list["ProductModel"]] = relationship(back_populates="workspace")

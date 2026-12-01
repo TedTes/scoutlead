@@ -21,6 +21,7 @@ from ai_controls.service import AIControl
 from auth.context import AuthContext
 from auth.repository import AuthRepository
 from db.session import Database
+from products.repository import DEFAULT_WORKSPACE_ID
 from tools.browser import DirectHttpBrowserTool
 from tools.email import EmailTool
 from tools.search import SearchTool
@@ -168,6 +169,13 @@ def get_auth_context(request: Request, session: DbSession) -> AuthContext:
 
 
 CurrentAuth = Annotated[AuthContext, Depends(get_auth_context)]
+
+
+def current_workspace_id(auth: CurrentAuth) -> str:
+    return auth.workspace_id or DEFAULT_WORKSPACE_ID
+
+
+CurrentWorkspaceId = Annotated[str, Depends(current_workspace_id)]
 
 
 async def require_admin(

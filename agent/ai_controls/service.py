@@ -8,15 +8,15 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import case, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from agents.llm import AnthropicStructuredLLMClient, LLMClient, OpenAIStructuredLLMClient
 from app.config import Settings
-from db.models import AISettingsModel, AIUsageModel
-from shared.errors import ConfigurationError, SoutleadError, ValidationError
+from db.models import AISettingsModel, AIUsageModel, WorkspaceModel
+from shared.errors import ConfigurationError, NotFoundError, SoutleadError, ValidationError
 from shared.utils import new_id, utcnow
 
 Workflow = Literal["vetting", "demo", "outreach"]
@@ -47,9 +47,15 @@ MODELS = {
 
 
 class AISettingsUpdate(BaseModel):
-    models: dict[Workflow, str | None] = Field(default_factory=dict)
+    models: dict[Workflow, str | None] | None = None
     daily_limit_micros: int | None = Field(default=None, ge=0, le=100_000_000_000)
     monthly_limit_micros: int | None = Field(default=None, ge=0, le=100_000_000_000)
+
+
+class WorkspaceAIModelsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    models: dict[Workflow, str | None]
 
 
 class AIBudgetError(SoutleadError):
@@ -66,20 +72,25 @@ class AIControl:
     def available(self, rate: ModelRate) -> bool:
         return bool(self.settings.anthropic_api_key if rate.provider == "anthropic" else self.settings.openai_api_key)
 
-    def selected(self, workflow: Workflow) -> str | None:
+    def selected(self, workflow: Workflow, *, workspace_id: str | None = None) -> str | None:
         with self.sessions() as session:
+            workspace = session.get(WorkspaceModel, workspace_id) if workspace_id else None
+            if workspace and (model := (workspace.ai_models or {}).get(workflow)):
+                return model
             policy = session.get(AISettingsModel, SETTINGS_ID)
             model = policy.models.get(workflow) if policy else None
         return model or getattr(self.default, "model", None)
 
-    def client(self, workflow: Workflow, *, model: str | None = None) -> LLMClient:
-        model = model or self.selected(workflow)
+    def client(
+        self, workflow: Workflow, *, model: str | None = None, workspace_id: str | None = None,
+    ) -> LLMClient:
+        model = model or self.selected(workflow, workspace_id=workspace_id)
         rate = MODELS.get(model or "")
         if rate is None:
             with self.sessions() as session:
                 policy = session.get(AISettingsModel, SETTINGS_ID)
                 if policy and _limited(policy):
-                    raise ConfigurationError("Select a priced model in Admin AI settings to use this workflow with a spending limit.")
+                    raise ConfigurationError("Choose a model with listed pricing in Settings to run within the AI spending limits.")
             if model != getattr(self.default, "model", None):
                 raise ConfigurationError("The queued AI model is no longer available.")
             return self.default
@@ -96,8 +107,8 @@ class AIControl:
             return AnthropicStructuredLLMClient(api_key=self.settings.anthropic_api_key, **options)
         return OpenAIStructuredLLMClient(api_key=self.settings.openai_api_key, **options)
 
-    def estimate(self, workflow: Workflow) -> dict:
-        model = self.selected(workflow)
+    def estimate(self, workflow: Workflow, *, workspace_id: str | None = None) -> dict:
+        model = self.selected(workflow, workspace_id=workspace_id)
         rate = MODELS.get(model or "")
         screenshot_tokens = 8000 if workflow == "vetting" and self.settings.demo_vetting_capture_enabled else 0
         return {
@@ -117,30 +128,56 @@ class AIControl:
                 "monthly_limit_micros": row.monthly_limit_micros if row else None,
                 "daily_used_micros": daily,
                 "monthly_used_micros": monthly,
-                "options": [
-                    {"id": model, "provider": rate.provider, "label": rate.label,
-                     "input_usd_per_million": float(rate.input_rate),
-                     "output_usd_per_million": float(rate.output_rate),
-                     "available": self.available(rate)}
-                    for model, rate in MODELS.items()
-                ],
+                "options": self._options(),
             }
 
     def save(self, data: AISettingsUpdate) -> dict:
-        for model in data.models.values():
-            if model is not None and (model not in MODELS or not self.available(MODELS[model])):
-                raise ValidationError("Choose a model with a configured provider.")
-        if (data.daily_limit_micros is not None or data.monthly_limit_micros is not None) and any(
-            (data.models.get(workflow) or getattr(self.default, "model", None)) not in MODELS
-            for workflow in OUTPUT_LIMITS
-        ):
-            raise ValidationError("Choose a priced model for each workflow before setting a spending limit.")
+        if data.models is not None:
+            self._validate_models(data.models)
         with self.sessions.begin() as session:
             row = _lock_policy(session)
-            row.models = {key: value for key, value in data.models.items() if value is not None}
+            if data.models is not None:
+                row.models = {key: value for key, value in data.models.items() if value is not None}
             row.daily_limit_micros = data.daily_limit_micros
             row.monthly_limit_micros = data.monthly_limit_micros
         return self.read()
+
+    def read_workspace(self, workspace_id: str) -> dict:
+        with self.sessions() as session:
+            workspace = session.get(WorkspaceModel, workspace_id)
+            if workspace is None:
+                raise NotFoundError("Workspace not found.")
+            policy = session.get(AISettingsModel, SETTINGS_ID)
+            default = getattr(self.default, "model", None)
+            defaults = policy.models if policy else {}
+            return {
+                "models": workspace.ai_models or {},
+                "default_models": {workflow: defaults.get(workflow) or default for workflow in OUTPUT_LIMITS},
+                "options": self._options(),
+            }
+
+    def save_workspace(self, workspace_id: str, data: WorkspaceAIModelsUpdate) -> dict:
+        self._validate_models(data.models)
+        with self.sessions.begin() as session:
+            workspace = session.get(WorkspaceModel, workspace_id)
+            if workspace is None:
+                raise NotFoundError("Workspace not found.")
+            workspace.ai_models = {key: value for key, value in data.models.items() if value is not None}
+        return self.read_workspace(workspace_id)
+
+    def _validate_models(self, models: dict[Workflow, str | None]) -> None:
+        for model in models.values():
+            if model is not None and (model not in MODELS or not self.available(MODELS[model])):
+                raise ValidationError("Choose an available AI model.")
+
+    def _options(self) -> list[dict]:
+        return [
+            {"id": model, "provider": rate.provider, "label": rate.label,
+             "input_usd_per_million": float(rate.input_rate),
+             "output_usd_per_million": float(rate.output_rate),
+             "available": self.available(rate)}
+            for model, rate in MODELS.items()
+        ]
 
     def _meter(self, workflow, model, rate, task, body, image_count, request):
         max_output = body.get("max_tokens") or body.get("max_output_tokens")

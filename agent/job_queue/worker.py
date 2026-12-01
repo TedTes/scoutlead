@@ -212,10 +212,14 @@ def _execute_job(
             freshness_days=services.settings.website_capture_freshness_days,
         ).capture(str(job.payload["business_id"]))
     elif job.type == JobType.DEMO_BUILD.value:
-        llm = get_ai_control(services).client("demo", model=job.payload.get("ai_model"))
+        llm = get_ai_control(services).client(
+            "demo", model=job.payload.get("ai_model"), workspace_id=services.settings.demo_workspace_id,
+        )
         build_demo(session, services.settings, llm, job.id, str(job.payload["lead_id"]))
     elif job.type == JobType.DEMO_VET.value:
-        llm = get_ai_control(services).client("vetting", model=job.payload.get("ai_model"))
+        llm = get_ai_control(services).client(
+            "vetting", model=job.payload.get("ai_model"), workspace_id=services.settings.demo_workspace_id,
+        )
         vet_business(session, services.settings, llm, job)
     else:
         raise ValueError(f"unknown job type: {job.type}")
@@ -377,7 +381,7 @@ def _scheduler_tick(session: Session, services: AppServices) -> None:
             stale_after_seconds=900, job_types=(JobType.DEMO_BUILD, JobType.DEMO_VET),
         )
         if services.settings.demo_vetting_audience_id:
-            model = get_ai_control(services).selected("vetting")
+            model = get_ai_control(services).selected("vetting", workspace_id=services.settings.demo_workspace_id)
             if model:
                 enqueue_nightly_vetting(session, services.settings, datetime.now(timezone.utc), model=model)
         _last_demo_vetting_tick = now

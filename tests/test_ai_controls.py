@@ -1,17 +1,22 @@
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
 import httpx
 import pytest
+from fastapi import FastAPI
 from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
 from agents.llm import AnthropicStructuredLLMClient, OpenAIStructuredLLMClient
-from ai_controls.service import AIBudgetError, AIControl, AISettingsUpdate
+from ai_controls.service import AIBudgetError, AIControl, AISettingsUpdate, WorkspaceAIModelsUpdate
 from app.config import Settings
-from db.models import AISettingsModel, AIUsageModel
+from app.dependencies import get_ai_control, get_auth_context
+from auth.context import AuthContext
+from db.models import AISettingsModel, AIUsageModel, UserModel, WorkspaceModel
 from shared.errors import ValidationError
+from workspaces.routes import router as workspace_router
 
 
 class Result(BaseModel):
@@ -21,7 +26,8 @@ class Result(BaseModel):
 @pytest.fixture
 def control(tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'ai.db'}")
-    AISettingsModel.metadata.create_all(engine, tables=[AISettingsModel.__table__, AIUsageModel.__table__])
+    tables = [AISettingsModel, AIUsageModel, UserModel, WorkspaceModel]
+    AISettingsModel.metadata.create_all(engine, tables=[model.__table__ for model in tables])
     yield AIControl(
         Settings(_env_file=None, anthropic_api_key="test", openai_api_key="test", llm_max_attempts=2),
         sessionmaker(engine),
@@ -49,6 +55,40 @@ def test_select_models_independently_and_keep_queued_model(control):
 
     with pytest.raises(ValidationError):
         control.save(AISettingsUpdate(models={"demo": "unknown-model"}))
+
+
+def test_signed_in_workspace_can_change_its_models_only(control):
+    with control.sessions.begin() as session:
+        session.add_all([WorkspaceModel(id="first", name="First"), WorkspaceModel(id="second", name="Second")])
+    control.save(AISettingsUpdate(models={"outreach": "claude-sonnet-5-5"}, monthly_limit_micros=1_000_000))
+    app = FastAPI()
+    app.include_router(workspace_router)
+    app.dependency_overrides[get_ai_control] = lambda: control
+    app.dependency_overrides[get_auth_context] = lambda: AuthContext(user_id="member", workspace_id="first")
+    async def check_routes():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            result = await client.get("/workspace/ai-models")
+            assert result.json()["models"] == {}
+            assert result.json()["default_models"]["outreach"] == "claude-sonnet-5-5"
+            result = await client.put("/workspace/ai-models", json={"models": {"outreach": "gpt-4.1-mini"}})
+            assert result.status_code == 200
+            assert result.json()["models"] == {"outreach": "gpt-4.1-mini"}
+            result = await client.put("/workspace/ai-models", json={"models": {}, "monthly_limit_micros": None})
+            assert result.status_code == 422
+            result = await client.put("/workspace/ai-models", json={"models": {}, "workspace_id": "second"})
+            assert result.status_code == 422
+
+    asyncio.run(check_routes())
+
+    assert control.client("outreach", workspace_id="first").model == "gpt-4.1-mini"
+    assert control.estimate("outreach", workspace_id="first")["model"] == "gpt-4.1-mini"
+    assert control.client("outreach", workspace_id="second").model == "claude-sonnet-5-5"
+    assert control.read()["monthly_limit_micros"] == 1_000_000
+    control.save(AISettingsUpdate(monthly_limit_micros=2_000_000))
+    assert control.client("outreach", workspace_id="second").model == "claude-sonnet-5-5"
+    control.save_workspace("first", WorkspaceAIModelsUpdate(models={"outreach": None}))
+    assert control.client("outreach", workspace_id="first").model == "claude-sonnet-5-5"
 
 
 def test_anthropic_native_output_and_spend_settlement(control, monkeypatch):
@@ -116,6 +156,9 @@ def test_provider_rejection_releases_reservation_and_retry_is_metered(control, m
 
 
 def test_concurrent_reservation_and_unknown_cost_block_second_request(control, monkeypatch):
+    with control.sessions.begin() as session:
+        session.add_all([WorkspaceModel(id="first", name="First"), WorkspaceModel(id="second", name="Second")])
+    control.save_workspace("second", WorkspaceAIModelsUpdate(models={"outreach": "claude-sonnet-5-5"}))
     control.save(AISettingsUpdate(daily_limit_micros=80_000))
     called = Event()
     release = Event()
@@ -129,11 +172,11 @@ def test_concurrent_reservation_and_unknown_cost_block_second_request(control, m
     monkeypatch.setattr("agents.llm.httpx.post", post)
     monkeypatch.setattr("agents.llm.sleep", lambda _delay: None)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        first = pool.submit(generate, control.client("outreach"))
+        first = pool.submit(generate, control.client("outreach", workspace_id="first"))
         try:
             assert called.wait(5)
             with pytest.raises(AIBudgetError, match="daily"):
-                generate(control.client("outreach"))
+                generate(control.client("outreach", workspace_id="second"))
         finally:
             release.set()
         with pytest.raises(AIBudgetError, match="daily"):
