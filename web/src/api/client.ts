@@ -459,6 +459,17 @@ export class ApiClient {
     return this.request<import("../types/domain").LeadDemo>(`/lead-demos/${leadId}`);
   }
 
+  getDemoBuildSettings() {
+    return this.request<import("../types/domain").WorkspaceDemoBuildSettings>("/workspace/demo-builds");
+  }
+
+  saveDemoBuildSettings(enabled: boolean) {
+    return this.request<import("../types/domain").WorkspaceDemoBuildSettings>("/workspace/demo-builds", {
+      method: "PUT",
+      body: JSON.stringify({ enabled }),
+    });
+  }
+
   listLeadVetting(audienceId: string) {
     return this.request<import("../types/domain").VettingReview[]>(`/lead-demos/vetting/${audienceId}`);
   }

@@ -251,6 +251,11 @@ export type LeadDemo = {
   error?: string | null;
 };
 
+export type WorkspaceDemoBuildSettings = {
+  available: boolean;
+  enabled: boolean;
+};
+
 export type AIWorkflow = "vetting" | "demo" | "outreach";
 
 export type AISettingsUpdate = {

@@ -1,6 +1,7 @@
 import { CircleOff, Plus, Target, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { WorkspaceAIModelSettings } from "../components/WorkspaceAIModelSettings";
+import { WorkspaceDemoBuildSettings } from "../components/WorkspaceDemoBuildSettings";
 import { useToast } from "../shared-ui";
 import { useAppData } from "../state/app-data";
 import type { Product } from "../types/domain";
@@ -123,7 +124,10 @@ export function ProductScreen() {
   if (!selectedProduct) {
     return (
       <div className="product-page product-settings-page">
-        <div className="product-settings-shell"><WorkspaceAIModelSettings api={territoryApi} /></div>
+        <div className="product-settings-shell">
+          <WorkspaceAIModelSettings api={territoryApi} />
+          <WorkspaceDemoBuildSettings api={territoryApi} />
+        </div>
         <section className="product-settings-empty">
           <h1>Business settings unavailable</h1>
           <p>Complete account setup before configuring lead discovery.</p>
@@ -136,6 +140,7 @@ export function ProductScreen() {
     <div className="product-page product-settings-page">
       <section className="product-settings-shell">
         <WorkspaceAIModelSettings api={territoryApi} />
+        <WorkspaceDemoBuildSettings api={territoryApi} />
         <form
           className="product-settings-form"
           onSubmit={(event) => {

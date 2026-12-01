@@ -8637,6 +8637,17 @@ body.is-resizing-navigation .rail {
   gap: 10px;
 }
 
+.workspace-demo-build-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+
+.workspace-demo-build-toggle input {
+  accent-color: var(--green);
+}
+
 .product-settings-field {
   display: block;
   margin: 0 0 20px;
