@@ -2,7 +2,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, status
 
-from app.dependencies import AppServices, CurrentAuth, DbSession, get_services
+from app.dependencies import AIControls, AppServices, CurrentAuth, DbSession, get_services
 from outreach_packages.schemas import (
     OutreachAnalyticsRead,
     OutreachEventCreate,
@@ -95,10 +95,10 @@ def generate_for_result(
     result_id: str,
     session: DbSession,
     auth: CurrentAuth,
-    services: Services,
+    control: AIControls,
     data: OutreachGenerateRequest | None = None,
 ):
-    return _service(session, auth.workspace_id, services).generate(
+    return OutreachPackageService(session, workspace_id=auth.workspace_id, llm=control.client("outreach")).generate(
         result_id,
         data or OutreachGenerateRequest(),
     )

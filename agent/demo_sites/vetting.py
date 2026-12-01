@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from agents.llm import AnthropicStructuredLLMClient, LLMClient
+from agents.llm import AnthropicStructuredLLMClient, LLMClient, OpenAIStructuredLLMClient
 from app.config import Settings
 from business_attributes.repository import BusinessAttributeRepository, attribute_value
 from db.models import AudienceResultModel, BusinessModel, QueueJobModel, TerritoryModel
@@ -35,7 +35,9 @@ def _job_prefix(audience_id: str) -> str:
     return f"{JobType.DEMO_VET.value}:{audience_id}:"
 
 
-def enqueue_nightly_vetting(session: Session, settings: Settings, now: datetime) -> None:
+def enqueue_nightly_vetting(
+    session: Session, settings: Settings, now: datetime, *, model: str | None = None,
+) -> None:
     audience_id = settings.demo_vetting_audience_id
     if not audience_id or not settings.demo_workspace_id:
         return
@@ -77,7 +79,10 @@ def enqueue_nightly_vetting(session: Session, settings: Settings, now: datetime)
     for business_id in candidates:
         queue.enqueue_once(
             JobType.DEMO_VET,
-            {"audience_id": audience_id, "business_id": business_id, "run_date": local.date().isoformat()},
+            {
+                "audience_id": audience_id, "business_id": business_id,
+                "run_date": local.date().isoformat(), "ai_model": model,
+            },
             dedupe_key=f"{audience_id}:{local.date().isoformat()}:{business_id}",
             max_attempts=1,
             commit=False,
@@ -153,7 +158,9 @@ def vet_business(session: Session, settings: Settings, llm: LLMClient, job: Queu
         context = {"business": name, "trade": category, "market": market,
                    "website_url": website_url, "stored_evidence": observed}
         images: tuple[bytes, ...] = ()
-        if website_url and settings.demo_vetting_capture_enabled and isinstance(llm, AnthropicStructuredLLMClient):
+        if website_url and settings.demo_vetting_capture_enabled and isinstance(
+            llm, (AnthropicStructuredLLMClient, OpenAIStructuredLLMClient),
+        ):
             images, context["browser_capture"] = _capture_for_vetting(settings, business_id, website_url, job_id)
         if website_url and not images and not any(key in observed for key in ("website_quality_score", "performance_score")):
             verdict = VetVerdict(recommendation="insufficient_evidence", reason="There is a website, but no current quality evidence.")
@@ -173,7 +180,7 @@ def vet_business(session: Session, settings: Settings, llm: LLMClient, job: Queu
             }
             verdict = (
                 llm.generate_object(**inputs, images=images)
-                if images and isinstance(llm, AnthropicStructuredLLMClient)
+                if images
                 else llm.generate_object(**inputs)
             )
     review = VetReview(**verdict.model_dump(), business_id=business_id, business_name=name, checked_at=utcnow())

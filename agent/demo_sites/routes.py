@@ -2,7 +2,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
-from app.dependencies import AppServices, CurrentAuth, DbSession, get_services
+from app.dependencies import AIControls, AppServices, CurrentAuth, DbSession, get_services
 from demo_sites.service import DemoAttachment, DemoRead, DemoVisit, LeadDemoService
 from demo_sites.vetting import VetReview, recent_reviews
 from db.models import TerritoryModel
@@ -11,6 +11,11 @@ from shared.errors import NotFoundError
 
 router = APIRouter(prefix="/lead-demos", tags=["lead-demos"])
 Services = Annotated[AppServices, Depends(get_services)]
+
+
+@router.get("/ai-estimates")
+def ai_estimates(auth: CurrentAuth, control: AIControls):
+    return {"demo": control.estimate("demo"), "outreach": control.estimate("outreach")}
 
 
 @router.get("/vetting/{audience_id}", response_model=list[VetReview])
@@ -37,8 +42,9 @@ def attach_demo(
 
 
 @router.post("/{lead_id}/build", response_model=DemoRead, status_code=202)
-def queue_demo(lead_id: str, session: DbSession, auth: CurrentAuth, services: Services):
-    return LeadDemoService(session, services.settings, auth.workspace_id).queue_build(lead_id, llm=services.llm)
+def queue_demo(lead_id: str, session: DbSession, auth: CurrentAuth, services: Services, control: AIControls):
+    llm = control.client("demo")
+    return LeadDemoService(session, services.settings, auth.workspace_id).queue_build(lead_id, llm=llm)
 
 
 @router.post("/{lead_id}/approve", response_model=DemoRead)

@@ -12,6 +12,8 @@ from shared.utils import safe_json_loads
 from shared.errors import ConfigurationError
 from shared.logger import get_logger
 
+RequestMeter = Callable[[str, dict[str, Any], int, Callable[[], httpx.Response]], httpx.Response]
+
 TModel = TypeVar("TModel", bound=BaseModel)
 
 logger = get_logger(__name__)
@@ -134,8 +136,12 @@ class OpenAIStructuredLLMClient:
         timeout_seconds: float = 20.0,
         max_attempts: int = DEFAULT_MAX_ATTEMPTS,
         retry_backoff_seconds: float = DEFAULT_RETRY_BACKOFF_SECONDS,
+        meter: RequestMeter | None = None,
+        token_limit: int | None = None,
     ) -> None:
         self.api_key = api_key
+        self.meter = meter
+        self.token_limit = token_limit
         self.model = model
         self.timeout_seconds = timeout_seconds
         self.max_attempts = max(1, max_attempts)
@@ -150,46 +156,46 @@ class OpenAIStructuredLLMClient:
         prompt: str,
         response_model: type[TModel],
         context: dict[str, Any] | None = None,
+        images: tuple[bytes, ...] = (),
     ) -> TModel:
+        user_text = "\n\n".join([prompt, f"Task: {task}", f"Context JSON: {context or {}}"])
+        content = user_text
+        if images:
+            content = [
+                {"type": "input_text", "text": user_text},
+                *[
+                    {"type": "input_image", "image_url": f"data:image/png;base64,{b64encode(image).decode('ascii')}"}
+                    for image in images
+                ],
+            ]
+        body = {
+            "model": self.model,
+            "input": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": content},
+            ],
+            "text": {"format": {
+                "type": "json_schema", "name": response_model.__name__,
+                "schema": response_model.model_json_schema(), "strict": False,
+            }},
+        }
+        if self.token_limit is not None:
+            body["max_output_tokens"] = self.token_limit
+        self.last_usage = {}
         try:
-            schema = response_model.model_json_schema()
+            def request():
+                return httpx.post(
+                    "https://api.openai.com/v1/responses",
+                    headers={"authorization": f"Bearer {self.api_key}", "content-type": "application/json"},
+                    timeout=self.timeout_seconds,
+                    json=body,
+                )
             response = _post_with_retry(
                 provider="openai",
                 task=task,
                 max_attempts=self.max_attempts,
                 backoff_seconds=self.retry_backoff_seconds,
-                request=lambda: httpx.post(
-                    "https://api.openai.com/v1/responses",
-                    headers={
-                        "authorization": f"Bearer {self.api_key}",
-                        "content-type": "application/json",
-                    },
-                    timeout=self.timeout_seconds,
-                    json={
-                        "model": self.model,
-                        "input": [
-                            {"role": "system", "content": system},
-                            {
-                                "role": "user",
-                                "content": "\n\n".join(
-                                    [
-                                        prompt,
-                                        f"Task: {task}",
-                                        f"Context JSON: {context or {}}",
-                                    ]
-                                ),
-                            },
-                        ],
-                        "text": {
-                            "format": {
-                                "type": "json_schema",
-                                "name": response_model.__name__,
-                                "schema": schema,
-                                "strict": False,
-                            }
-                        },
-                    },
-                ),
+                request=(lambda: self.meter(task, body, len(images), request)) if self.meter else request,
             )
             payload = response.json()
             self.last_usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
@@ -260,8 +266,12 @@ class AnthropicStructuredLLMClient:
         timeout_seconds: float = 20.0,
         max_attempts: int = DEFAULT_MAX_ATTEMPTS,
         retry_backoff_seconds: float = DEFAULT_RETRY_BACKOFF_SECONDS,
+        meter: RequestMeter | None = None,
+        token_limit: int | None = None,
     ) -> None:
         self.api_key = api_key
+        self.meter = meter
+        self.token_limit = token_limit
         self.model = model
         self.timeout_seconds = timeout_seconds
         self.max_attempts = max(1, max_attempts)
@@ -294,47 +304,50 @@ class AnthropicStructuredLLMClient:
                     for image in images
                 ],
             ]
+        schema = response_model.model_json_schema()
+        native_json = self.model.startswith(("claude-sonnet-5-5", "claude-opus-5-5"))
+        body = {
+            "model": self.model,
+            "max_tokens": min(max_tokens, self.token_limit) if self.token_limit else max_tokens,
+            "system": system,
+            "messages": [{"role": "user", "content": content}],
+        }
+        if native_json:
+            body["output_config"] = {
+                "effort": "low",
+                "format": {"type": "json_schema", "schema": _anthropic_json_schema(schema)},
+            }
+        else:
+            body["tools"] = [{
+                "name": "return_structured_output",
+                "description": "Return the requested validated structured result.",
+                "input_schema": schema,
+            }]
+            body["tool_choice"] = {"type": "tool", "name": "return_structured_output"}
+        self.last_usage = {}
         try:
+            def request():
+                return httpx.post(
+                    "https://api.anthropic.com/v1/messages",
+                    headers={
+                        "x-api-key": self.api_key, "anthropic-version": "2023-06-01",
+                        "content-type": "application/json",
+                    },
+                    timeout=self.timeout_seconds,
+                    json=body,
+                )
             response = _post_with_retry(
                 provider="anthropic",
                 task=task,
                 max_attempts=self.max_attempts,
                 backoff_seconds=self.retry_backoff_seconds,
-                request=lambda: httpx.post(
-                    "https://api.anthropic.com/v1/messages",
-                    headers={
-                        "x-api-key": self.api_key,
-                        "anthropic-version": "2023-06-01",
-                        "content-type": "application/json",
-                    },
-                    timeout=self.timeout_seconds,
-                    json={
-                        "model": self.model,
-                        "max_tokens": max_tokens,
-                        "system": system,
-                        "messages": [
-                            {
-                                "role": "user",
-                                "content": content,
-                            }
-                        ],
-                        "tools": [
-                            {
-                                "name": "return_structured_output",
-                                "description": "Return the requested validated structured result.",
-                                "input_schema": response_model.model_json_schema(),
-                            }
-                        ],
-                        "tool_choice": {
-                            "type": "tool",
-                            "name": "return_structured_output",
-                        },
-                    },
-                ),
+                request=(lambda: self.meter(task, body, len(images), request)) if self.meter else request,
             )
             payload = response.json()
             self.last_usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
             for block in payload.get("content", []):
+                if native_json and block.get("type") == "text":
+                    return response_model.model_validate_json(block.get("text", ""))
                 if block.get("type") == "tool_use" and block.get("name") == "return_structured_output":
                     return response_model.model_validate(block.get("input"))
             raise ValueError("Anthropic response did not contain structured tool output")
@@ -367,6 +380,30 @@ class AnthropicStructuredLLMClient:
                     "user_message": "Anthropic could not be reached. Try generating again.",
                 },
             ) from exc
+
+
+def _anthropic_json_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    result = dict(schema)
+    constraints = []
+    for key in ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
+                "minLength", "maxLength", "maxItems", "minProperties", "maxProperties", "pattern"):
+        if key in result:
+            constraints.append(f"{key}: {result.pop(key)}.")
+    if result.get("minItems", 0) > 1:
+        constraints.append(f"minItems: {result.pop('minItems')}.")
+    if constraints:
+        result["description"] = " ".join([result.get("description", ""), *constraints]).strip()
+    if result.get("type") == "object" or "properties" in result:
+        result["additionalProperties"] = False
+    for key in ("properties", "$defs", "definitions"):
+        if key in result:
+            result[key] = {name: _anthropic_json_schema(item) for name, item in result[key].items()}
+    for key in ("anyOf", "allOf"):
+        if key in result:
+            result[key] = [_anthropic_json_schema(item) for item in result[key]]
+    if isinstance(result.get("items"), dict):
+        result["items"] = _anthropic_json_schema(result["items"])
+    return result
 
 
 def _post_with_retry(

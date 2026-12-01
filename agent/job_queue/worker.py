@@ -4,9 +4,10 @@ from time import monotonic, sleep
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ai_controls.service import AIBudgetError
 from audience_runs.service import AudienceRunService
 from app.config import get_settings
-from app.dependencies import AppServices, create_app_services
+from app.dependencies import AppServices, create_app_services, get_ai_control
 from app.service_factory import (
     business_index_pipeline_service,
     campaign_service,
@@ -88,6 +89,7 @@ def run_once() -> bool:
                 job_id,
                 str(exc),
                 retry_delay_seconds=None,
+                retry=not isinstance(exc, AIBudgetError),
             )
             if failed_job.status in {
                 JobStatus.FAILED.value,
@@ -210,9 +212,11 @@ def _execute_job(
             freshness_days=services.settings.website_capture_freshness_days,
         ).capture(str(job.payload["business_id"]))
     elif job.type == JobType.DEMO_BUILD.value:
-        build_demo(session, services.settings, services.llm, job.id, str(job.payload["lead_id"]))
+        llm = get_ai_control(services).client("demo", model=job.payload.get("ai_model"))
+        build_demo(session, services.settings, llm, job.id, str(job.payload["lead_id"]))
     elif job.type == JobType.DEMO_VET.value:
-        vet_business(session, services.settings, services.llm, job)
+        llm = get_ai_control(services).client("vetting", model=job.payload.get("ai_model"))
+        vet_business(session, services.settings, llm, job)
     else:
         raise ValueError(f"unknown job type: {job.type}")
 
@@ -372,8 +376,10 @@ def _scheduler_tick(session: Session, services: AppServices) -> None:
         QueueRepository(session).recover_stale_running(
             stale_after_seconds=900, job_types=(JobType.DEMO_BUILD, JobType.DEMO_VET),
         )
-        if getattr(services.llm, "provider", "missing") != "missing":
-            enqueue_nightly_vetting(session, services.settings, datetime.now(timezone.utc))
+        if services.settings.demo_vetting_audience_id:
+            model = get_ai_control(services).selected("vetting")
+            if model:
+                enqueue_nightly_vetting(session, services.settings, datetime.now(timezone.utc), model=model)
         _last_demo_vetting_tick = now
     if (
         services.settings.business_index_scheduler_enabled

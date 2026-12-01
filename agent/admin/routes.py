@@ -18,7 +18,8 @@ from admin.schemas import (
     AdminWebsiteAssessmentLabel,
 )
 from admin.service import AdminDataService
-from app.dependencies import AdminAuth, DbSession
+from ai_controls.service import AISettingsUpdate
+from app.dependencies import AdminAuth, AIControls, DbSession
 from job_queue.schemas import QueueJobRead
 from outreach_packages.schemas import (
     PlaybookAdminRead,
@@ -28,6 +29,16 @@ from outreach_packages.schemas import (
 
 
 router = APIRouter(prefix="/admin", tags=["admin"])
+
+
+@router.get("/ai-settings")
+def read_ai_settings(auth: AdminAuth, control: AIControls):
+    return control.read()
+
+
+@router.put("/ai-settings")
+def update_ai_settings(data: AISettingsUpdate, auth: AdminAuth, control: AIControls):
+    return control.save(data)
 
 
 def _service(session: DbSession, auth: AdminAuth) -> AdminDataService:

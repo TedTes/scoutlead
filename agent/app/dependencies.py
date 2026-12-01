@@ -17,6 +17,7 @@ from agents.llm import (
     OpenAIStructuredLLMClient,
     RemoteJsonLLMClient,
 )
+from ai_controls.service import AIControl
 from auth.context import AuthContext
 from auth.repository import AuthRepository
 from db.session import Database
@@ -140,6 +141,13 @@ def create_app_services(settings: Settings) -> AppServices:
 
 def get_services(request: Request) -> AppServices:
     return request.app.state.services
+
+
+def get_ai_control(services: Annotated[AppServices, Depends(get_services)]) -> AIControl:
+    return AIControl(services.settings, services.db.session_factory, services.llm)
+
+
+AIControls = Annotated[AIControl, Depends(get_ai_control)]
 
 
 def get_session(services: Annotated[AppServices, Depends(get_services)]) -> Session:

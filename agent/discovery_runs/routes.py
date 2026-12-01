@@ -2,7 +2,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Response, status
 
-from app.dependencies import AppServices, CurrentAuth, DbSession, get_services
+from app.dependencies import AIControls, AppServices, CurrentAuth, DbSession, get_services
 from app.service_factory import campaign_service
 from campaign_sources.repository import CampaignSourceRepository
 from campaign_sources.schemas import CampaignSourceRead
@@ -321,12 +321,13 @@ def draft_discovery_shortlist(
     session: DbSession,
     services: Annotated[AppServices, Depends(get_services)],
     auth: CurrentAuth,
+    control: AIControls,
 ):
     _service(session, services, auth).get(run_id)
     return MessageService(
         session=session,
         email=services.email,
-        llm=services.llm,
+        llm=control.client("outreach"),
         workspace_id=auth.workspace_id,
     ).create_outreach_drafts_for_run(run_id)
 

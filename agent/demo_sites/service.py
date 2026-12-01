@@ -43,6 +43,7 @@ class DemoRead(BaseModel):
     can_build: bool
     tracking_available: bool
     enabled: bool = True
+    error: str | None = None
 
 
 class DemoVisit(BaseModel):
@@ -82,7 +83,10 @@ class LeadDemoService:
         if not demo.can_build or getattr(llm, "provider", "missing") == "missing":
             raise ConfigurationError("Demo publishing is not configured.")
         job = QueueRepository(self.session).enqueue_once(
-            JobType.DEMO_BUILD, {"lead_id": lead.id}, dedupe_key=lead.id, commit=False,
+            JobType.DEMO_BUILD,
+            {"lead_id": lead.id, "ai_model": getattr(llm, "model", None)},
+            dedupe_key=lead.id,
+            commit=False,
         )
         lead.demo = {"job_id": job.id}
         self.session.commit()
@@ -138,6 +142,7 @@ class LeadDemoService:
     def _read(self, lead: LeadModel) -> DemoRead:
         content = lead.demo or {}
         state = "empty"
+        error = None
         if content.get("url"):
             state = "approved" if content.get("approved_at") else "ready"
         elif content.get("job_id"):
@@ -146,10 +151,16 @@ class LeadDemoService:
                 JobStatus.QUEUED.value: "queued",
                 JobStatus.RUNNING.value: "building",
             }.get(job.status if job else None, "failed")
+            if state == "failed" and job and job.last_error in {
+                "The daily AI budget cannot cover this request.",
+                "The monthly AI budget cannot cover this request.",
+            }:
+                error = job.last_error
         return DemoRead(
             status=state, url=content.get("url"), slug=content.get("slug"),
             features=content.get("features", []), approved_at=content.get("approved_at"),
             can_build=self.settings.demo_build_enabled, tracking_available=self.cloudflare.can_read,
+            error=error,
         )
 
 

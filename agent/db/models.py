@@ -3,6 +3,7 @@ from typing import Any
 from types import SimpleNamespace
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     DateTime,
     Float,
@@ -70,6 +71,29 @@ class AdminAuditEventModel(TimestampMixin, Base):
     reason: Mapped[str] = mapped_column(Text, nullable=False)
     before: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     after: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+
+
+class AISettingsModel(TimestampMixin, Base):
+    __tablename__ = "ai_settings"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    models: Mapped[dict[str, str]] = mapped_column(JSON, nullable=False, default=dict)
+    daily_limit_micros: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    monthly_limit_micros: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+
+
+class AIUsageModel(Base):
+    __tablename__ = "ai_usage"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    workflow: Mapped[str] = mapped_column(String(32), nullable=False)
+    task: Mapped[str] = mapped_column(String(80), nullable=False)
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    model: Mapped[str] = mapped_column(String(100), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    cost_micros: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    usage: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
 
 
 class ProductModel(TimestampMixin, Base):

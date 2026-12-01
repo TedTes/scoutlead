@@ -179,12 +179,13 @@ class QueueRepository:
         error: str,
         *,
         retry_delay_seconds: int | None = None,
+        retry: bool = True,
     ) -> QueueJobModel:
         job = self._get(job_id)
         if job.status != JobStatus.RUNNING.value:
             raise ConflictError("only running jobs can fail", {"job_id": job_id, "status": job.status})
         job.last_error = error
-        if job.attempts < job.max_attempts:
+        if retry and job.attempts < job.max_attempts:
             job.status = JobStatus.QUEUED.value
             delay = retry_delay_seconds if retry_delay_seconds is not None else 30 * job.attempts
             job.run_after = utcnow() + timedelta(seconds=delay)
