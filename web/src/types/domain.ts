@@ -254,15 +254,18 @@ export type LeadDemo = {
 export type AIWorkflow = "vetting" | "demo" | "outreach";
 
 export type AISettingsUpdate = {
-  models: Partial<Record<AIWorkflow, string | null>>;
   daily_limit_micros: number | null;
   monthly_limit_micros: number | null;
 };
 
 export type AISettings = AISettingsUpdate & {
-  default_model: string | null;
   daily_used_micros: number;
   monthly_used_micros: number;
+};
+
+export type WorkspaceAIModels = {
+  models: Partial<Record<AIWorkflow, string | null>>;
+  default_models: Record<AIWorkflow, string | null>;
   options: {
     id: string;
     label: string;

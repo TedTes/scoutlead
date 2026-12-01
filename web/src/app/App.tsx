@@ -545,7 +545,7 @@ function AppShell({
         <main className="content">
           {isTraceRoute ? (
             <TraceDebugScreen onExit={returnToApp} />
-          ) : !products.length ? (
+          ) : !products.length && activeScreen !== "product" ? (
             <FirstRunWorkspace
               onOpenDemo={() => window.open("/#lead-proof", "_blank", "noopener,noreferrer")}
               onSetUp={() => setIsCreatingProduct(true)}
@@ -902,8 +902,7 @@ function ProductManagementSection({
     <section className="mng" aria-label="Management">
       <p className="mng-label">Manage</p>
       <button
-        className={manageItemClass(hasProduct, activeScreen === "product")}
-        disabled={!hasProduct}
+        className={manageItemClass(true, activeScreen === "product")}
         aria-label="Settings"
         title="Settings"
         type="button"

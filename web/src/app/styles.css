@@ -8627,6 +8627,16 @@ body.is-resizing-navigation .rail {
   min-width: 0;
 }
 
+.workspace-ai-models-form .product-settings-field {
+  margin-bottom: 14px;
+}
+
+.workspace-ai-models-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
 .product-settings-field {
   display: block;
   margin: 0 0 20px;

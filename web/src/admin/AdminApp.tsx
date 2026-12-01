@@ -45,7 +45,7 @@ export function AdminApp({ accountSlot, adminEmail, getAuthToken }: AdminAppProp
             <button className={view === "jobs" ? "active" : ""} title="Collection" type="button" onClick={() => setView("jobs")}><Database size={15} /><span>Collection</span></button>
             <button className={view === "signals" ? "active" : ""} title="Attributes" type="button" onClick={() => setView("signals")}><Activity size={15} /><span>Attributes</span></button>
             <button className={view === "outreach" ? "active" : ""} title="Outreach" type="button" onClick={() => setView("outreach")}><MessageSquareText size={15} /><span>Outreach</span></button>
-            <button className={view === "ai" ? "active" : ""} title="AI settings" type="button" onClick={() => setView("ai")}><Sparkles size={15} /><span>AI settings</span></button>
+            <button className={view === "ai" ? "active" : ""} title="AI spending" type="button" onClick={() => setView("ai")}><Sparkles size={15} /><span>AI spending</span></button>
             <div className="admin-sidebar-account">
               {accountSlot}
               {adminEmail ? <span title={adminEmail}>{adminEmail}</span> : null}

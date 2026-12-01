@@ -440,6 +440,17 @@ export class ApiClient {
     });
   }
 
+  getWorkspaceAIModels() {
+    return this.request<import("../types/domain").WorkspaceAIModels>("/workspace/ai-models");
+  }
+
+  saveWorkspaceAIModels(models: import("../types/domain").WorkspaceAIModels["models"]) {
+    return this.request<import("../types/domain").WorkspaceAIModels>("/workspace/ai-models", {
+      method: "PUT",
+      body: JSON.stringify({ models }),
+    });
+  }
+
   getAIEstimates() {
     return this.request<Record<"demo" | "outreach", import("../types/domain").AIEstimate>>("/lead-demos/ai-estimates");
   }
