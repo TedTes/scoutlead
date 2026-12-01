@@ -33,6 +33,7 @@ from signal_collection.scheduler import enqueue_due_signal_collections
 from products.repository import ProductRepository
 from source_requests.service import SourceRequestService
 from outcomes.maintenance import run_outcome_maintenance
+from shared.errors import DemoBuildsPaused
 from shared.logger import configure_logging, get_logger
 from territories.scheduler import enqueue_due_territories
 from website_capture.playwright_provider import PlaywrightBrowserCapture
@@ -89,7 +90,7 @@ def run_once() -> bool:
                 job_id,
                 str(exc),
                 retry_delay_seconds=None,
-                retry=not isinstance(exc, AIBudgetError),
+                retry=not isinstance(exc, (AIBudgetError, DemoBuildsPaused)),
             )
             if failed_job.status in {
                 JobStatus.FAILED.value,

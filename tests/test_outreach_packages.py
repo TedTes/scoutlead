@@ -14,6 +14,7 @@ from db.models import (
     OutreachTemplateModel,
     ProductModel,
     TerritoryModel,
+    WorkspaceModel,
 )
 from db.session import create_database
 from app.config import Settings
@@ -21,7 +22,7 @@ from demo_sites.cloudflare import DemoCloudflare
 from demo_sites.service import DemoAttachment, LeadDemoService, build_demo
 from demo_sites.vetting import enqueue_nightly_vetting, recent_reviews, vet_business
 from job_queue.repository import QueueRepository
-from job_queue.schemas import JobType
+from job_queue.schemas import JobStatus, JobType
 from db.models import QueueJobModel
 from outreach_packages.schemas import (
     OutreachEventCreate,
@@ -39,7 +40,7 @@ from outreach_packages.service import (
     _evidence,
 )
 from leads.workspace import WorkspaceLeadService
-from shared.errors import ConfigurationError, NotFoundError, ValidationError
+from shared.errors import ConfigurationError, DemoBuildsPaused, NotFoundError, ValidationError
 from shared.utils import new_id, utcnow
 
 
@@ -500,18 +501,39 @@ def test_demo_is_built_only_on_request_and_reuses_copy_after_a_publish_retry(mon
     with _session_factory()() as session:
         result = _seed_result(session, confirmed=True)
         lead_id = result.outreach_lead_id
+        session.add(WorkspaceModel(id="workspace:first", name="Demo tests"))
+        session.commit()
         service = LeadDemoService(session, settings, "workspace:first")
         llm = DemoLLM()
 
         assert service.get(lead_id).status == "empty"
+        assert service.build_settings().model_dump() == {"available": True, "enabled": False}
+        with pytest.raises(DemoBuildsPaused):
+            service.queue_build(lead_id, llm=llm)
+        assert session.scalar(select(func.count()).select_from(QueueJobModel)) == 0
+        service.set_builds_enabled(True)
         assert session.scalar(select(func.count()).select_from(QueueJobModel)) == 0
         assert service.queue_build(lead_id, llm=llm).status == "queued"
         assert service.queue_build(lead_id, llm=llm).status == "queued"
         assert session.scalar(select(func.count()).select_from(QueueJobModel)) == 1
+        service.set_builds_enabled(False)
+        canceled_job = session.scalar(select(QueueJobModel))
+        assert canceled_job.status == JobStatus.CANCELED.value
+        assert service.get(lead_id).error == "Demo builds are turned off in Settings."
+        assert not calls
+
         queue = QueueRepository(session)
+        service.set_builds_enabled(True)
+        assert queue.claim_next() is None
+        service.queue_build(lead_id, llm=llm)
         job = queue.claim_next()
         assert job.type == JobType.DEMO_BUILD.value
         assert service.get(lead_id).status == "building"
+        service.set_builds_enabled(False)
+        with pytest.raises(DemoBuildsPaused):
+            build_demo(session, settings, llm, job.id, lead_id)
+        assert not calls
+        service.set_builds_enabled(True)
         with pytest.raises(ConfigurationError):
             build_demo(session, settings, llm, job.id, lead_id)
         build_demo(session, settings, llm, job.id, lead_id)

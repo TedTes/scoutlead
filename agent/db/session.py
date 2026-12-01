@@ -164,6 +164,7 @@ def _ensure_workspace_columns(engine: Engine) -> None:
         "sender_mailing_address": "TEXT",
         "sender_contact": "VARCHAR(500)",
         "ai_models": "JSON",
+        "demo_builds_enabled": "BOOLEAN NOT NULL DEFAULT FALSE",
     }
     with engine.begin() as connection:
         for column_name, column_type in columns.items():

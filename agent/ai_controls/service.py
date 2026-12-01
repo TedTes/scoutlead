@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from agents.llm import AnthropicStructuredLLMClient, LLMClient, OpenAIStructuredLLMClient
 from app.config import Settings
 from db.models import AISettingsModel, AIUsageModel, WorkspaceModel
-from shared.errors import ConfigurationError, NotFoundError, SoutleadError, ValidationError
+from shared.errors import ConfigurationError, DemoBuildsPaused, NotFoundError, SoutleadError, ValidationError
 from shared.utils import new_id, utcnow
 
 Workflow = Literal["vetting", "demo", "outreach"]
@@ -98,7 +98,7 @@ class AIControl:
             raise ConfigurationError(f"{rate.label} is missing its provider key on this service.")
 
         def meter(task, body, image_count, request):
-            return self._meter(workflow, model, rate, task, body, image_count, request)
+            return self._meter(workflow, model, rate, task, body, image_count, request, workspace_id=workspace_id)
 
         options = dict(model=model, timeout_seconds=self.settings.llm_timeout_seconds,
                        max_attempts=self.settings.llm_max_attempts,
@@ -179,10 +179,16 @@ class AIControl:
             for model, rate in MODELS.items()
         ]
 
-    def _meter(self, workflow, model, rate, task, body, image_count, request):
+    def _meter(self, workflow, model, rate, task, body, image_count, request, *, workspace_id):
         max_output = body.get("max_tokens") or body.get("max_output_tokens")
         held = _price(rate, _input_bound(body, image_count), max_output)
         with self.sessions.begin() as session:
+            if workflow == "demo" and workspace_id and not session.scalar(
+                select(WorkspaceModel.demo_builds_enabled)
+                .where(WorkspaceModel.id == workspace_id)
+                .with_for_update()
+            ):
+                raise DemoBuildsPaused()
             policy = _lock_policy(session)
             now = utcnow()
             if _limited(policy):

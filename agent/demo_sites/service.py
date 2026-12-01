@@ -6,17 +6,19 @@ import re
 from typing import Annotated, Literal
 from urllib.parse import urlsplit, urlunsplit
 
-from pydantic import BaseModel, Field
-from sqlalchemy import select
+from pydantic import BaseModel, Field, StrictBool
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from agents.llm import AnthropicStructuredLLMClient, LLMClient
 from app.config import Settings
-from db.models import BusinessModel, LeadModel, ProductModel, QueueJobModel
+from db.models import BusinessModel, LeadModel, ProductModel, QueueJobModel, WorkspaceModel
 from demo_sites.cloudflare import DemoCloudflare, render_demo, validate_demo_layout
 from job_queue.repository import QueueRepository
 from job_queue.schemas import JobStatus, JobType
-from shared.errors import ConfigurationError, ConflictError, NotFoundError, ValidationError, WorkflowBoundaryError
+from shared.errors import (
+    ConfigurationError, ConflictError, DemoBuildsPaused, NotFoundError, ValidationError, WorkflowBoundaryError,
+)
 from shared.utils import utcnow
 
 
@@ -26,6 +28,15 @@ Feature = Annotated[str, Field(min_length=1, max_length=160)]
 class DemoAttachment(BaseModel):
     url: str = Field(max_length=512)
     features: list[Feature] = Field(default_factory=list, max_length=8)
+
+
+class DemoBuildSettings(BaseModel):
+    available: bool
+    enabled: bool
+
+
+class DemoBuildUpdate(BaseModel):
+    enabled: StrictBool
 
 
 class DemoCopy(BaseModel):
@@ -60,6 +71,44 @@ class LeadDemoService:
         self.workspace_id = workspace_id
         self.cloudflare = DemoCloudflare(settings)
 
+    def build_settings(self) -> DemoBuildSettings:
+        available = self._publishing_enabled()
+        return DemoBuildSettings(
+            available=available,
+            enabled=available and _workspace_builds_enabled(self.session, self.workspace_id),
+        )
+
+    def set_builds_enabled(self, enabled: bool) -> DemoBuildSettings:
+        if not self._publishing_enabled():
+            raise WorkflowBoundaryError("Demo publishing is not configured for this workspace.")
+        workspace = self.session.get(WorkspaceModel, self.workspace_id, with_for_update=True)
+        if workspace is None:
+            raise NotFoundError("Workspace not found.")
+        workspace.demo_builds_enabled = enabled
+        if not enabled:
+            workspace_job_ids = (
+                select(LeadModel.demo["job_id"].as_string())
+                .join(ProductModel, ProductModel.id == LeadModel.product_id)
+                .where(ProductModel.workspace_id == workspace.id)
+            )
+            self.session.execute(
+                update(QueueJobModel)
+                .where(
+                    QueueJobModel.type == JobType.DEMO_BUILD.value,
+                    QueueJobModel.status == JobStatus.QUEUED.value,
+                    QueueJobModel.id.in_(workspace_job_ids),
+                )
+                .values(status=JobStatus.CANCELED.value, completed_at=utcnow(), last_error=DemoBuildsPaused.message)
+            )
+        self.session.commit()
+        return DemoBuildSettings(available=True, enabled=enabled)
+
+    def _publishing_enabled(self) -> bool:
+        return bool(
+            self.settings.demo_build_enabled and self.workspace_id
+            and self.workspace_id == self.settings.demo_workspace_id
+        )
+
     def get(self, lead_id: str) -> DemoRead:
         if self.workspace_id is None or self.workspace_id != self.settings.demo_workspace_id:
             return DemoRead(status="empty", can_build=False, tracking_available=False, enabled=False)
@@ -80,8 +129,10 @@ class LeadDemoService:
         demo = self._read(lead)
         if demo.status in {"queued", "building"} or demo.url:
             return demo
-        if not demo.can_build or getattr(llm, "provider", "missing") == "missing":
+        if not self._publishing_enabled() or getattr(llm, "provider", "missing") == "missing":
             raise ConfigurationError("Demo publishing is not configured.")
+        if not _workspace_builds_enabled(self.session, self.workspace_id, lock=True):
+            raise DemoBuildsPaused()
         job = QueueRepository(self.session).enqueue_once(
             JobType.DEMO_BUILD,
             {"lead_id": lead.id, "ai_model": getattr(llm, "model", None)},
@@ -154,14 +205,22 @@ class LeadDemoService:
             if state == "failed" and job and job.last_error in {
                 "The daily AI budget cannot cover this request.",
                 "The monthly AI budget cannot cover this request.",
+                DemoBuildsPaused.message,
             }:
                 error = job.last_error
         return DemoRead(
             status=state, url=content.get("url"), slug=content.get("slug"),
             features=content.get("features", []), approved_at=content.get("approved_at"),
-            can_build=self.settings.demo_build_enabled, tracking_available=self.cloudflare.can_read,
+            can_build=self.build_settings().enabled, tracking_available=self.cloudflare.can_read,
             error=error,
         )
+
+
+def _workspace_builds_enabled(session: Session, workspace_id: str | None, *, lock: bool = False) -> bool:
+    query = select(WorkspaceModel.demo_builds_enabled).where(WorkspaceModel.id == workspace_id)
+    if lock:
+        query = query.with_for_update()
+    return bool(session.scalar(query))
 
 
 def is_shortlisted(lead: LeadModel) -> bool:
@@ -198,6 +257,8 @@ def build_demo(session: Session, settings: Settings, llm: LLMClient, job_id: str
     product = session.get(ProductModel, lead.product_id)
     if product is None or not settings.demo_workspace_id or product.workspace_id != settings.demo_workspace_id:
         return
+    if not _workspace_builds_enabled(session, product.workspace_id):
+        raise DemoBuildsPaused()
     business = session.get(BusinessModel, lead.business_id) if lead.business_id else None
     business_name = lead.company_name
     market = lead.geography
@@ -259,6 +320,8 @@ def build_demo(session: Session, settings: Settings, llm: LLMClient, job_id: str
     lead = session.get(LeadModel, lead_id, populate_existing=True)
     if lead is None or not is_shortlisted(lead) or (lead.demo or {}).get("job_id") != job_id:
         return
+    if not _workspace_builds_enabled(session, settings.demo_workspace_id):
+        raise DemoBuildsPaused()
     session.rollback()
     publisher.publish(slug, html)
     lead = session.scalar(select(LeadModel).where(LeadModel.id == lead_id).with_for_update())

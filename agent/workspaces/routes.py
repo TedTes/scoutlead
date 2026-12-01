@@ -1,12 +1,28 @@
-from fastapi import APIRouter
+from typing import Annotated
+
+from fastapi import APIRouter, Depends
 
 from ai_controls.service import WorkspaceAIModelsUpdate
-from app.dependencies import AIControls, CurrentAuth, CurrentWorkspaceId, DbSession
+from app.dependencies import (
+    AIControls, AppServices, CurrentAuth, CurrentWorkspaceId, DbSession, get_services,
+)
+from demo_sites.service import DemoBuildSettings, DemoBuildUpdate, LeadDemoService
 from workspaces.repository import WorkspaceRepository
 from workspaces.schemas import SenderProfileRead, SenderProfileUpdate
 
 
 router = APIRouter(prefix="/workspace", tags=["workspace"])
+Services = Annotated[AppServices, Depends(get_services)]
+
+
+@router.get("/demo-builds", response_model=DemoBuildSettings)
+def read_demo_build_settings(session: DbSession, auth: CurrentAuth, services: Services):
+    return LeadDemoService(session, services.settings, auth.workspace_id).build_settings()
+
+
+@router.put("/demo-builds", response_model=DemoBuildSettings)
+def update_demo_build_settings(data: DemoBuildUpdate, session: DbSession, auth: CurrentAuth, services: Services):
+    return LeadDemoService(session, services.settings, auth.workspace_id).set_builds_enabled(data.enabled)
 
 
 @router.get("/ai-models")

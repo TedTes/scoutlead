@@ -14,6 +14,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship, synonym
@@ -48,6 +49,7 @@ class WorkspaceModel(TimestampMixin, Base):
     sender_mailing_address: Mapped[str | None] = mapped_column(Text, nullable=True)
     sender_contact: Mapped[str | None] = mapped_column(String(500), nullable=True)
     ai_models: Mapped[dict[str, str] | None] = mapped_column(JSON, nullable=True)
+    demo_builds_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())
 
     owner: Mapped[UserModel | None] = relationship(back_populates="workspaces")
     products: Mapped[list["ProductModel"]] = relationship(back_populates="workspace")
