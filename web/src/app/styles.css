@@ -11657,7 +11657,7 @@ body.is-resizing-navigation .rail {
   border: 1px solid var(--line);
   border-radius: 8px;
   font-size: 13px;
-  margin: 14px 22px 0;
+  margin: 0;
   padding: 12px;
 }
 
@@ -11674,6 +11674,15 @@ body.is-resizing-navigation .rail {
   color: var(--muted);
   display: block;
   margin-bottom: 3px;
+}
+
+.lead-evaluation-empty {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.lead-evaluation-detail .lead-evaluation-model {
+  margin: 7px 0 0;
 }
 
 .results-header-action[data-tooltip]::after {
@@ -15406,6 +15415,10 @@ button.bulk-recipient-select:hover {
 
 .contact-drawer-panel .drawer-tabs {
   display: none;
+}
+
+.contact-drawer-panel .lead-detail-tabs {
+  display: flex;
 }
 
 .drawer-tabs button {

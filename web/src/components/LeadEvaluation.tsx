@@ -55,13 +55,21 @@ export function LeadEvaluationBadge({ evaluation }: { evaluation: LeadEvaluation
   return <span className={`lead-evaluation-badge is-${review?.verdict || status}`}>{label}</span>;
 }
 
-export function LeadEvaluationDetail({ evaluation }: { evaluation: LeadEvaluation }) {
+export function LeadEvaluationDetail({ evaluation }: { evaluation?: LeadEvaluation }) {
+  if (!evaluation) {
+    return <p className="lead-evaluation-empty">Use Evaluate in the Leads toolbar to assess this business.</p>;
+  }
   const { review, status, error } = evaluation;
   return (
     <section className="lead-evaluation-detail" aria-label="Lead evaluation">
       <LeadEvaluationBadge evaluation={evaluation} />
       {review ? (
         <>
+          {review.model ? (
+            <small className="lead-evaluation-model">{review.model} · {new Date(review.checked_at).toLocaleDateString()}</small>
+          ) : (
+            <small className="lead-evaluation-model">Earlier evaluation. Use Evaluate again to run the AI assessment.</small>
+          )}
           <p>{review.reason}</p>
           {review.evidence.length ? (
             <ul>
@@ -145,7 +153,7 @@ export function LeadEvaluationDialog({ api, selected, loadScope, onClose, onQueu
           {estimate.pending ? (
             <>
               <p>{estimate.pending.toLocaleString()} to evaluate · {estimate.label} · estimated {formatAIUsd(estimate.estimated_micros)} USD</p>
-              <p>ScoutLead uses stored evidence and keeps the results in Leads. You decide which businesses to shortlist.</p>
+              <p>The model reviews business evidence and website screenshots when available. You decide which businesses to shortlist.</p>
             </>
           ) : <p>{estimate.total ? "These leads are already evaluated or queued." : "There are no eligible leads in this selection."}</p>}
         </>

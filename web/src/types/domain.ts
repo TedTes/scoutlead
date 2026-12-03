@@ -318,6 +318,7 @@ export type LeadEvaluation = {
   review: {
     verdict: "qualified" | "medium_fit" | "not_qualified" | "insufficient_evidence";
     reason: string;
+    model?: string | null;
     checked_at: string;
     evidence: {
       key: string;

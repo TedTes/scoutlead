@@ -85,7 +85,7 @@ import {
 } from "../utils/contact-fields";
 import type { LeadWorkflowView } from "../types/navigation";
 
-type DrawerTab = "overview" | "evidence";
+type DrawerTab = "evaluation" | "overview" | "evidence";
 type ContactActivityTone = "done" | "pending" | "warning" | "blocked";
 type ContactActivityItem = {
   label: string;
@@ -1081,6 +1081,7 @@ export function ResultsScreen({
           <ContactDrawer
             audiences={territories.filter((territory) => territory.product_id === detailContact.product_id)}
             contact={detailContact}
+            evaluationEnabled={workflowView === "inbox"}
             evaluation={workflowView === "inbox" ? evaluations[evaluationKey(detailContact)] : undefined}
             dismissedView={workflowView === "dismissed"}
             persistent={desktopSplitView}
@@ -4267,6 +4268,7 @@ function ContactDrawer({
   contact,
   dismissedView = false,
   evaluation,
+  evaluationEnabled = false,
   gmailConnected,
   message,
   onClose,
@@ -4286,6 +4288,7 @@ function ContactDrawer({
   contact: DiscoveryResult;
   dismissedView?: boolean;
   evaluation?: LeadEvaluation;
+  evaluationEnabled?: boolean;
   gmailConnected: boolean;
   message: Message | undefined;
   onClose: () => void;
@@ -4314,7 +4317,8 @@ function ContactDrawer({
   const [draftSubject, setDraftSubject] = useState("");
   const [draftBody, setDraftBody] = useState("");
   const [savingDraft, setSavingDraft] = useState(false);
-  const [activeTab, setActiveTab] = useState<DrawerTab>("overview");
+  const [selectedTab, setActiveTab] = useState<DrawerTab | null>(null);
+  const activeTab = selectedTab || (evaluationEnabled && evaluation ? "evaluation" : "overview");
   const [outreachOpen, setOutreachOpen] = useState(false);
   const [selectedOutcome, setSelectedOutcome] = useState<LeadOutcomeValue | "">("");
   const [savingOutcome, setSavingOutcome] = useState(false);
@@ -4383,7 +4387,7 @@ function ContactDrawer({
   }, [message?.id, message?.subject, message?.body]);
 
   useEffect(() => {
-    setActiveTab("overview");
+    setActiveTab(null);
     setOutreachOpen(false);
     setSelectedOutcome("");
   }, [contact.id]);
@@ -4670,65 +4674,83 @@ function ContactDrawer({
           </div>
         </header>
 
-            {evaluation ? <LeadEvaluationDetail evaluation={evaluation} /> : null}
-            <section className="drawer-location-banner">
-              <MapPin size={20} />
-              <div>
-                <strong>{contact.company_name}</strong>
-                <span>{address || drawerGeography || "Location unavailable"}</span>
-              </div>
-              {address ? (
-                <a
-                  aria-label="Open location"
-                  href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}`}
-                  target="_blank"
-                  rel="noreferrer"
+            <nav className={`drawer-tabs${evaluationEnabled ? " lead-detail-tabs" : ""}`} aria-label="Contact detail sections">
+              {evaluationEnabled ? (
+                <button
+                  aria-pressed={activeTab === "evaluation"}
+                  className={activeTab === "evaluation" ? "active" : ""}
+                  type="button"
+                  onClick={() => setActiveTab("evaluation")}
                 >
-                  <ExternalLink size={15} />
-                </a>
+                  Evaluation
+                </button>
               ) : null}
-            </section>
-
-            {!contact.territory_id && !contact.id.startsWith("audience_result_") ? (
-              <label className="drawer-audience-assignment">
-                <span>Saved search</span>
-                <select
-                  aria-label="Assign lead to a saved search"
-                  defaultValue=""
-                  disabled={savingReview}
-                  onChange={(event) => {
-                    if (!event.target.value) return;
-                    void saveLeadUpdate(
-                      { territory_id: event.target.value },
-                      "Lead assigned to saved search",
-                    );
-                  }}
-                >
-                  <option value="">Unassigned — choose a saved search</option>
-                  {audiences.map((audience) => <option key={audience.id} value={audience.id}>{audience.label}</option>)}
-                </select>
-              </label>
-            ) : null}
-
-            <nav className="drawer-tabs" aria-label="Contact detail sections">
               <button
+                aria-pressed={activeTab === "overview"}
                 className={activeTab === "overview" ? "active" : ""}
                 type="button"
                 onClick={() => setActiveTab("overview")}
               >
-                Overview
+                {evaluationEnabled ? "Business details" : "Overview"}
               </button>
-              <button
-                className={activeTab === "evidence" ? "active" : ""}
-                type="button"
-                onClick={() => setActiveTab("evidence")}
-              >
-                Evidence
-                <span>{evidenceCount}</span>
-              </button>
+              {evaluationEnabled ? null : (
+                <button
+                  aria-pressed={activeTab === "evidence"}
+                  className={activeTab === "evidence" ? "active" : ""}
+                  type="button"
+                  onClick={() => setActiveTab("evidence")}
+                >
+                  Evidence
+                  <span>{evidenceCount}</span>
+                </button>
+              )}
             </nav>
 
+            {activeTab !== "evaluation" ? (
+              <>
+                <section className="drawer-location-banner">
+                  <MapPin size={20} />
+                  <div>
+                    <strong>{contact.company_name}</strong>
+                    <span>{address || drawerGeography || "Location unavailable"}</span>
+                  </div>
+                  {address ? (
+                    <a
+                      aria-label="Open location"
+                      href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      <ExternalLink size={15} />
+                    </a>
+                  ) : null}
+                </section>
+
+                {!contact.territory_id && !contact.id.startsWith("audience_result_") ? (
+                  <label className="drawer-audience-assignment">
+                    <span>Saved search</span>
+                    <select
+                      aria-label="Assign lead to a saved search"
+                      defaultValue=""
+                      disabled={savingReview}
+                      onChange={(event) => {
+                        if (!event.target.value) return;
+                        void saveLeadUpdate(
+                          { territory_id: event.target.value },
+                          "Lead assigned to saved search",
+                        );
+                      }}
+                    >
+                      <option value="">Unassigned — choose a saved search</option>
+                      {audiences.map((audience) => <option key={audience.id} value={audience.id}>{audience.label}</option>)}
+                    </select>
+                  </label>
+                ) : null}
+              </>
+            ) : null}
+
             <div className="drawer-body">
+              {activeTab === "evaluation" ? <LeadEvaluationDetail evaluation={evaluation} /> : null}
               {activeTab === "overview" ? (
                 <>
                   <section className="drawer-opportunity-panel">
