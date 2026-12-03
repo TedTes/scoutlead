@@ -62,6 +62,7 @@ from territories.scheduler import enqueue_due_territories
 from territories.source_expansion import enqueue_profile_source_expansion
 from leads.repository import LeadRepository
 from leads.evaluation import EvaluationScope, EvaluationStart, LeadEvaluationService, evaluate_lead
+from website_capture.contracts import ViewportCapture, WebsiteCaptureResult
 from leads.workspace import WorkspaceLeadService
 from leads.schemas import (
     AgentFitStatus,
@@ -3423,18 +3424,24 @@ def test_evaluation_uses_the_workspace_inbox_and_reuses_existing_jobs() -> None:
         assert service.status([f"business:{other.business_id}"]) == {}
         assert LeadEvaluationService(session, "workspace:other").status(keys) == {}
 
+        queue = QueueRepository(session)
+        previous = queue.claim_next()
+        previous.payload = {**previous.payload, "review": {"verdict": "insufficient_evidence"}}
+        queue.complete(previous.id)
+        assert service.prepare(scope, ai)[0]["pending"] == 1
+
 
 @pytest.mark.parametrize(
-    ("website_status", "citation", "expected"),
+    ("website_status", "model_verdict", "citation"),
     [
-        ("missing", "website_status", "qualified"),
-        ("not_listed", "website_status", "medium_fit"),
-        ("missing", "invented_key", "insufficient_evidence"),
-        (None, "website_status", "insufficient_evidence"),
+        ("missing", "qualified", "website_status"),
+        ("not_listed", "medium_fit", "website_status"),
+        ("missing", "qualified", "invented_key"),
+        (None, "insufficient_evidence", None),
     ],
 )
 def test_evaluation_persists_evidence_without_changing_lead_workflow(
-    website_status, citation, expected,
+    website_status, model_verdict, citation,
 ) -> None:
     with _session_factory()() as session:
         workspace = "workspace:first"
@@ -3459,8 +3466,8 @@ def test_evaluation_persists_evidence_without_changing_lead_workflow(
         def generate_object(*, response_model, context, **_kwargs):
             calls.append(context)
             return response_model(
-                verdict="qualified", reason="The evidence indicates a new website opportunity.",
-                evidence_keys=[citation],
+                verdict=model_verdict, reason="The model assessed the available business evidence.",
+                evidence_keys=[citation] if citation else [],
             )
 
         ai = SimpleNamespace(
@@ -3473,19 +3480,103 @@ def test_evaluation_persists_evidence_without_changing_lead_workflow(
         queue = QueueRepository(session)
         job = queue.claim_next()
         job_id = job.id
+        if citation == "invented_key":
+            with pytest.raises(ValidationError, match="valid supporting evidence"):
+                evaluate_lead(session, ai, job)
+            assert len(calls) == 1
+            return
         evaluate_lead(session, ai, job)
         queue.complete(job_id)
 
         saved = service.status([f"business:{lead.business_id}"])[f"business:{lead.business_id}"]
         assert saved["status"] == "completed"
-        assert saved["review"]["verdict"] == expected
-        assert len(calls) == int(website_status is not None)
-        if expected in {"qualified", "medium_fit"}:
+        assert saved["review"]["verdict"] == model_verdict
+        assert saved["review"]["model"] == "test"
+        assert len(calls) == 1
+        if citation:
             assert saved["review"]["evidence"][0]["source_url"] == "https://example.test/listing"
         workspace_leads = WorkspaceLeadService(session, workspace_id=workspace)
         assert workspace_leads.page(view="inbox").items[0].id == lead.id
         assert workspace_leads.counts().shortlisted == 0
         assert service.prepare(EvaluationScope(), ai)[0]["pending"] == 0
+
+
+@pytest.mark.parametrize("capture_available", [True, False])
+def test_evaluation_calls_the_model_for_a_website_without_stored_quality(monkeypatch, capture_available):
+    with _session_factory()() as session:
+        workspace = "workspace:first"
+        offer = _offer(session, workspace_id=workspace)
+        campaign = CampaignRepository(session, workspace_id=workspace).create(
+            CampaignCreate(product_id=offer.id, name="Manual evaluation", max_leads=10)
+        )
+        website_url = "https://example.test"
+        lead = LeadRepository(session, workspace_id=workspace).create_from_seed(
+            campaign.id, offer.id, LeadSeedInput(company_name="Example"),
+        )
+        business = session.get(BusinessModel, lead.business_id)
+        business.website_url = website_url
+        BusinessAttributeRepository(session).upsert(
+            business.id,
+            BusinessAttributeValue(
+                key="website_ownership", value="passed", source_provider="google_places",
+                source_url=website_url, confidence=95, observed_at=utcnow(),
+            ),
+            commit=True,
+        )
+        calls = []
+        estimate_images = []
+
+        def estimate(*_args, image_count, **_kwargs):
+            estimate_images.append(image_count)
+            return {"model": "test", "label": "Test", "estimated_micros": 1000 + image_count * 500}
+
+        def capture(url):
+            assert url == website_url
+            if not capture_available:
+                raise RuntimeError("Capture unavailable")
+            return WebsiteCaptureResult(
+                requested_url=url, final_url=url, captured_at=utcnow().isoformat(), title="Example",
+                viewports=[ViewportCapture("desktop", 1440, 1000, b"image", {"status_code": 200})],
+            )
+
+        def generate_object(*, response_model, context, images=(), **_kwargs):
+            calls.append(context)
+            if capture_available:
+                assert images == (b"image",)
+                assert context["website_capture"] == "screenshots_attached"
+                return response_model(
+                    verdict="qualified", reason="The homepage preview shows a specific improvement.",
+                    evidence_keys=["desktop_screenshot"],
+                )
+            assert images == ()
+            assert context["website_capture"] == "screenshots_unavailable"
+            return response_model(
+                verdict="insufficient_evidence", reason="The site could not be assessed from available evidence.",
+                evidence_keys=[],
+            )
+
+        monkeypatch.setattr(
+            "leads.evaluation.PlaywrightBrowserCapture",
+            lambda **kwargs: SimpleNamespace(capture=capture),
+        )
+        ai = SimpleNamespace(
+            estimate=estimate, settings=SimpleNamespace(website_capture_timeout_seconds=10),
+            client=lambda *_args, **_kwargs: SimpleNamespace(generate_object=generate_object),
+        )
+        service = LeadEvaluationService(session, workspace)
+        proposal, _ = service.prepare(EvaluationScope(), ai)
+        assert estimate_images == [0, 2]
+        assert proposal["estimated_micros"] == 2000
+        service.start(EvaluationStart(confirmation=proposal["confirmation"]), ai)
+        queue = QueueRepository(session)
+        job = queue.claim_next()
+        job_id = job.id
+        evaluate_lead(session, ai, job)
+        queue.complete(job_id)
+        assert len(calls) == 1
+        status = service.status([f"business:{lead.business_id}"])[f"business:{lead.business_id}"]
+        assert status["review"]["verdict"] == ("qualified" if capture_available else "insufficient_evidence")
+        assert status["review"]["model"] == "test"
 
 
 def test_workspace_contacted_lead_leaves_shortlisted_view() -> None:

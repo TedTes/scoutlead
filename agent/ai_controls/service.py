@@ -109,12 +109,13 @@ class AIControl:
         return OpenAIStructuredLLMClient(api_key=self.settings.openai_api_key, **options)
 
     def estimate(
-        self, workflow: Workflow, *, workspace_id: str | None = None, include_capture: bool = True,
+        self, workflow: Workflow, *, workspace_id: str | None = None, image_count: int | None = None,
     ) -> dict:
         model = self.selected(workflow, workspace_id=workspace_id)
         rate = MODELS.get(model or "")
         screenshot_tokens = (
-            8000 if workflow == "vetting" and include_capture and self.settings.demo_vetting_capture_enabled else 0
+            image_count * 4000 if image_count is not None else
+            8000 if workflow == "vetting" and self.settings.demo_vetting_capture_enabled else 0
         )
         return {
             "model": model,
