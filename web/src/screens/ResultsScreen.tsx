@@ -33,6 +33,7 @@ import type { CSSProperties, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AudienceProfileScreen } from "./AudienceProfileScreen";
 import { DemoVisitActivity, LeadDemoPanel, LeadVettingReview } from "../components/LeadDemoPanel";
+import { evaluationKey, LeadEvaluationBadge, LeadEvaluationDetail, LeadEvaluationDialog, useLeadEvaluations } from "../components/LeadEvaluation";
 import { AICostEstimate } from "../components/AICostEstimate";
 import { searchIntentFromRun } from "../components/SearchIntentChips";
 import { BusinessSelectionList, ExportBusinessesDialog, Modal, useBusinessSelection, useToast } from "../shared-ui";
@@ -47,6 +48,8 @@ import type {
   DiscoveryResult,
   LeadContactPolicyInput,
   LeadDemo,
+  LeadEvaluation,
+  LeadEvaluationScope,
   LeadOutcomeChannel,
   LeadOutcomeRecord,
   LeadReviewStatus,
@@ -208,6 +211,8 @@ export function ResultsScreen({
   const [sendingWebhook, setSendingWebhook] = useState(false);
   const [refreshingBatch, setRefreshingBatch] = useState(false);
   const [bulkReview, setBulkReview] = useState<BulkReview | null>(null);
+  const [evaluationDialog, setEvaluationDialog] = useState<{ selected: boolean; loadScope: () => Promise<LeadEvaluationScope> } | null>(null);
+  const [evaluationRevision, setEvaluationRevision] = useState(0);
   const [generatingBulkDrafts, setGeneratingBulkDrafts] = useState(false);
   const [bulkSelectedContactIds, setBulkSelectedContactIds] = useState<string[]>([]);
   const [bulkLeadAction, setBulkLeadAction] = useState<BulkLeadAction | "">("");
@@ -279,21 +284,7 @@ export function ResultsScreen({
     matchesWorkflowView(contact, workflowView, workflowContext),
   );
   const visibleContacts = workflowContacts
-    .filter((contact) => {
-      const needle = leadSearch.trim().toLowerCase();
-      if (isGlobalView || !needle) return true;
-      return [
-        contact.company_name,
-        contactListCategoryLabel(contact),
-        contact.geography,
-        contact.research?.geography,
-        contactOpportunityReasons(contact).join(" "),
-      ]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase()
-        .includes(needle);
-    })
+    .filter((contact) => isGlobalView || matchesLeadText(contact, leadSearch))
     .sort((a, b) => {
       const opportunityDifference = contactOpportunityReasons(b).length
         - contactOpportunityReasons(a).length;
@@ -314,6 +305,11 @@ export function ResultsScreen({
     ? contacts.find((contact) => contact.id === selectedContactId)
     : undefined;
   const detailContact = selectedContact;
+  const evaluations = useLeadEvaluations(
+    territoryApi,
+    workflowView === "inbox" && !leadListPending ? visibleContacts.map(evaluationKey) : [],
+    evaluationRevision,
+  );
   const detailAudienceResultId = detailContact
     ? detailContact.audience_result_id
       || (detailContact.id.startsWith("audience_result_") ? detailContact.id : null)
@@ -430,6 +426,26 @@ export function ResultsScreen({
 
   const closeBulkReview = () => {
     if (!generatingBulkDrafts && !bulkLeadAction) setBulkReview(null);
+  };
+
+  const openEvaluation = () => {
+    const loadScope = async (): Promise<LeadEvaluationScope> => {
+      if (bulkSelecting) return { lead_ids: bulkSelectedContactIds };
+      if (isGlobalView) return { search: leadSearch };
+      if (!visibleProfileBatch) return { lead_ids: visibleContacts.map((contact) => contact.id) };
+
+      const matches = [...visibleContacts];
+      let cursor = visibleProfileBatch.next_cursor;
+      while (cursor != null) {
+        const page = await territoryApi.getProfileBatch(visibleProfileBatch.audience.id, { cursor, pageSize: 100 });
+        matches.push(...page.leads.filter((lead) =>
+          matchesWorkflowView(lead, "inbox", workflowContext) && matchesLeadText(lead, leadSearch),
+        ));
+        cursor = page.next_cursor;
+      }
+      return { lead_ids: [...new Set(matches.map((lead) => lead.id))] };
+    };
+    setEvaluationDialog({ selected: bulkSelecting, loadScope });
   };
 
   const openBulkReview = async (action: BulkReview["action"]) => {
@@ -823,6 +839,19 @@ export function ResultsScreen({
             <MessageCircle size={18} aria-hidden="true" />
           </button>
         ) : null}
+        {workflowView === "inbox" ? (
+          <button
+            className="results-header-action"
+            aria-label="Evaluate"
+            aria-haspopup="dialog"
+            data-tooltip="Evaluate leads"
+            disabled={leadListPending || Boolean(workspaceLeadsError) || (!actionScopeCount && visibleProfileBatch?.next_cursor == null)}
+            type="button"
+            onClick={openEvaluation}
+          >
+            <Sparkles size={18} aria-hidden="true" />
+          </button>
+        ) : null}
         {workflowView === "inbox" && bulkSelecting ? (
           <button className="results-header-action" aria-label="Shortlist" aria-haspopup="dialog" data-tooltip="Add to Shortlisted" disabled={!canReviewBusinesses} type="button" onClick={() => void openBulkReview("shortlist")}>
             {bulkLeadAction === "shortlist" ? <RotateCw className="spin" size={18} aria-hidden="true" /> : <Star size={18} aria-hidden="true" />}
@@ -887,6 +916,7 @@ export function ResultsScreen({
                 <ContactCard
                   audienceLabel={isGlobalView ? contactAudienceLabel(contact, territories, productDiscoveryRuns) : ""}
                   contact={contact}
+                  evaluation={workflowView === "inbox" ? evaluations[evaluationKey(contact)] : undefined}
                   key={contact.id}
                   selectionChecked={bulkSelectedContactIds.includes(contact.id)}
                   selectionEnabled
@@ -1052,6 +1082,7 @@ export function ResultsScreen({
           <ContactDrawer
             audiences={territories.filter((territory) => territory.product_id === detailContact.product_id)}
             contact={detailContact}
+            evaluation={workflowView === "inbox" ? evaluations[evaluationKey(detailContact)] : undefined}
             dismissedView={workflowView === "dismissed"}
             persistent={desktopSplitView}
             message={selectedMessage}
@@ -1059,9 +1090,9 @@ export function ResultsScreen({
             onClose={() => setDetailPanelOpen(false)}
             onApproveMessage={approveMessage}
             onCreateDraft={createOutreachDraft}
-            onQualifyLead={qualifyLead}
+            onQualifyLead={workflowView === "inbox" ? undefined : qualifyLead}
             onMarkMessageReplied={markMessageReplied}
-            onGenerateApproach={activeProfile ? generateContactApproach : undefined}
+            onGenerateApproach={workflowView !== "inbox" && activeProfile ? generateContactApproach : undefined}
             onRecordOutcome={recordContactOutcome}
             onSendMessage={sendMessage}
             onUpdateContactPolicy={updateLeadContactPolicy}
@@ -1076,6 +1107,19 @@ export function ResultsScreen({
           {...pendingExport}
           onClose={() => setPendingExport(null)}
         />
+      ) : null}
+      {evaluationDialog ? createPortal(
+        <LeadEvaluationDialog
+          api={territoryApi}
+          {...evaluationDialog}
+          onClose={() => setEvaluationDialog(null)}
+          onQueued={(queued) => {
+            setEvaluationDialog(null);
+            setEvaluationRevision((value) => value + 1);
+            showToast({ title: `${queued.toLocaleString()} ${queued === 1 ? "evaluation" : "evaluations"} queued`, tone: "green" });
+          }}
+        />,
+        document.body,
       ) : null}
       {bulkReview?.action === "drafts" && bulkReview.contacts?.length ? createPortal(
         <>
@@ -4111,6 +4155,7 @@ async function prepareApproveAndSend({
 function ContactCard({
   audienceLabel,
   contact,
+  evaluation,
   onOpen,
   onToggleSelection,
   onToggleShortlist,
@@ -4120,6 +4165,7 @@ function ContactCard({
 }: {
   audienceLabel?: string;
   contact: DiscoveryResult;
+  evaluation?: LeadEvaluation;
   onOpen: () => void;
   onToggleSelection: () => void;
   onToggleShortlist: () => void;
@@ -4173,6 +4219,7 @@ function ContactCard({
             <span className="contact-title-line">
               <strong>{contact.company_name}</strong>
             </span>
+            {evaluation ? <LeadEvaluationBadge evaluation={evaluation} /> : null}
             {needsVerification ? (
               <span className="contact-evidence-line is-unverified">Not yet verified against the saved-search criteria</span>
             ) : opportunityReason ? (
@@ -4220,6 +4267,7 @@ function ContactDrawer({
   audiences,
   contact,
   dismissedView = false,
+  evaluation,
   gmailConnected,
   message,
   onClose,
@@ -4238,13 +4286,14 @@ function ContactDrawer({
   audiences: Territory[];
   contact: DiscoveryResult;
   dismissedView?: boolean;
+  evaluation?: LeadEvaluation;
   gmailConnected: boolean;
   message: Message | undefined;
   onClose: () => void;
   persistent?: boolean;
   onApproveMessage: (messageId: string) => Promise<void>;
   onCreateDraft: (leadId: string) => Promise<Message | null>;
-  onQualifyLead: (leadId: string) => Promise<void>;
+  onQualifyLead?: (leadId: string) => Promise<void>;
   onMarkMessageReplied: (messageId: string, body?: string) => Promise<void>;
   onGenerateApproach?: (leadId: string) => Promise<void>;
   onRecordOutcome?: (leadId: string, outcome: LeadOutcomeValue) => Promise<void>;
@@ -4395,7 +4444,7 @@ function ContactDrawer({
   };
 
   const runAgentCheck = async () => {
-    if (qualifying) return;
+    if (qualifying || !onQualifyLead) return;
     setQualifying(true);
     try {
       await onQualifyLead(contact.id);
@@ -4632,6 +4681,7 @@ function ContactDrawer({
           </div>
         </header>
 
+            {evaluation ? <LeadEvaluationDetail evaluation={evaluation} /> : null}
             <section className="drawer-location-banner">
               <MapPin size={20} />
               <div>
@@ -4906,11 +4956,13 @@ function ContactDrawer({
                     ) : (
                       <p className="agent-rationale">Review the stored evidence against the product criteria.</p>
                     )}
-                    <div className="review-secondary-row">
-                      <button type="button" disabled={qualifying} onClick={runAgentCheck}>
-                        {qualifying ? "Checking..." : agentAssessment ? "Refresh review" : "Review evidence"}
-                      </button>
-                    </div>
+                    {onQualifyLead ? (
+                      <div className="review-secondary-row">
+                        <button type="button" disabled={qualifying} onClick={runAgentCheck}>
+                          {qualifying ? "Checking..." : agentAssessment ? "Refresh review" : "Review evidence"}
+                        </button>
+                      </div>
+                    ) : null}
                   </section>
 
                   <section className="drawer-review-panel">
@@ -5870,6 +5922,17 @@ function profileExclusionLabel(value: string) {
 
 function profileValueLabel(value: string) {
   return titleCase(value.replace(/_/g, " "));
+}
+
+function matchesLeadText(contact: DiscoveryResult, search: string) {
+  const needle = search.trim().toLowerCase();
+  return !needle || [
+    contact.company_name,
+    contactListCategoryLabel(contact),
+    contact.geography,
+    contact.research?.geography,
+    contactOpportunityReasons(contact).join(" "),
+  ].filter(Boolean).join(" ").toLowerCase().includes(needle);
 }
 
 function matchesWorkflowView(

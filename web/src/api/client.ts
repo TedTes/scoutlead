@@ -350,6 +350,27 @@ export class ApiClient {
     );
   }
 
+  estimateLeadEvaluation(scope: import("../types/domain").LeadEvaluationScope) {
+    return this.request<import("../types/domain").LeadEvaluationEstimate>("/leads/evaluations/estimate", {
+      method: "POST",
+      body: scope,
+    });
+  }
+
+  startLeadEvaluation(scope: import("../types/domain").LeadEvaluationScope, confirmation: string) {
+    return this.request<{ queued: number }>("/leads/evaluations", {
+      method: "POST",
+      body: { ...scope, confirmation },
+    });
+  }
+
+  getLeadEvaluationStatus(keys: string[]) {
+    return this.request<Record<string, import("../types/domain").LeadEvaluation>>("/leads/evaluations/status", {
+      method: "POST",
+      body: { keys },
+    });
+  }
+
   async getAllWorkspaceLeads(input: { view: string; search?: string }) {
     const leads = new Map<string, DiscoveryResult>();
     let offset = 0;

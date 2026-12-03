@@ -302,6 +302,33 @@ export type VettingReview = {
   reason: string;
 };
 
+export type LeadEvaluationScope = { search?: string; lead_ids?: string[] };
+
+export type LeadEvaluationEstimate = {
+  total: number;
+  pending: number;
+  label: string | null;
+  estimated_micros: number;
+  confirmation: string;
+};
+
+export type LeadEvaluation = {
+  status: "queued" | "running" | "completed" | "failed" | "dead_letter" | "canceled";
+  error?: string | null;
+  review: {
+    verdict: "qualified" | "medium_fit" | "not_qualified" | "insufficient_evidence";
+    reason: string;
+    checked_at: string;
+    evidence: {
+      key: string;
+      value: string | number | boolean;
+      provider: string;
+      source_url: string | null;
+      observed_at: string;
+    }[];
+  } | null;
+};
+
 export type DiscoveryResult = {
   id: string;
   campaign_id: string;
