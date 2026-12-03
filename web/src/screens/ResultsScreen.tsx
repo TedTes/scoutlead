@@ -3,7 +3,6 @@ import {
   ArrowRight,
   CalendarClock,
   Check,
-  CircleMinus,
   Copy,
   Download,
   ExternalLink,
@@ -867,7 +866,7 @@ export function ResultsScreen({
             type="button"
             onClick={() => void openBulkReview("remove")}
           >
-            <CircleMinus size={18} aria-hidden="true" />
+            <Trash2 size={18} aria-hidden="true" />
           </button>
         ) : null}
       </div>
@@ -4660,16 +4659,6 @@ function ContactDrawer({
               </a>
             ) : null}
             <button
-              aria-label={shortlisted ? "Remove from shortlist" : "Add to shortlist"}
-              className={shortlisted ? "active" : ""}
-              disabled={savingReview || !canShortlist}
-              type="button"
-              title={shortlisted ? "Remove from shortlist" : "Add to shortlist"}
-              onClick={toggleShortlist}
-            >
-              <Star size={17} fill={shortlisted ? "currentColor" : "none"} />
-            </button>
-            <button
               aria-label="Close details"
               className="drawer-close"
               title="Close details"
@@ -5057,7 +5046,7 @@ function ContactDrawer({
                     disabled={shortlisted ? savingOutcome || contacted : savingReview || !canShortlist}
                     onClick={shortlisted ? () => void markContacted() : toggleShortlist}
                   >
-                    {shortlisted ? <Check size={14} /> : <Star size={14} />}
+                    {shortlisted ? <Check size={14} aria-hidden="true" /> : null}
                     {shortlisted ? (contacted ? "Contacted" : "Mark contacted") : "Shortlist"}
                   </button>
                 </>
