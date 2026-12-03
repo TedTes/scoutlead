@@ -2,11 +2,12 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
 
-from app.dependencies import AppServices, CurrentAuth, DbSession, get_services
+from app.dependencies import AIControls, AppServices, CurrentAuth, DbSession, current_workspace_id, get_services
 from campaigns.repository import CampaignRepository
 from campaigns.schemas import LeadSeedInput
 from leads.repository import LeadRepository
 from leads.approach_service import LeadApproachService
+from leads.evaluation import EvaluationLookup, EvaluationScope, EvaluationStart, LeadEvaluationService
 from leads.schemas import LeadContactPolicyUpdate, LeadRead, LeadUpdate
 from leads.workspace import WorkspaceLeadPage, WorkspaceLeadService, WorkspaceLeadView
 from leads.service import LeadQualificationService
@@ -48,6 +49,22 @@ def list_workspace_leads(
         session,
         workspace_id=auth.workspace_id or "workspace_default",
     ).page(view=view, limit=limit, offset=offset, search=search)
+
+
+@router.post("/leads/evaluations/estimate")
+def estimate_evaluation(scope: EvaluationScope, session: DbSession, auth: CurrentAuth, ai: AIControls):
+    estimate, _ = LeadEvaluationService(session, current_workspace_id(auth)).prepare(scope, ai)
+    return estimate
+
+
+@router.post("/leads/evaluations", status_code=202)
+def start_evaluation(data: EvaluationStart, session: DbSession, auth: CurrentAuth, ai: AIControls):
+    return {"queued": LeadEvaluationService(session, current_workspace_id(auth)).start(data, ai)}
+
+
+@router.post("/leads/evaluations/status")
+def evaluation_status(data: EvaluationLookup, session: DbSession, auth: CurrentAuth):
+    return LeadEvaluationService(session, current_workspace_id(auth)).status(data.keys)
 
 
 @router.get("/leads/{lead_id}", response_model=LeadRead)

@@ -83,6 +83,7 @@ class AIControl:
 
     def client(
         self, workflow: Workflow, *, model: str | None = None, workspace_id: str | None = None,
+        max_attempts: int | None = None,
     ) -> LLMClient:
         model = model or self.selected(workflow, workspace_id=workspace_id)
         rate = MODELS.get(model or "")
@@ -101,16 +102,20 @@ class AIControl:
             return self._meter(workflow, model, rate, task, body, image_count, request, workspace_id=workspace_id)
 
         options = dict(model=model, timeout_seconds=self.settings.llm_timeout_seconds,
-                       max_attempts=self.settings.llm_max_attempts,
+                       max_attempts=max_attempts if max_attempts is not None else self.settings.llm_max_attempts,
                        token_limit=OUTPUT_LIMITS[workflow], meter=meter)
         if rate.provider == "anthropic":
             return AnthropicStructuredLLMClient(api_key=self.settings.anthropic_api_key, **options)
         return OpenAIStructuredLLMClient(api_key=self.settings.openai_api_key, **options)
 
-    def estimate(self, workflow: Workflow, *, workspace_id: str | None = None) -> dict:
+    def estimate(
+        self, workflow: Workflow, *, workspace_id: str | None = None, include_capture: bool = True,
+    ) -> dict:
         model = self.selected(workflow, workspace_id=workspace_id)
         rate = MODELS.get(model or "")
-        screenshot_tokens = 8000 if workflow == "vetting" and self.settings.demo_vetting_capture_enabled else 0
+        screenshot_tokens = (
+            8000 if workflow == "vetting" and include_capture and self.settings.demo_vetting_capture_enabled else 0
+        )
         return {
             "model": model,
             "label": rate.label if rate else model,

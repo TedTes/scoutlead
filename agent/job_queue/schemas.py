@@ -15,6 +15,7 @@ class JobType(StrEnum):
     WEBSITE_CAPTURE = "website.capture"
     DEMO_BUILD = "demo.build"
     DEMO_VET = "demo.vet"
+    LEAD_EVALUATION = "lead.evaluate"
 
 
 class JobStatus(StrEnum):

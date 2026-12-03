@@ -39,6 +39,7 @@ from db.models import (
 )
 from db.session import create_database
 from job_queue.schemas import JobType
+from job_queue.repository import QueueRepository
 from job_queue.service import QueueService
 from products.repository import ProductRepository
 from products.schemas import ProductCreate, QualificationCriterion
@@ -60,6 +61,7 @@ from territories.refill import enqueue_refill_if_depleted
 from territories.scheduler import enqueue_due_territories
 from territories.source_expansion import enqueue_profile_source_expansion
 from leads.repository import LeadRepository
+from leads.evaluation import EvaluationScope, EvaluationStart, LeadEvaluationService, evaluate_lead
 from leads.workspace import WorkspaceLeadService
 from leads.schemas import (
     AgentFitStatus,
@@ -3377,6 +3379,113 @@ def test_workspace_lead_read_model_returns_counts_and_one_page() -> None:
         assert counts.all == 2
         assert page.total == 1
         assert page.items[0].id == active.id
+
+
+def test_evaluation_uses_the_workspace_inbox_and_reuses_existing_jobs() -> None:
+    with _session_factory()() as session:
+        workspace = "workspace:first"
+        offer = _offer(session, workspace_id=workspace)
+        campaign = CampaignRepository(session, workspace_id=workspace).create(
+            CampaignCreate(product_id=offer.id, name="Leads to evaluate", max_leads=10)
+        )
+        repository = LeadRepository(session, workspace_id=workspace)
+        first, second, dismissed, other = [
+            repository.create_from_seed(
+                campaign.id, offer.id, LeadSeedInput(company_name=name, geography="Toronto"),
+            )
+            for name in ("North Painting", "West Painting", "Closed Painting", "Garden Services")
+        ]
+        repository.update(dismissed.id, LeadUpdate(review_status="not_fit"))
+        ai = SimpleNamespace(
+            estimate=lambda *_args, **_kwargs: {"model": "test", "label": "Test", "estimated_micros": 2000},
+            client=lambda *_args, **_kwargs: None,
+        )
+        service = LeadEvaluationService(session, workspace)
+        keys = [f"business:{lead.business_id}" for lead in (first, second)]
+        assert WorkspaceLeadService(session, workspace_id=workspace).page(search="painting", limit=1).total == 2
+        scope = EvaluationScope(search="painting")
+        estimate, targets = service.prepare(scope, ai)
+        assert targets == sorted(keys)
+        assert estimate["estimated_micros"] == 4000
+        selected, _ = service.prepare(EvaluationScope(lead_ids=[first.id, dismissed.id]), ai)
+        assert selected["total"] == 1
+        foreign, _ = LeadEvaluationService(session, "workspace:other").prepare(
+            EvaluationScope(lead_ids=[first.id]), ai,
+        )
+        assert foreign["total"] == 0
+
+        start = EvaluationStart(**scope.model_dump(), confirmation=estimate["confirmation"])
+        assert service.start(start, ai) == 2
+        with pytest.raises(ConflictError, match="changed"):
+            service.start(start, ai)
+        assert service.prepare(scope, ai)[0]["pending"] == 0
+        assert set(service.status(keys)) == set(keys)
+        assert service.status([f"business:{other.business_id}"]) == {}
+        assert LeadEvaluationService(session, "workspace:other").status(keys) == {}
+
+
+@pytest.mark.parametrize(
+    ("website_status", "citation", "expected"),
+    [
+        ("missing", "website_status", "qualified"),
+        ("not_listed", "website_status", "medium_fit"),
+        ("missing", "invented_key", "insufficient_evidence"),
+        (None, "website_status", "insufficient_evidence"),
+    ],
+)
+def test_evaluation_persists_evidence_without_changing_lead_workflow(
+    website_status, citation, expected,
+) -> None:
+    with _session_factory()() as session:
+        workspace = "workspace:first"
+        offer = _offer(session, workspace_id=workspace)
+        campaign = CampaignRepository(session, workspace_id=workspace).create(
+            CampaignCreate(product_id=offer.id, name="Manual evaluations", max_leads=10)
+        )
+        lead = LeadRepository(session, workspace_id=workspace).create_from_seed(
+            campaign.id, offer.id, LeadSeedInput(company_name="North Painting", geography="Toronto"),
+        )
+        if website_status is not None:
+            BusinessAttributeRepository(session).upsert(
+                lead.business_id,
+                BusinessAttributeValue(
+                    key="website_status", value=website_status, source_provider="test",
+                    source_url="https://example.test/listing", confidence=95, observed_at=utcnow(),
+                ),
+                commit=True,
+            )
+        calls = []
+
+        def generate_object(*, response_model, context, **_kwargs):
+            calls.append(context)
+            return response_model(
+                verdict="qualified", reason="The evidence indicates a new website opportunity.",
+                evidence_keys=[citation],
+            )
+
+        ai = SimpleNamespace(
+            estimate=lambda *_args, **_kwargs: {"model": "test", "label": "Test", "estimated_micros": 1},
+            client=lambda *_args, **_kwargs: SimpleNamespace(generate_object=generate_object),
+        )
+        service = LeadEvaluationService(session, workspace)
+        estimate, _ = service.prepare(EvaluationScope(), ai)
+        service.start(EvaluationStart(confirmation=estimate["confirmation"]), ai)
+        queue = QueueRepository(session)
+        job = queue.claim_next()
+        job_id = job.id
+        evaluate_lead(session, ai, job)
+        queue.complete(job_id)
+
+        saved = service.status([f"business:{lead.business_id}"])[f"business:{lead.business_id}"]
+        assert saved["status"] == "completed"
+        assert saved["review"]["verdict"] == expected
+        assert len(calls) == int(website_status is not None)
+        if expected in {"qualified", "medium_fit"}:
+            assert saved["review"]["evidence"][0]["source_url"] == "https://example.test/listing"
+        workspace_leads = WorkspaceLeadService(session, workspace_id=workspace)
+        assert workspace_leads.page(view="inbox").items[0].id == lead.id
+        assert workspace_leads.counts().shortlisted == 0
+        assert service.prepare(EvaluationScope(), ai)[0]["pending"] == 0
 
 
 def test_workspace_contacted_lead_leaves_shortlisted_view() -> None:

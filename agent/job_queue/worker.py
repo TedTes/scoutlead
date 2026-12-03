@@ -27,6 +27,7 @@ from demo_sites.vetting import enqueue_nightly_vetting, vet_business
 from job_queue.repository import QueueRepository
 from job_queue.schemas import JobStatus, JobType
 from job_queue.service import QueueService
+from leads.evaluation import evaluate_lead
 from messages.service import MessageService
 from signal_collection.service import SignalCollectionService
 from signal_collection.scheduler import enqueue_due_signal_collections
@@ -91,6 +92,7 @@ def run_once() -> bool:
                 str(exc),
                 retry_delay_seconds=None,
                 retry=not isinstance(exc, (AIBudgetError, DemoBuildsPaused)),
+                public_error=exc.message if job_type == JobType.LEAD_EVALUATION.value and isinstance(exc, AIBudgetError) else None,
             )
             if failed_job.status in {
                 JobStatus.FAILED.value,
@@ -222,6 +224,8 @@ def _execute_job(
             "vetting", model=job.payload.get("ai_model"), workspace_id=services.settings.demo_workspace_id,
         )
         vet_business(session, services.settings, llm, job)
+    elif job.type == JobType.LEAD_EVALUATION.value:
+        evaluate_lead(session, get_ai_control(services), job)
     else:
         raise ValueError(f"unknown job type: {job.type}")
 
@@ -374,12 +378,12 @@ def _scheduler_tick(session: Session, services: AppServices) -> None:
     global _last_signal_collection_tick
     global _last_outcome_maintenance_date, _last_territory_scheduler_tick
     now = monotonic()
-    if (
-        (services.settings.demo_build_enabled or services.settings.demo_vetting_audience_id)
-        and now - _last_demo_vetting_tick >= 300
-    ):
+    if now - _last_demo_vetting_tick >= 300:
+        job_types = (JobType.LEAD_EVALUATION,)
+        if services.settings.demo_build_enabled or services.settings.demo_vetting_audience_id:
+            job_types += (JobType.DEMO_BUILD, JobType.DEMO_VET)
         QueueRepository(session).recover_stale_running(
-            stale_after_seconds=900, job_types=(JobType.DEMO_BUILD, JobType.DEMO_VET),
+            stale_after_seconds=900, job_types=job_types,
         )
         if services.settings.demo_vetting_audience_id:
             model = get_ai_control(services).selected("vetting", workspace_id=services.settings.demo_workspace_id)

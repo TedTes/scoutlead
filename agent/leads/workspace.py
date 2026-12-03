@@ -83,10 +83,7 @@ class WorkspaceLeadService:
         search: str | None = None,
     ) -> WorkspaceLeadPage:
         canonical = self._canonical_candidates()
-        filtered = [item for item in canonical if self._matches_view(item, view)]
-        needle = (search or "").strip().casefold()
-        if needle:
-            filtered = [item for item in filtered if needle in item.searchable]
+        filtered = self._filter(canonical, view, search)
         filtered.sort(key=lambda item: (item.updated_at, item.model_id), reverse=True)
         selected = filtered[offset : offset + limit]
         items = self._serialize(selected)
@@ -97,6 +94,29 @@ class WorkspaceLeadService:
             offset=offset,
             counts=self._counts(canonical),
         )
+
+    def evaluation_targets(
+        self, *, search: str | None = None, lead_ids: list[str] | None = None,
+    ) -> list[str]:
+        if lead_ids is None:
+            canonical = self._canonical_candidates()
+        else:
+            requested = set(lead_ids)
+            candidates = [*self._audience_candidates(), *self._legacy_candidates()]
+            keys = {item.key for item in candidates if item.model_id in requested}
+            canonical = self._canonical_candidates(
+                [item for item in candidates if item.key in keys]
+            )
+        return sorted(item.key for item in self._filter(canonical, "inbox", search))
+
+    def _filter(
+        self, candidates: list[_Candidate], view: WorkspaceLeadView, search: str | None,
+    ) -> list[_Candidate]:
+        needle = (search or "").strip().casefold()
+        return [
+            item for item in candidates
+            if self._matches_view(item, view) and (not needle or needle in item.searchable)
+        ]
 
     def _serialize(self, selected: list[_Candidate]) -> list[LeadRead | AudienceLeadRead]:
         if not selected:
@@ -204,6 +224,8 @@ class WorkspaceLeadService:
             item["shortlisted_at"] = candidate.shortlisted_at
             item["last_contacted_at"] = candidate.contacted_at
             item["audience_result_id"] = candidate.audience_result_id
+            if candidate.key.startswith("business:"):
+                item["business_id"] = candidate.key.removeprefix("business:")
             item["review_status"] = candidate.review_status
             item["contact_policy_status"] = candidate.contact_policy_status
             items.append(
@@ -213,8 +235,9 @@ class WorkspaceLeadService:
             )
         return items
 
-    def _canonical_candidates(self) -> list[_Candidate]:
-        candidates = [*self._audience_candidates(), *self._legacy_candidates()]
+    def _canonical_candidates(self, candidates: list[_Candidate] | None = None) -> list[_Candidate]:
+        if candidates is None:
+            candidates = [*self._audience_candidates(), *self._legacy_candidates()]
         canonical: dict[str, _Candidate] = {}
         for candidate in candidates:
             current = canonical.get(candidate.key)

@@ -26,6 +26,7 @@ class QueueRepository:
         idempotency_key: str | None = None,
         parent_run_id: str | None = None,
         commit: bool = True,
+        flush: bool = True,
     ) -> QueueJobModel:
         model = QueueJobModel(
             id=new_id("job"),
@@ -42,7 +43,7 @@ class QueueRepository:
         if commit:
             self.session.commit()
             self.session.refresh(model)
-        else:
+        elif flush:
             self.session.flush()
         return model
 
@@ -110,6 +111,7 @@ class QueueRepository:
                     JobType.SIGNAL_COLLECTION.value,
                     JobType.WEBSITE_CAPTURE.value,
                     JobType.DEMO_VET.value,
+                    JobType.LEAD_EVALUATION.value,
                 ]),
                 20,
             ),
@@ -180,11 +182,14 @@ class QueueRepository:
         *,
         retry_delay_seconds: int | None = None,
         retry: bool = True,
+        public_error: str | None = None,
     ) -> QueueJobModel:
         job = self._get(job_id)
         if job.status != JobStatus.RUNNING.value:
             raise ConflictError("only running jobs can fail", {"job_id": job_id, "status": job.status})
         job.last_error = error
+        if public_error:
+            job.payload = {**job.payload, "public_error": public_error}
         if retry and job.attempts < job.max_attempts:
             job.status = JobStatus.QUEUED.value
             delay = retry_delay_seconds if retry_delay_seconds is not None else 30 * job.attempts
