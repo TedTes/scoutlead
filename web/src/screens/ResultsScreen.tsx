@@ -4318,7 +4318,12 @@ function ContactDrawer({
   const [draftBody, setDraftBody] = useState("");
   const [savingDraft, setSavingDraft] = useState(false);
   const [selectedTab, setActiveTab] = useState<DrawerTab | null>(null);
-  const activeTab = selectedTab || (evaluationEnabled && evaluation ? "evaluation" : "overview");
+  const showEvaluationTab = evaluationEnabled
+    && evaluation?.status === "completed"
+    && Boolean(evaluation.review?.verdict);
+  const activeTab = selectedTab === "evaluation" && !showEvaluationTab
+    ? "overview"
+    : selectedTab || (showEvaluationTab ? "evaluation" : "overview");
   const [outreachOpen, setOutreachOpen] = useState(false);
   const [selectedOutcome, setSelectedOutcome] = useState<LeadOutcomeValue | "">("");
   const [savingOutcome, setSavingOutcome] = useState(false);
@@ -4675,7 +4680,7 @@ function ContactDrawer({
         </header>
 
             <nav className={`drawer-tabs${evaluationEnabled ? " lead-detail-tabs" : ""}`} aria-label="Contact detail sections">
-              {evaluationEnabled ? (
+              {showEvaluationTab ? (
                 <button
                   aria-pressed={activeTab === "evaluation"}
                   className={activeTab === "evaluation" ? "active" : ""}
