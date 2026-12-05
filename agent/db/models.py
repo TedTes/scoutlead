@@ -737,6 +737,9 @@ class LeadModel(TimestampMixin, Base):
     latest_outcome_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    outreach_stage: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    next_follow_up_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    follow_up: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     approach: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     demo: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     outcome_adjustment: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
@@ -745,6 +748,7 @@ class LeadModel(TimestampMixin, Base):
 
 class LeadOutcomeModel(TimestampMixin, Base):
     __tablename__ = "lead_outcomes"
+    __table_args__ = (UniqueConstraint("workspace_id", "event_key", name="uq_lead_outcomes_workspace_event"),)
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     workspace_id: Mapped[str] = mapped_column(
@@ -769,6 +773,8 @@ class LeadOutcomeModel(TimestampMixin, Base):
         DateTime(timezone=True), nullable=True, index=True
     )
     recorded_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    event_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    details: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 
 
 class ContactSuppressionModel(TimestampMixin, Base):
@@ -878,6 +884,7 @@ class EmailConnectionModel(TimestampMixin, Base):
     connected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     disconnected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sync_state: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 
     workspace: Mapped[WorkspaceModel] = relationship()
     product: Mapped[ProductModel] = relationship()

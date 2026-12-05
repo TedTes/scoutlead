@@ -11,6 +11,7 @@ from campaigns.schemas import CampaignGoalType, CampaignRead, CampaignStatus, Ou
 from conversations.repository import ConversationRepository
 from conversations.schemas import FollowUpAction, ResponseClassification, ResponseIntent
 from db.models import MessageModel, ProductModel
+from demo_sites.attribution import find_tracked_demo_link
 from leads.policy import (
     can_shortlist_lead,
     contact_block_reason,
@@ -395,7 +396,6 @@ class MessageService:
             sent_at=sent_at,
         )
         self.leads.update_status(message.lead_id, LeadStatus.SENT)
-        self.leads.mark_contacted(message.lead_id, sent_at)
         OutcomeService(
             self.session,
             workspace_id=product.workspace_id,
@@ -406,6 +406,10 @@ class MessageService:
                 channel=OutcomeChannel.EMAIL,
                 source=OutcomeSource.EMAIL_SEND,
                 occurred_at=sent_at,
+                event_key=f"message:{message_id}",
+                details={"message_id": message_id, "provider_message_id": result.provider_message_id,
+                         "sender": result.sender, "recipient": email, "subject": message.subject, "body": message.body,
+                         "demo_url": find_tracked_demo_link(message.body)},
             ),
         )
         conversation = self.conversations.get_or_create(

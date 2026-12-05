@@ -338,12 +338,15 @@ export class ApiClient {
     );
   }
 
-  getWorkspaceLeads(input: { view?: string; limit?: number; offset?: number; search?: string } = {}) {
+  getWorkspaceLeads(input: { view?: string; limit?: number; offset?: number; search?: string; contacted?: import("../types/domain").ContactedFilters } = {}) {
     const params = new URLSearchParams();
     if (input.view) params.set("view", input.view);
     if (input.limit !== undefined) params.set("limit", String(input.limit));
     if (input.offset !== undefined) params.set("offset", String(input.offset));
     if (input.search?.trim()) params.set("search", input.search.trim());
+    if (input.contacted?.due) params.set("follow_up", "true");
+    if (input.contacted?.stage) params.set("outreach_stage", input.contacted.stage);
+    if (input.contacted?.sortDue) params.set("sort_due", "true");
     const query = params.toString();
     return this.request<import("../types/domain").WorkspaceLeadPage>(
       `/leads${query ? `?${query}` : ""}`,
@@ -371,7 +374,7 @@ export class ApiClient {
     });
   }
 
-  async getAllWorkspaceLeads(input: { view: string; search?: string }) {
+  async getAllWorkspaceLeads(input: { view: string; search?: string; contacted?: import("../types/domain").ContactedFilters }) {
     const leads = new Map<string, DiscoveryResult>();
     let offset = 0;
     while (true) {
@@ -659,6 +662,19 @@ export class ApiClient {
       ? (await this.promoteAudienceResult(leadId)).id
       : leadId;
     return this.request<LeadOutcomeRecord[]>(`/leads/${resolvedId}/outcomes`);
+  }
+
+  async recordOutreachTouch(leadId: string, input: import("../types/domain").TouchInput) {
+    const resolvedId = leadId.startsWith("audience_result_") ? (await this.promoteAudienceResult(leadId)).id : leadId;
+    return this.request<LeadOutcomeRecord>(`/leads/${resolvedId}/outcomes`, { method: "POST", body: input });
+  }
+
+  getOutreachStatus(leadId: string) {
+    return this.request<import("../types/domain").OutreachStatus>(`/leads/${leadId}/outreach-status`);
+  }
+
+  changeFollowUp(leadId: string, input: import("../types/domain").FollowUpInput) {
+    return this.request<import("../types/domain").OutreachStatus>(`/leads/${leadId}/follow-up`, { method: "POST", body: input });
   }
 
   async generateLeadApproach(leadId: string) {

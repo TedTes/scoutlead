@@ -575,6 +575,8 @@ class AudienceRunService:
             },
             latest_outcome=lead.latest_outcome if lead else None,
             latest_outcome_at=lead.latest_outcome_at if lead else None,
+            outreach_stage=lead.outreach_stage if lead else None,
+            next_follow_up_at=lead.next_follow_up_at if lead else None,
             approach=lead.approach if lead else None,
             outcome_adjustment=float(profile_match.get("outcome_adjustment") or 0.0),
             rank_score=float(score),

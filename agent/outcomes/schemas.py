@@ -1,5 +1,6 @@
-from datetime import datetime
+from datetime import date as CalendarDate, datetime
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -13,6 +14,7 @@ class LeadOutcome(StrEnum):
     NO_RESPONSE = "no_response"
     REPLIED_POSITIVE = "replied_positive"
     REPLIED_NEGATIVE = "replied_negative"
+    REPLIED = "replied"
     MEETING_BOOKED = "meeting_booked"
     WON = "won"
     NOT_A_FIT = "not_a_fit"
@@ -20,6 +22,11 @@ class LeadOutcome(StrEnum):
     BUSINESS_CLOSED = "business_closed"
     BOUNCED = "bounced"
     UNSUBSCRIBED = "unsubscribed"
+    LOST = "lost"
+    REMINDER = "reminder"
+    DEMO_VISIT = "demo_visit"
+    AUTO_REPLY = "auto_reply"
+    AWAITING_REPLY = "awaiting_reply"
 
 
 class OutcomeChannel(StrEnum):
@@ -41,6 +48,23 @@ class OutcomeSource(StrEnum):
     SYSTEM = "system"
 
 
+class TouchDetails(BaseModel):
+    sender: str | None = Field(default=None, max_length=320)
+    recipient: str | None = Field(default=None, max_length=320)
+    subject: str | None = Field(default=None, max_length=500)
+    body: str | None = Field(default=None, max_length=20000)
+    demo_url: str | None = Field(default=None, max_length=2000)
+    reason: str | None = Field(default=None, max_length=500)
+    message_id: str | None = None
+    provider_message_id: str | None = None
+    thread_id: str | None = None
+    rfc_message_id: str | None = None
+    reminder_action: str | None = None
+    visit_class: str | None = None
+    duration_seconds: float | None = None
+    touch_token: str | None = None
+
+
 class LeadOutcomeCreate(BaseModel):
     outcome: LeadOutcome
     channel: OutcomeChannel = OutcomeChannel.OTHER
@@ -48,6 +72,18 @@ class LeadOutcomeCreate(BaseModel):
     note: str | None = Field(default=None, max_length=2000)
     occurred_at: datetime | None = None
     follow_up_at: datetime | None = None
+    mark_contacted: bool = False
+    close_lead: bool = False
+    backfill: bool = False
+    event_key: str | None = Field(default=None, max_length=160)
+    details: TouchDetails | None = None
+
+
+class FollowUpAction(BaseModel):
+    action: Literal["schedule", "done", "snooze", "skip"]
+    reminder_id: str | None = None
+    date: CalendarDate | None = None
+    channel: OutcomeChannel | None = None
 
 
 class LeadOutcomeRead(BaseModel):
@@ -68,5 +104,6 @@ class LeadOutcomeRead(BaseModel):
     occurred_at: datetime
     follow_up_at: datetime | None = None
     recorded_by: str | None = None
+    details: dict | None = None
     created_at: datetime
     updated_at: datetime

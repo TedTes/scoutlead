@@ -17,8 +17,10 @@ from db.session import create_database
 from leads.repository import LeadRepository
 from leads.routes import update_lead
 from leads.schemas import LeadUpdate
-from outcomes.policy import is_positive_outcome, no_response_due
+from outcomes.follow_ups import OUTREACH_ZONE
+from outcomes.policy import is_positive_outcome
 from outcomes.schemas import (
+    FollowUpAction,
     LeadOutcome,
     LeadOutcomeCreate,
     OutcomeChannel,
@@ -173,36 +175,88 @@ def test_contact_log_preserves_follow_up_without_moving_lead_to_contacted() -> N
         assert service.list_for_lead(lead.id) == [outcome]
 
 
-def test_due_no_response_is_added_only_after_window() -> None:
-    session_factory = _session_factory()
-    with session_factory() as session:
+def test_no_reply_waits_for_cadence_and_last_call(monkeypatch) -> None:
+    with _session_factory()() as session:
         lead, _ = _territory_lead(session, workspace_id="workspace:first")
         service = OutcomeService(session, workspace_id="workspace:first")
         now = utcnow()
-        contacted_at = now - timedelta(days=15)
-        service.record(
-            lead.id,
-            LeadOutcomeCreate(
-                outcome=LeadOutcome.CONTACTED,
-                channel=OutcomeChannel.EMAIL,
-                source=OutcomeSource.EMAIL_SEND,
-                occurred_at=contacted_at,
-            ),
-        )
-
-        session.refresh(lead)
-        assert lead.last_contacted_at == contacted_at.replace(tzinfo=None)
-
-        assert no_response_due(
-            contacted_at=contacted_at,
-            latest_outcome=LeadOutcome.CONTACTED,
-            now=now,
-            days=14,
-        )
-        assert service.record_due_no_responses(days=14, now=now) == 1
-        session.refresh(lead)
-        assert lead.latest_outcome == LeadOutcome.NO_RESPONSE.value
+        first = now - timedelta(days=30)
+        monkeypatch.setattr("outcomes.service.utcnow", lambda: first)
+        outcome = service.record(lead.id, LeadOutcomeCreate(
+            outcome=LeadOutcome.MESSAGE_SENT, channel=OutcomeChannel.EMAIL,
+            mark_contacted=True, occurred_at=first, event_key="manual:sent",
+            details={"subject": "Concept preview", "body": "Exact message text"},
+        ))
+        assert service.record(lead.id, LeadOutcomeCreate(
+            outcome=LeadOutcome.MESSAGE_SENT, channel=OutcomeChannel.EMAIL,
+            mark_contacted=True, event_key="manual:sent",
+        )).id == outcome.id
         assert service.record_due_no_responses(days=14, now=now) == 0
+        summary = service.summary(lead.id)
+        assert summary["stage"] == "awaiting_reply"
+        assert summary["reminder"]["step"] == 0
+        assert summary["timeline"][-1]["details"]["body"] == "Exact message text"
+        for step in range(3):
+            reminder = summary["reminder"]
+            if step == 0:
+                summary = service.change_follow_up(lead.id, FollowUpAction(
+                    action="snooze", reminder_id=reminder["id"],
+                    date=(first + timedelta(days=4)).astimezone(OUTREACH_ZONE).date(),
+                ))
+                assert summary["reminder"]["id"] == reminder["id"]
+            summary = service.change_follow_up(lead.id, FollowUpAction(action="done", reminder_id=reminder["id"]))
+            if suggestion := summary["suggestion"]:
+                summary = service.change_follow_up(lead.id, FollowUpAction(
+                    action="schedule", date=suggestion["date"], channel=suggestion["channel"],
+                ))
+        call_time = now - timedelta(days=2)
+        service.record(lead.id, LeadOutcomeCreate(
+            outcome=LeadOutcome.NO_ANSWER, channel=OutcomeChannel.PHONE, occurred_at=call_time,
+        ))
+        assert service.record_due_no_responses(days=14, now=now) == 0
+        assert service.record_due_no_responses(days=14, now=now + timedelta(days=13)) == 1
+        assert service.list_for_lead(lead.id)[0].channel == OutcomeChannel.PHONE
+        assert service.summary(lead.id)["stage"] == "no_reply"
+        assert service.record_due_no_responses(days=14, now=now + timedelta(days=13)) == 0
+
+
+def test_logging_and_backfill_keep_existing_workflow() -> None:
+    with _session_factory()() as session:
+        lead, _ = _territory_lead(session, workspace_id="workspace:first")
+        service = OutcomeService(session, workspace_id="workspace:first")
+        now = utcnow()
+        service.record(lead.id, LeadOutcomeCreate(outcome=LeadOutcome.NO_ANSWER, channel=OutcomeChannel.PHONE))
+        assert lead.last_contacted_at is None
+        service.record(lead.id, LeadOutcomeCreate(
+            outcome=LeadOutcome.MESSAGE_SENT, channel=OutcomeChannel.EMAIL,
+            mark_contacted=True, backfill=True, occurred_at=now - timedelta(days=30),
+        ))
+        assert lead.last_contacted_at is not None
+        assert lead.next_follow_up_at is None
+        lead.follow_up = {"id": "done", "step": 2, "status": "done", "channel": "email"}
+        lead.outreach_stage = "awaiting_reply"
+        session.commit()
+        assert service.record_due_no_responses(days=14, now=now) == 0
+        assert service.record_due_no_responses(days=14, now=now + timedelta(days=15)) == 1
+
+
+def test_reply_pauses_reminder_and_activity_does_not_change_stage() -> None:
+    with _session_factory()() as session:
+        lead, _ = _territory_lead(session, workspace_id="workspace:first")
+        service = OutcomeService(session, workspace_id="workspace:first")
+        service.record(lead.id, LeadOutcomeCreate(
+            outcome=LeadOutcome.MESSAGE_SENT, channel=OutcomeChannel.EMAIL, mark_contacted=True,
+        ))
+        for value in (LeadOutcome.DEMO_VISIT, LeadOutcome.AUTO_REPLY):
+            service.record(lead.id, LeadOutcomeCreate(outcome=value))
+        assert lead.outreach_stage == "awaiting_reply"
+        assert lead.next_follow_up_at
+        service.record(lead.id, LeadOutcomeCreate(
+            outcome=LeadOutcome.REPLIED, source=OutcomeSource.REPLY_SYNC, channel=OutcomeChannel.EMAIL,
+        ))
+        assert lead.outreach_stage == "replied"
+        assert lead.next_follow_up_at is None
+        assert lead.follow_up["status"] == "paused"
 
 
 def test_outcomes_remain_the_source_data_without_a_derived_model_table() -> None:
@@ -218,7 +272,7 @@ def test_outcomes_remain_the_source_data_without_a_derived_model_table() -> None
                     outcome=(
                         LeadOutcome.NO_ANSWER
                         if index == 0
-                        else LeadOutcome.NO_RESPONSE
+                        else LeadOutcome.REACHED
                     ),
                     occurred_at=utcnow() + timedelta(seconds=index),
                 ),
@@ -229,7 +283,7 @@ def test_outcomes_remain_the_source_data_without_a_derived_model_table() -> None
         assert {row.niche_id for row in rows} == {territory.niche_id}
 
 
-def test_daily_maintenance_records_due_no_response() -> None:
+def test_daily_maintenance_preserves_contacted_leads_without_touch_history() -> None:
     session_factory = _session_factory()
     with session_factory() as session:
         lead, _ = _territory_lead(session, workspace_id="workspace:first")
@@ -244,8 +298,8 @@ def test_daily_maintenance_records_due_no_response() -> None:
         run_outcome_maintenance(session, no_response_days=14)
 
         session.refresh(lead)
-        assert lead.latest_outcome == LeadOutcome.NO_RESPONSE.value
-        assert len(session.query(LeadOutcomeModel).all()) == 2
+        assert lead.latest_outcome == LeadOutcome.CONTACTED.value
+        assert len(session.query(LeadOutcomeModel).all()) == 1
 
 
 def _session_factory():

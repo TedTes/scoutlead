@@ -1,5 +1,3 @@
-from datetime import datetime, timedelta
-
 from outcomes.schemas import LeadOutcome
 
 
@@ -26,16 +24,3 @@ DATA_QUALITY_OUTCOMES = {
 
 def is_positive_outcome(outcome: LeadOutcome | str) -> bool:
     return LeadOutcome(outcome) in POSITIVE_OUTCOMES
-
-
-def no_response_due(
-    *,
-    contacted_at: datetime,
-    latest_outcome: LeadOutcome | str,
-    now: datetime,
-    days: int,
-) -> bool:
-    return (
-        LeadOutcome(latest_outcome) == LeadOutcome.CONTACTED
-        and contacted_at + timedelta(days=days) <= now
-    )

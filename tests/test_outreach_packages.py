@@ -455,7 +455,11 @@ def test_mark_sent_moves_shortlisted_result_to_contacted_once() -> None:
         assert lead is not None
         assert lead.last_contacted_at is not None
         assert contacted.sent_channels["instagram"] == repeated.sent_channels["instagram"]
-        assert session.scalar(select(func.count()).select_from(LeadOutcomeModel)) == 1
+        events = session.scalars(select(LeadOutcomeModel)).all()
+        assert sorted(event.outcome for event in events) == ["message_sent", "reminder"]
+        sent = next(event for event in events if event.outcome == "message_sent")
+        assert sent.channel == "instagram"
+        assert sent.details["body"] == package.content.generated_outreach.channels.instagram.initial
         package_row = session.get(MessageModel, package.id)
         assert len((package_row.generation_context or {}).get("events") or []) == 1
         event = package_row.generation_context["events"][0]

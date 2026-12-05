@@ -44,11 +44,15 @@ def list_workspace_leads(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     search: str | None = Query(default=None, max_length=200),
+    follow_up: bool = False,
+    outreach_stage: str | None = Query(default=None, max_length=24),
+    sort_due: bool = False,
 ):
     return WorkspaceLeadService(
         session,
         workspace_id=auth.workspace_id or "workspace_default",
-    ).page(view=view, limit=limit, offset=offset, search=search)
+    ).page(view=view, limit=limit, offset=offset, search=search, follow_up=follow_up,
+           outreach_stage=outreach_stage, sort_due=sort_due)
 
 
 @router.post("/leads/evaluations/estimate")

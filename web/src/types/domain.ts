@@ -331,6 +331,11 @@ export type LeadEvaluation = {
 };
 
 export type DiscoveryResult = {
+  outreach_stage?: OutreachStage | null;
+  next_follow_up_at?: string | null;
+  last_touch_at?: string | null;
+  last_touch_channel?: LeadOutcomeChannel | null;
+  demo_visited?: boolean;
   id: string;
   campaign_id: string;
   territory_id?: string | null;
@@ -504,6 +509,7 @@ export type WorkspaceAudienceOverview = {
 };
 
 export type WorkspaceLeadPage = {
+  follow_ups_due?: number;
   items: DiscoveryResult[];
   total: number;
   limit: number;
@@ -895,13 +901,19 @@ export type LeadOutcomeValue =
   | "no_response"
   | "replied_positive"
   | "replied_negative"
+  | "replied"
   | "meeting_booked"
   | "won"
   | "not_a_fit"
   | "wrong_contact"
   | "business_closed"
   | "bounced"
-  | "unsubscribed";
+  | "unsubscribed"
+  | "lost"
+  | "reminder"
+  | "demo_visit"
+  | "auto_reply"
+  | "awaiting_reply";
 
 export type LeadOutcomeChannel =
   | "email"
@@ -930,7 +942,44 @@ export type LeadOutcomeRecord = {
   recorded_by?: string | null;
   created_at: string;
   updated_at: string;
+  details?: TouchDetails | null;
 };
+
+export type TouchDetails = {
+  sender?: string;
+  recipient?: string;
+  subject?: string;
+  body?: string;
+  demo_url?: string;
+  reason?: string;
+  reminder_action?: string;
+  visit_class?: string;
+  duration_seconds?: number;
+  touch_token?: string;
+};
+
+export type TouchInput = {
+  outcome: LeadOutcomeValue;
+  channel: LeadOutcomeChannel;
+  occurred_at?: string;
+  note?: string;
+  details?: TouchDetails;
+  event_key?: string;
+  mark_contacted?: boolean;
+  close_lead?: boolean;
+  backfill?: boolean;
+};
+
+export type OutreachStage = "awaiting_reply" | "replied" | "call_booked" | "won" | "lost" | "no_reply";
+export type FollowUpInput = { action: "schedule" | "done" | "snooze" | "skip"; reminder_id?: string; date?: string; channel?: LeadOutcomeChannel };
+export type OutreachStatus = {
+  stage: OutreachStage;
+  reminder: { id: string; due_at: string; channel: LeadOutcomeChannel } | null;
+  suggestion: { date: string; channel: LeadOutcomeChannel; step: number } | null;
+  timeline: LeadOutcomeRecord[];
+};
+
+export type ContactedFilters = { due?: boolean; stage?: OutreachStage | ""; sortDue?: boolean };
 
 export type DiscoveryCandidate = {
   id: string;

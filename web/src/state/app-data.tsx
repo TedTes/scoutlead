@@ -62,7 +62,7 @@ type AppDataContextValue = {
   setActiveSourceIds: (sourceIds: SourceRequestSource[]) => void;
   refreshAll: (options?: RefreshAllOptions) => Promise<void>;
   refreshWorkspaceOverview: () => Promise<WorkspaceAudienceOverview>;
-  loadWorkspaceLeads: (view: string, offset?: number, search?: string) => Promise<WorkspaceLeadPage>;
+  loadWorkspaceLeads: (view: string, offset?: number, search?: string, contacted?: import("../types/domain").ContactedFilters) => Promise<WorkspaceLeadPage>;
   refreshSnapshot: (runId?: string) => Promise<void>;
   refreshProfileBatch: (profileId?: string) => Promise<ProfileBatch | null>;
   refreshGmailConnection: (productId?: string) => Promise<void>;
@@ -249,8 +249,9 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
     view: string,
     offset = 0,
     search = "",
+    contacted?: import("../types/domain").ContactedFilters,
   ) => {
-    const page = await api.getWorkspaceLeads({ view, limit: 25, offset, search });
+    const page = await api.getWorkspaceLeads({ view, limit: 25, offset, search, contacted });
     setWorkspaceLeadPage(page);
     setProductContacts(page.items);
     setWorkspaceOverview((current) => current ? { ...current, counts: page.counts } : current);

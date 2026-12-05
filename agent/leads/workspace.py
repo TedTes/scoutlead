@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 
@@ -15,10 +15,14 @@ from db.models import (
     BusinessModel,
     ContactSuppressionModel,
     LeadModel,
+    LeadOutcomeModel,
     ProductModel,
     TerritoryModel,
 )
 from leads.schemas import LeadRead, WorkspaceLeadCounts
+from outcomes.follow_ups import OUTREACH_ZONE, STAGES
+from outcomes.policy import CONTACT_ATTEMPT_OUTCOMES
+from shared.utils import utcnow
 
 
 WorkspaceLeadView = Literal["inbox", "shortlisted", "contacted", "dismissed", "this_week", "all"]
@@ -34,6 +38,7 @@ class WorkspaceLeadPage(BaseModel):
     limit: int
     offset: int
     counts: WorkspaceLeadCounts
+    follow_ups_due: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +54,8 @@ class _Candidate:
     created_at: datetime
     updated_at: datetime
     searchable: str
+    outreach_stage: str | None = None
+    due_at: datetime | None = None
 
     @property
     def dismissed(self) -> bool:
@@ -81,10 +88,24 @@ class WorkspaceLeadService:
         limit: int = 50,
         offset: int = 0,
         search: str | None = None,
+        follow_up: bool = False,
+        outreach_stage: str | None = None,
+        sort_due: bool = False,
     ) -> WorkspaceLeadPage:
         canonical = self._canonical_candidates()
         filtered = self._filter(canonical, view, search)
+        today = utcnow().astimezone(OUTREACH_ZONE).date()
+        def is_due(item: _Candidate) -> bool:
+            return bool(item.due_at and _datetime_key(item.due_at).astimezone(OUTREACH_ZONE).date() <= today)
+
+        if view == "contacted":
+            if follow_up:
+                filtered = [item for item in filtered if is_due(item)]
+            if outreach_stage:
+                filtered = [item for item in filtered if (item.outreach_stage or "awaiting_reply") == outreach_stage]
         filtered.sort(key=lambda item: (item.updated_at, item.model_id), reverse=True)
+        if view == "contacted" and (sort_due or follow_up):
+            filtered.sort(key=lambda item: _datetime_key(item.due_at) if item.due_at else datetime.max.replace(tzinfo=timezone.utc))
         selected = filtered[offset : offset + limit]
         items = self._serialize(selected)
         return WorkspaceLeadPage(
@@ -93,6 +114,7 @@ class WorkspaceLeadService:
             limit=limit,
             offset=offset,
             counts=self._counts(canonical),
+            follow_ups_due=sum(is_due(item) for item in canonical if self._matches_view(item, "contacted")),
         )
 
     def evaluation_targets(
@@ -179,6 +201,29 @@ class WorkspaceLeadService:
                 else []
             )
         }
+        contacted_ids = [lead.id for lead in leads.values() if lead.last_contacted_at]
+        last_touches = {}
+        visited = set()
+        if contacted_ids:
+            touches = select(
+                LeadOutcomeModel.lead_id, LeadOutcomeModel.channel, LeadOutcomeModel.occurred_at,
+                func.row_number().over(
+                    partition_by=LeadOutcomeModel.lead_id,
+                    order_by=(LeadOutcomeModel.occurred_at.desc(), LeadOutcomeModel.created_at.desc(), LeadOutcomeModel.id.desc()),
+                ).label("position"),
+            ).where(
+                LeadOutcomeModel.lead_id.in_(contacted_ids),
+                LeadOutcomeModel.outcome.in_(CONTACT_ATTEMPT_OUTCOMES),
+                LeadOutcomeModel.channel != "other",
+            ).subquery()
+            last_touches = {
+                row.lead_id: row for row in self.session.execute(select(touches).where(touches.c.position == 1))
+            }
+            visited = set(self.session.scalars(select(LeadOutcomeModel.lead_id).where(
+                LeadOutcomeModel.lead_id.in_(contacted_ids),
+                LeadOutcomeModel.outcome == "demo_visit",
+                LeadOutcomeModel.details["visit_class"].as_string() == "tagged",
+            ).distinct()))
         product_ids = {audience.product_id for audience in audiences.values()}
         suppressions = (
             list(
@@ -228,6 +273,13 @@ class WorkspaceLeadService:
                 item["business_id"] = candidate.key.removeprefix("business:")
             item["review_status"] = candidate.review_status
             item["contact_policy_status"] = candidate.contact_policy_status
+            item["outreach_stage"] = candidate.outreach_stage
+            item["next_follow_up_at"] = candidate.due_at
+            lead_id = item.get("outreach_lead_id") or candidate.model_id
+            if touch := last_touches.get(lead_id):
+                item["last_touch_at"] = touch.occurred_at
+                item["last_touch_channel"] = touch.channel
+            item["demo_visited"] = lead_id in visited
             items.append(
                 AudienceLeadRead.model_validate(item)
                 if candidate.kind == "audience_result"
@@ -263,6 +315,8 @@ class WorkspaceLeadService:
                     if current.contact_policy_status != "allowed"
                     else candidate.contact_policy_status
                 ),
+                due_at=representative.due_at,
+                outreach_stage=representative.outreach_stage,
                 created_at=min(
                     current.created_at,
                     candidate.created_at,
@@ -302,6 +356,9 @@ class WorkspaceLeadService:
                 LeadModel.shortlisted_at,
                 LeadModel.last_contacted_at,
                 LeadModel.contact_policy_status,
+                LeadModel.outreach_stage,
+                LeadModel.latest_outcome,
+                LeadModel.next_follow_up_at,
             )
             .outerjoin(LeadModel, AudienceResultModel.outreach_lead_id == LeadModel.id)
             .where(AudienceResultModel.audience_id.in_(audience_ids))
@@ -331,6 +388,8 @@ class WorkspaceLeadService:
                     created_at=item.created_at,
                     updated_at=item.updated_at,
                     searchable=searchable,
+                    outreach_stage=item.outreach_stage or STAGES.get(item.latest_outcome),
+                    due_at=item.next_follow_up_at,
                 )
             )
         return candidates
@@ -347,6 +406,9 @@ class WorkspaceLeadService:
                 LeadModel.shortlisted_at,
                 LeadModel.last_contacted_at,
                 LeadModel.latest_outcome_at,
+                LeadModel.outreach_stage,
+                LeadModel.latest_outcome,
+                LeadModel.next_follow_up_at,
                 LeadModel.contact_policy_status,
                 LeadModel.created_at,
                 LeadModel.updated_at,
@@ -392,6 +454,8 @@ class WorkspaceLeadService:
                 contact_policy_status=lead.contact_policy_status,
                 created_at=lead.created_at,
                 updated_at=lead.updated_at,
+                outreach_stage=lead.outreach_stage or STAGES.get(lead.latest_outcome),
+                due_at=lead.next_follow_up_at,
                 searchable=" ".join(
                     value or "" for value in (lead.company_name, lead.geography, lead.description)
                 ).casefold(),
@@ -401,6 +465,8 @@ class WorkspaceLeadService:
 
     @staticmethod
     def _matches_view(candidate: _Candidate, view: WorkspaceLeadView) -> bool:
+        if view == "contacted":
+            return candidate.contacted_at is not None and (not candidate.dismissed or candidate.outreach_stage == "lost")
         if view == "dismissed":
             return candidate.dismissed
         if candidate.dismissed:
@@ -410,8 +476,6 @@ class WorkspaceLeadService:
                 candidate.shortlisted_at is not None
                 and candidate.contacted_at is None
             )
-        if view == "contacted":
-            return candidate.contacted_at is not None
         if view == "inbox":
             return (
                 candidate.shortlisted_at is None
@@ -439,7 +503,7 @@ class WorkspaceLeadService:
                 item.shortlisted_at is not None and item.contacted_at is None
                 for item in active
             ),
-            contacted=sum(item.contacted_at is not None for item in active),
+            contacted=sum(WorkspaceLeadService._matches_view(item, "contacted") for item in candidates),
             dismissed=sum(item.dismissed for item in candidates),
             all=len(candidates),
         )

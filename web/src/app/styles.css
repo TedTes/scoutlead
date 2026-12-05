@@ -14218,6 +14218,98 @@ button.bulk-recipient-select:hover {
   padding: 0;
 }
 
+.contacted-filters,
+.contacted-status-line,
+.contacted-actions,
+.contacted-next,
+.contacted-next > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.contacted-filters {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.contacted-filters button[aria-pressed="true"] {
+  color: var(--good);
+  border-color: currentColor;
+}
+
+.contacted-status-line,
+.contacted-next {
+  margin-bottom: 12px;
+}
+
+.contacted-next {
+  justify-content: space-between;
+  padding: 12px;
+  background: var(--surface, #fff);
+  border: 1px solid var(--line, #d9dee5);
+  border-radius: 8px;
+}
+
+.contacted-workflow {
+  overflow-y: auto;
+}
+
+.contacted-form {
+  display: grid;
+  gap: 12px;
+}
+
+.contacted-form label,
+.contacted-status-line label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.contacted-form details label {
+  margin-top: 8px;
+}
+
+.contacted-form-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.contacted-form :is(input, textarea, select),
+.contacted-filters select,
+.contacted-status-line select {
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--line, #d9dee5);
+  border-radius: 6px;
+  background: var(--surface, #fff);
+  color: inherit;
+  font: inherit;
+}
+
+.contacted-message {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.contacted-follow-up-draft {
+  padding: 12px;
+  margin-bottom: 12px;
+}
+
+.contacted-empty {
+  padding: 8px 12px;
+  color: var(--muted, #626b78);
+  font-size: 12px;
+}
+
+@media (max-width: 520px) {
+  .contacted-form-row { grid-template-columns: 1fr; }
+}
+
 .outreach-contact-timeline li {
   display: grid;
   gap: 9px;

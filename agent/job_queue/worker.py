@@ -33,6 +33,7 @@ from signal_collection.service import SignalCollectionService
 from signal_collection.scheduler import enqueue_due_signal_collections
 from products.repository import ProductRepository
 from source_requests.service import SourceRequestService
+from outcomes.follow_ups import OUTREACH_ZONE
 from outcomes.maintenance import run_outcome_maintenance
 from shared.errors import DemoBuildsPaused
 from shared.logger import configure_logging, get_logger
@@ -404,7 +405,7 @@ def _scheduler_tick(session: Session, services: AppServices) -> None:
     ):
         enqueue_due_signal_collections(session, limit=50, batch_size=10)
         _last_signal_collection_tick = now
-    today = datetime.now(timezone.utc).date()
+    today = datetime.now(OUTREACH_ZONE).date()
     if _last_outcome_maintenance_date != today:
         run_outcome_maintenance(
             session,

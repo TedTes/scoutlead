@@ -239,6 +239,11 @@ class LeadRead(LeadCreate):
     qualification: QualificationResult | None = None
     latest_outcome: str | None = None
     latest_outcome_at: datetime | None = None
+    outreach_stage: str | None = None
+    next_follow_up_at: datetime | None = None
+    last_touch_at: datetime | None = None
+    last_touch_channel: str | None = None
+    demo_visited: bool = False
     approach: LeadApproach | None = None
     outcome_adjustment: float = 0.0
     rank_score: float | None = None

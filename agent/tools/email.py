@@ -25,6 +25,7 @@ from unsubscribe.tokens import UnsubscribeClaims, sign_unsubscribe_token
 class SendEmailResult(BaseModel):
     provider_message_id: str
     sent_at: str
+    sender: str | None = None
 
 
 class EmailToolProtocol(Protocol):
@@ -309,6 +310,7 @@ class EmailTool:
         provider_id = payload.get("id") if isinstance(payload, dict) else None
         return SendEmailResult(
             provider_message_id=f"gmail:{provider_id or message.id}",
+            sender=connection.email_address,
             sent_at=utcnow().isoformat(),
         )
 

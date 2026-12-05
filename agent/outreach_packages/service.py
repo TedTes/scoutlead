@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from agents.llm import LLMClient, MissingLLMClient
 from audience_runs.outreach import AudienceOutreachService
 from campaigns.schemas import OutreachChannel
+from demo_sites.attribution import find_tracked_demo_link
 
 from db.models import (
     AudienceResultModel,
@@ -632,21 +633,27 @@ class OutreachPackageService:
                     "draft": draft.model_dump(),
                 },
             ),
-            commit=lead.last_contacted_at is not None,
+            commit=False,
         )
-        if lead.last_contacted_at is None:
-            OutcomeService(
-                self.session,
-                workspace_id=self.workspace_id,
-            ).record(
-                lead.id,
-                LeadOutcomeCreate(
-                    outcome=LeadOutcome.CONTACTED,
-                    channel=_outcome_channel(data.channel),
-                    source=OutcomeSource.MANUAL,
-                    note=f"Marked {data.channel} outreach sent.",
-                ),
-            )
+        snapshot = draft.model_dump()
+        body = snapshot.get("body") or snapshot.get("initial") or snapshot.get("opener")
+        demo_url = find_tracked_demo_link(body or "")
+        OutcomeService(self.session, workspace_id=self.workspace_id).record(
+            lead.id,
+            LeadOutcomeCreate(
+                outcome=LeadOutcome.REACHED if data.channel == "call" else LeadOutcome.MESSAGE_SENT,
+                channel=_outcome_channel(data.channel),
+                source=OutcomeSource.MANUAL,
+                mark_contacted=True,
+                event_key=f"package:{package_id}:{data.channel}",
+                details={
+                    "subject": snapshot.get("subject"), "body": body,
+                    "recipient": (lead.contact_email if data.channel == "email" else business.phone
+                                  if data.channel in {"sms", "call"} else None),
+                    "demo_url": demo_url,
+                },
+            ),
+        )
 
         self.session.refresh(row)
         return self._read(row, business, result)
@@ -834,7 +841,11 @@ class OutreachPackageService:
 def _outcome_channel(channel: str) -> OutcomeChannel:
     if channel == "email":
         return OutcomeChannel.EMAIL
-    if channel in {"sms", "call"}:
+    if channel == "sms":
+        return OutcomeChannel.TEXT
+    if channel == "instagram":
+        return OutcomeChannel.INSTAGRAM
+    if channel == "call":
         return OutcomeChannel.PHONE
     return OutcomeChannel.OTHER
 

@@ -1,28 +1,32 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from db.models import (
     BusinessModel,
-    AudienceResultModel,
     CampaignModel,
     ContactModel,
     LeadModel,
     LeadOutcomeModel,
+    MessageModel,
     ProductModel,
     TerritoryModel,
 )
-from outcomes.policy import no_response_due
+from demo_sites.attribution import touch_token
+from outcomes.follow_ups import CADENCE, CLOSED_STAGES, REPLYABLE, STAGES, apply_follow_up, follow_up_suggestion
+from outcomes.policy import CONTACT_ATTEMPT_OUTCOMES
 from outcomes.repository import OutcomeRepository
 from outcomes.schemas import (
     LeadOutcome,
     LeadOutcomeCreate,
+    LeadOutcomeRead,
+    FollowUpAction,
     OutcomeChannel,
     OutcomeSource,
 )
 from products.repository import DEFAULT_WORKSPACE_ID
-from shared.errors import NotFoundError
+from shared.errors import NotFoundError, ValidationError
 from shared.utils import new_id, utcnow
 from territories.refill import enqueue_refill_if_depleted
 
@@ -40,9 +44,31 @@ class OutcomeService:
         self.recorded_by = recorded_by
         self.repository = OutcomeRepository(session, workspace_id=self.workspace_id)
 
-    def record(self, lead_id: str, data: LeadOutcomeCreate) -> LeadOutcomeModel:
-        lead = self._lead(lead_id)
+    def record(self, lead_id: str, data: LeadOutcomeCreate, *, commit: bool = True) -> LeadOutcomeModel:
+        lead = self._lead(lead_id, lock=True)
+        if data.event_key:
+            existing = self.session.scalar(select(LeadOutcomeModel).where(
+                LeadOutcomeModel.workspace_id == self.workspace_id,
+                LeadOutcomeModel.event_key == data.event_key,
+            ))
+            if existing:
+                if existing.lead_id != lead_id:
+                    raise ValidationError("This outreach event is linked to another lead.")
+                return existing
         occurred_at = data.occurred_at or utcnow()
+        details = data.details.model_dump(exclude_none=True) if data.details else {}
+        if token := touch_token(details.get("demo_url")):
+            details["touch_token"] = token
+        if data.outcome == LeadOutcome.NO_RESPONSE and data.source == OutcomeSource.MANUAL:
+            if not self._latest_contact_attempt(lead.id, REPLYABLE):
+                raise ValidationError("Log an outreach attempt before marking No reply.")
+            if lead.next_follow_up_at:
+                raise ValidationError("Resolve the scheduled follow-up before marking No reply.")
+        if data.mark_contacted and (
+            data.channel == OutcomeChannel.OTHER
+            or data.outcome not in {LeadOutcome.MESSAGE_SENT, LeadOutcome.VOICEMAIL, LeadOutcome.REACHED}
+        ):
+            raise ValidationError("Choose a channel and a completed outreach action.")
         campaign = (
             self.session.get(CampaignModel, lead.campaign_id)
             if lead.campaign_id
@@ -70,21 +96,121 @@ class OutcomeService:
             occurred_at=occurred_at,
             follow_up_at=data.follow_up_at,
             recorded_by=self.recorded_by,
+            event_key=data.event_key,
+            details={**details, **({"backfill": True} if data.backfill else {})} or None,
         )
         self.session.add(model)
-        if lead.latest_outcome_at is None or occurred_at >= _aware(lead.latest_outcome_at):
+        is_activity = data.outcome in {LeadOutcome.REMINDER, LeadOutcome.DEMO_VISIT, LeadOutcome.AUTO_REPLY}
+        is_current = lead.latest_outcome_at is None or _aware(occurred_at) >= _aware(lead.latest_outcome_at)
+        if not is_activity and is_current:
             lead.latest_outcome = data.outcome.value
             lead.latest_outcome_at = occurred_at
-        if data.outcome == LeadOutcome.CONTACTED:
+        first_contact = not lead.last_contacted_at and (
+            data.outcome == LeadOutcome.CONTACTED or data.mark_contacted
+        )
+        if first_contact:
             lead.last_contacted_at = occurred_at
-        self._apply_objective_quality_update(lead, data.outcome, occurred_at)
-        self.session.commit()
-        self.session.refresh(model)
-        enqueue_refill_if_depleted(self.session, territory_id)
+        stage = (
+            "lost" if data.close_lead and data.outcome in {LeadOutcome.WRONG_CONTACT, LeadOutcome.BOUNCED}
+            else STAGES.get(data.outcome)
+        )
+        if stage and (is_current or (
+            stage == "replied" and lead.outreach_stage not in CLOSED_STAGES
+            and lead.last_contacted_at and _aware(occurred_at) >= _aware(lead.last_contacted_at)
+        )):
+            lead.outreach_stage = stage
+            if stage in CLOSED_STAGES and lead.next_follow_up_at:
+                lead.next_follow_up_at = None
+                lead.follow_up = {**(lead.follow_up or {}), "status": "paused" if stage in {"replied", "call_booked"} else "closed"}
+        elif data.outcome in REPLYABLE | {LeadOutcome.REACHED} and lead.last_contacted_at:
+            if lead.outreach_stage is None or (lead.outreach_stage == "no_reply" and is_current):
+                lead.outreach_stage = "awaiting_reply"
+        if (first_contact and (data.mark_contacted or data.source == OutcomeSource.EMAIL_SEND)
+                and not data.backfill and lead.outreach_stage == "awaiting_reply"
+                and lead.contact_policy_status == "allowed"):
+            suggestion = self._follow_up_suggestion(lead)
+            if suggestion:
+                apply_follow_up(lead, FollowUpAction(action="schedule", **{
+                    key: suggestion[key] for key in ("date", "channel")
+                }), utcnow())
+                self.session.add(LeadOutcomeModel(
+                    id=new_id("outcome"), workspace_id=self.workspace_id, product_id=lead.product_id,
+                    lead_id=lead.id, business_id=lead.business_id, territory_id=territory_id,
+                    outcome=LeadOutcome.REMINDER, channel=lead.follow_up["channel"], source=OutcomeSource.SYSTEM,
+                    occurred_at=utcnow(), follow_up_at=lead.next_follow_up_at, details={"reminder_action": "scheduled"},
+                ))
+        self._apply_objective_quality_update(lead, data, occurred_at)
+        if data.outcome == LeadOutcome.UNSUBSCRIBED:
+            from leads.schemas import ContactPolicyStatus, SuppressionScope
+            from suppressions.repository import ContactSuppressionRepository
+
+            ContactSuppressionRepository(self.session).set_lead_policy(
+                lead, status=ContactPolicyStatus.UNSUBSCRIBED, reason=data.note or "Opted out",
+                scope=SuppressionScope.WORKSPACE, commit=False,
+            )
+        if commit:
+            self.session.commit()
+            self.session.refresh(model)
+            if not is_activity:
+                enqueue_refill_if_depleted(self.session, territory_id)
+        else:
+            self.session.flush()
         return model
 
     def list_for_lead(self, lead_id: str) -> list[LeadOutcomeModel]:
         return self.repository.list_for_lead(lead_id)
+
+    def summary(self, lead_id: str) -> dict:
+        lead = self._lead(lead_id)
+        events = self.list_for_lead(lead.id)
+        timeline = [LeadOutcomeRead.model_validate(event).model_dump(mode="json") for event in events]
+        known_ids = {
+            key for event in events for key in (
+                (event.details or {}).get("message_id"), (event.details or {}).get("provider_message_id"),
+            ) if key
+        }
+        for message in self.session.scalars(select(MessageModel).where(
+            MessageModel.lead_id == lead.id, MessageModel.sent_at.is_not(None),
+        )):
+            if message.id in known_ids or message.provider_message_id in known_ids:
+                continue
+            matching = [
+                item for item in timeline
+                if item["outcome"] == LeadOutcome.CONTACTED and item["source"] == OutcomeSource.EMAIL_SEND
+                and item["occurred_at"] == message.sent_at.isoformat()
+            ]
+            event = {
+                "id": message.id, "outcome": "message_sent", "channel": message.channel,
+                "source": "email_send", "occurred_at": _aware(message.sent_at).isoformat(),
+                "details": {"subject": message.subject, "body": message.body, "recipient": lead.contact_email},
+            }
+            if len(matching) == 1:
+                matching[0].update(event)
+            else:
+                timeline.append(event)
+        timeline.sort(key=lambda item: _aware(datetime.fromisoformat(item["occurred_at"])), reverse=True)
+        return {
+            "stage": lead.outreach_stage or STAGES.get(lead.latest_outcome) or "awaiting_reply",
+            "reminder": {**lead.follow_up, "due_at": lead.next_follow_up_at}
+            if lead.next_follow_up_at and lead.follow_up else None,
+            "suggestion": self._follow_up_suggestion(lead) if not lead.next_follow_up_at else None,
+            "last_contacted_at": lead.last_contacted_at,
+            "timeline": timeline,
+        }
+
+    def change_follow_up(self, lead_id: str, data: FollowUpAction) -> dict:
+        lead = self._lead(lead_id, lock=True)
+        if not lead.last_contacted_at:
+            raise ValidationError("Record outreach before scheduling a follow-up.")
+        apply_follow_up(lead, data, utcnow())
+        self.record(
+            lead_id, LeadOutcomeCreate(
+                outcome=LeadOutcome.REMINDER, channel=lead.follow_up["channel"],
+                details={"reminder_action": data.action},
+                follow_up_at=lead.next_follow_up_at,
+            ),
+        )
+        return self.summary(lead_id)
 
     def record_due_no_responses(self, *, days: int, now: datetime | None = None) -> int:
         now = now or utcnow()
@@ -94,24 +220,34 @@ class OutcomeService:
                 .join(ProductModel, LeadModel.product_id == ProductModel.id)
                 .where(
                     ProductModel.workspace_id == self.workspace_id,
-                    LeadModel.latest_outcome == LeadOutcome.CONTACTED.value,
-                    LeadModel.latest_outcome_at.is_not(None),
+                    LeadModel.outreach_stage == "awaiting_reply",
+                    LeadModel.next_follow_up_at.is_(None),
+                    LeadModel.follow_up.is_not(None),
+                    LeadModel.contact_policy_status == "allowed",
                 )
             )
         )
         recorded = 0
         for lead in leads:
-            if no_response_due(
-                contacted_at=_aware(lead.latest_outcome_at),
-                latest_outcome=lead.latest_outcome,
-                now=_aware(now),
-                days=days,
-            ):
+            lead = self._lead(lead.id, lock=True)
+            reminder = lead.follow_up or {}
+            if (lead.outreach_stage != "awaiting_reply" or lead.next_follow_up_at
+                    or reminder.get("step", -1) < len(CADENCE) - 1 or reminder.get("status") not in {"done", "skip"}):
+                continue
+            if not self._latest_contact_attempt(lead.id, REPLYABLE):
+                continue
+            touch = self._latest_contact_attempt(lead.id, CONTACT_ATTEMPT_OUTCOMES)
+            if not touch:
+                continue
+            start = _aware(touch.occurred_at)
+            if (touch.details or {}).get("backfill"):
+                start = max(start, _aware(touch.created_at))
+            if start + timedelta(days=days) <= _aware(now):
                 self.record(
                     lead.id,
                     LeadOutcomeCreate(
                         outcome=LeadOutcome.NO_RESPONSE,
-                        channel=OutcomeChannel.EMAIL,
+                        channel=touch.channel,
                         source=OutcomeSource.SYSTEM,
                         occurred_at=now,
                     ),
@@ -119,12 +255,31 @@ class OutcomeService:
                 recorded += 1
         return recorded
 
-    def _lead(self, lead_id: str) -> LeadModel:
-        lead = self.session.scalar(
+    def _latest_contact_attempt(self, lead_id: str, outcomes) -> LeadOutcomeModel | None:
+        return self.session.scalar(select(LeadOutcomeModel).where(
+            LeadOutcomeModel.lead_id == lead_id,
+            LeadOutcomeModel.outcome.in_(outcomes),
+            LeadOutcomeModel.channel != OutcomeChannel.OTHER,
+        ).order_by(LeadOutcomeModel.occurred_at.desc(), LeadOutcomeModel.created_at.desc()).limit(1))
+
+    def _follow_up_suggestion(self, lead: LeadModel) -> dict | None:
+        business = self.session.get(BusinessModel, lead.business_id) if lead.business_id else None
+        contact = self.session.get(ContactModel, lead.contact_id) if lead.contact_id else None
+        touch = self._latest_contact_attempt(lead.id, CONTACT_ATTEMPT_OUTCOMES)
+        return follow_up_suggestion(
+            lead, utcnow(), has_phone=bool((business and business.phone) or (contact and contact.phone)),
+            last_channel=touch.channel if touch else None,
+        )
+
+    def _lead(self, lead_id: str, *, lock: bool = False) -> LeadModel:
+        statement = (
             select(LeadModel)
             .join(ProductModel, LeadModel.product_id == ProductModel.id)
             .where(LeadModel.id == lead_id, ProductModel.workspace_id == self.workspace_id)
         )
+        if lock:
+            statement = statement.with_for_update(of=LeadModel).execution_options(populate_existing=True)
+        lead = self.session.scalar(statement)
         if lead is None:
             raise NotFoundError("lead not found", {"lead_id": lead_id})
         return lead
@@ -132,16 +287,20 @@ class OutcomeService:
     def _apply_objective_quality_update(
         self,
         lead: LeadModel,
-        outcome: LeadOutcome,
+        data: LeadOutcomeCreate,
         occurred_at: datetime,
     ) -> None:
+        outcome = data.outcome
+        failed_address = data.details.recipient if data.details and outcome == LeadOutcome.BOUNCED else None
+        if failed_address and failed_address.casefold() != (lead.contact_email or "").casefold():
+            return
         if outcome in {LeadOutcome.BOUNCED, LeadOutcome.WRONG_CONTACT}:
             lead.verification_status = "invalid"
             lead.verification_checked_at = occurred_at
             lead.verification_reason = outcome.value.replace("_", " ")
             if lead.contact_id:
                 contact = self.session.get(ContactModel, lead.contact_id)
-                if contact:
+                if contact and (not failed_address or failed_address.casefold() == (contact.email or "").casefold()):
                     contact.verification_status = "invalid"
                     contact.verification_checked_at = occurred_at
                     contact.verification_reason = lead.verification_reason

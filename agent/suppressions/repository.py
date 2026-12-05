@@ -142,6 +142,7 @@ class ContactSuppressionRepository:
         reason: str | None = None,
         scope: SuppressionScope = SuppressionScope.PRODUCT,
         source: str = "manual",
+        commit: bool = True,
     ) -> LeadModel:
         normalized_reason = " ".join((reason or "").split()) or None
         lead.contact_policy_status = status.value
@@ -164,8 +165,11 @@ class ContactSuppressionRepository:
                     reason=normalized_reason,
                     source=source,
                 )
-        self.session.commit()
-        self.session.refresh(lead)
+        if commit:
+            self.session.commit()
+            self.session.refresh(lead)
+        else:
+            self.session.flush()
         return lead
 
     def clear_lead_policy(self, lead: LeadModel) -> LeadModel:
