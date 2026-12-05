@@ -11593,6 +11593,68 @@ body.is-resizing-navigation .rail {
   min-width: 0;
 }
 
+.workflow-toolbar-slot:has(> .has-contacted-filters),
+.results-controlbar:has(> .has-contacted-filters) {
+  container: contacted-toolbar / inline-size;
+}
+
+.workflow-account-bar:has(.has-contacted-filters) {
+  flex-basis: auto;
+  min-height: 54px;
+}
+
+.results-control-actions.has-contacted-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+.contacted-filters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.contacted-filters > :is(button, select) {
+  height: var(--results-control-height);
+  border-color: var(--line);
+  font-size: 12px;
+}
+
+.contacted-filters button {
+  white-space: nowrap;
+}
+
+.contacted-filters select {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--text);
+  font-family: inherit;
+  min-width: 0;
+  padding: 0 8px;
+  width: 136px;
+  text-overflow: ellipsis;
+}
+
+.contacted-filters button[aria-pressed="true"] {
+  color: var(--green);
+  background: var(--green-bg);
+  border-color: var(--green-line);
+}
+
+@container contacted-toolbar (max-width: 570px) {
+  .results-control-actions.has-contacted-filters {
+    grid-template-areas: "search actions" "filters filters";
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding-block: 8px;
+  }
+
+  .has-contacted-filters .results-search { grid-area: search; }
+  .has-contacted-filters .results-header-actions { grid-area: actions; }
+  .has-contacted-filters .contacted-filters { grid-area: filters; flex-wrap: wrap; }
+  .has-contacted-filters .contacted-filters select { flex: 1 1 88px; width: auto; }
+}
+
 .results-header-actions {
   align-items: center;
   display: flex;
@@ -14218,7 +14280,6 @@ button.bulk-recipient-select:hover {
   padding: 0;
 }
 
-.contacted-filters,
 .contacted-status-line,
 .contacted-actions,
 .contacted-next,
@@ -14229,22 +14290,6 @@ button.bulk-recipient-select:hover {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 12px;
-}
-
-.contacted-filters {
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--line);
-  /* Stay on one line when the lead panel narrows the list. */
-  flex-wrap: nowrap;
-}
-
-.contacted-filters button {
-  flex: none;
-  white-space: nowrap;
-}
-
-.contacted-filters select {
-  flex: 1 1 0;
 }
 
 .contacted-row-status {
@@ -14284,11 +14329,6 @@ button.bulk-recipient-select:hover {
 .contacted-summary-hint {
   color: var(--muted);
   font-weight: 400;
-}
-
-.contacted-filters button[aria-pressed="true"] {
-  color: var(--good);
-  border-color: currentColor;
 }
 
 .contacted-status-line,
@@ -14430,7 +14470,6 @@ button.bulk-recipient-select:hover {
 }
 
 .contacted-form :is(input, textarea, select),
-.contacted-filters select,
 .contacted-status-line select,
 .gmail-sync-match select {
   min-width: 0;

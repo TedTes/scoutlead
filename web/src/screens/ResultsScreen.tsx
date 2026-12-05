@@ -806,8 +806,9 @@ export function ResultsScreen({
     return <AudienceProfileScreen />;
   }
 
+  const showContactedFilters = workflowView === "contacted" && isGlobalView;
   const toolbar = (
-    <div className="results-control-actions">
+    <div className={showContactedFilters ? "results-control-actions has-contacted-filters" : "results-control-actions"}>
       <label className="sl-search results-search">
         <Search size={15} aria-hidden="true" />
         <input
@@ -818,6 +819,23 @@ export function ResultsScreen({
           onChange={(event) => setLeadSearch(event.target.value)}
         />
       </label>
+      {showContactedFilters ? (
+        <div className="contacted-filters" role="group" aria-label="Contacted filters">
+          <button type="button" className="secondary" aria-pressed={Boolean(contactedFilters.due)}
+            onClick={() => setContactedFilters((current) => ({ ...current, due: !current.due }))}>
+            Follow-ups due ({workspaceLeadPage?.follow_ups_due || 0})
+          </button>
+          <select aria-label="Outreach status filter" value={contactedFilters.stage || ""} onChange={(event) =>
+            setContactedFilters((current) => ({ ...current, stage: event.target.value as ContactedFilters["stage"] }))}>
+            <option value="">All statuses</option>
+            {Object.entries(outreachStages).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          </select>
+          <select aria-label="Contacted sort order" value={contactedFilters.sortDue ? "due" : "recent"}
+            onChange={(event) => setContactedFilters((current) => ({ ...current, sortDue: event.target.value === "due" }))}>
+            <option value="recent">Recent</option><option value="due">Follow-up date</option>
+          </select>
+        </div>
+      ) : null}
       <div className="results-header-actions" role="group" aria-label="Lead actions">
         <button
           aria-label="Export"
@@ -898,23 +916,6 @@ export function ResultsScreen({
 
       <div className={detailContact ? "results-body has-detail" : "results-body"}>
         <section className="lead-feed-pane" aria-label="Lead list">
-          {workflowView === "contacted" && isGlobalView ? (
-            <div className="contacted-filters">
-              <button type="button" className="secondary" aria-pressed={Boolean(contactedFilters.due)}
-                onClick={() => setContactedFilters((current) => ({ ...current, due: !current.due }))}>
-                Follow-ups due ({workspaceLeadPage?.follow_ups_due || 0})
-              </button>
-              <select aria-label="Outreach status filter" value={contactedFilters.stage || ""} onChange={(event) =>
-                setContactedFilters((current) => ({ ...current, stage: event.target.value as ContactedFilters["stage"] }))}>
-                <option value="">All statuses</option>
-                {Object.entries(outreachStages).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-              </select>
-              <select aria-label="Contacted sort order" value={contactedFilters.sortDue ? "due" : "recent"}
-                onChange={(event) => setContactedFilters((current) => ({ ...current, sortDue: event.target.value === "due" }))}>
-                <option value="recent">Recent</option><option value="due">Follow-up date</option>
-              </select>
-            </div>
-          ) : null}
           {visibleProfileBatch && !leadListPending ? (
             <LeadVettingReview key={visibleProfileBatch.audience.id}
               api={territoryApi} audienceId={visibleProfileBatch.audience.id} />
