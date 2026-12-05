@@ -14366,6 +14366,10 @@ button.bulk-recipient-select:hover {
   min-width: 0;
 }
 
+.contacted-channel-bar .outreach-workspace-tabs button {
+  flex: none;
+}
+
 .contacted-channel-more {
   flex: none;
   margin-left: auto;
@@ -14442,6 +14446,12 @@ button.bulk-recipient-select:hover {
   margin: 4px 0;
 }
 
+.contacted-workflow .outreach-contact-log > header {
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  overflow-wrap: anywhere;
+}
+
 .contacted-workflow .outreach-contact-log > header > .contacted-actions {
   margin-left: auto;
 }
@@ -14487,8 +14497,9 @@ button.bulk-recipient-select:hover {
 }
 
 .contacted-follow-up-draft {
-  padding: 12px;
+  border-top: 1px solid var(--line);
   margin-top: 12px;
+  padding-top: 12px;
 }
 
 .contacted-empty,
