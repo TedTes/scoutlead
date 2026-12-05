@@ -34,7 +34,7 @@ import { AudienceProfileScreen } from "./AudienceProfileScreen";
 import { DemoVisitActivity, LeadDemoPanel, LeadVettingReview } from "../components/LeadDemoPanel";
 import { evaluationKey, LeadEvaluationBadge, LeadEvaluationDetail, LeadEvaluationDialog, useLeadEvaluations } from "../components/LeadEvaluation";
 import { AICostEstimate } from "../components/AICostEstimate";
-import { ContactedOutreach, OutreachTouchForm, contactDate, outreachStages } from "../components/ContactedOutreach";
+import { ContactedOutreach, OutreachTouchForm, contactDate, followUpDue, outreachStages } from "../components/ContactedOutreach";
 import { searchIntentFromRun } from "../components/SearchIntentChips";
 import { BusinessSelectionList, ExportBusinessesDialog, Modal, useBusinessSelection, useToast } from "../shared-ui";
 import { dedupeContacts, useAppData } from "../state/app-data";
@@ -1500,7 +1500,7 @@ function OutreachWorkspace({
   persistent?: boolean;
 }) {
   const { showToast } = useToast();
-  const { territoryApi } = useAppData();
+  const { territoryApi, gmailConnectionStatus } = useAppData();
   const leadId = contact.outreach_lead_id || contact.id;
   const [demo, setDemo] = useState<LeadDemo | null>(null);
   const [generatingDemoDrafts, setGeneratingDemoDrafts] = useState(false);
@@ -1757,6 +1757,23 @@ function OutreachWorkspace({
     subject: activeGeneratedChannel === "email" ? generatedOutreach?.channels.email?.subject : undefined,
     body: (activeGeneratedChannel === "email" ? generatedOutreach?.channels.email?.body : channelCopy) || undefined,
   };
+  const touchContacts = {
+    email: contact.verification_status === "invalid" ? null : contact.contact_email,
+    phone: contactPhone,
+  };
+  // Details the user would otherwise retype. A tracked demo link is created in the form when
+  // tracking is available; otherwise the saved concept link is the best known link.
+  const markPrefill = {
+    channel: touchContacts.email ? "email" as const : contactPhone ? "phone" as const : "email" as const,
+    sender: gmailConnectionStatus?.connected ? gmailConnectionStatus.email_address || undefined : undefined,
+    demo_url: demo?.tracking_available && demo.approved_at ? undefined : demo?.url || outreachInput.concept_url || undefined,
+    ...(channelCopy ? {
+      channel: touchPrefill.channel,
+      recipient: touchPrefill.recipient || undefined,
+      subject: touchPrefill.subject,
+      body: touchPrefill.body,
+    } : {}),
+  };
   const updateContextInput = (next: OutreachGenerationInput) => {
     setOutreachInput(next);
     setContextDirty(true);
@@ -1878,7 +1895,7 @@ function OutreachWorkspace({
   const businessJsonPanel = (
     <section className="outreach-business-json">
       <header>
-        <div><strong>Business JSON</strong><span>Exact context copied for external use</span></div>
+        {!isContactedHistory ? <div><strong>Business JSON</strong><span>Exact context copied for external use</span></div> : null}
         <button type="button" onClick={() => void copyBusinessContext()}>
           {contextCopied ? <Check size={14} /> : <Copy size={14} />}
           {contextCopied ? "Copied" : "Copy JSON"}
@@ -1967,19 +1984,19 @@ function OutreachWorkspace({
   const workspaceTabs = (
     <nav className="outreach-workspace-tabs" aria-label="Outreach workspace">
       <button className={workspaceTab === "outreach" ? "active" : ""} type="button" onClick={() => setWorkspaceTab("outreach")}>
-        {isContactedHistory ? "Outreach" : "Context"}
+        Context
       </button>
-      {!isContactedHistory ? <button className={workspaceTab === "drafts" ? "active" : ""} type="button" onClick={() => setWorkspaceTab("drafts")}>
+      <button className={workspaceTab === "drafts" ? "active" : ""} type="button" onClick={() => setWorkspaceTab("drafts")}>
         Drafts
-      </button> : null}
-      {(isContactedHistory ? Boolean(demo?.url) : demo?.enabled) ? <button className={workspaceTab === "demo" ? "active" : ""} type="button" onClick={() => setWorkspaceTab("demo")}>
+      </button>
+      {demo?.enabled ? <button className={workspaceTab === "demo" ? "active" : ""} type="button" onClick={() => setWorkspaceTab("demo")}>
         Demo
       </button> : null}
       <button className={workspaceTab === "json" ? "active" : ""} type="button" onClick={() => setWorkspaceTab("json")}>
         Business JSON
       </button>
       <button className={workspaceTab === "history" ? "active" : ""} type="button" onClick={() => setWorkspaceTab("history")}>
-        {isContactedHistory || demo?.enabled ? "Activity" : "Contact history"}{!isContactedHistory && contactHistory.length ? ` (${contactHistory.length})` : ""}
+        {demo?.enabled ? "Activity" : "Contact history"}{contactHistory.length ? ` (${contactHistory.length})` : ""}
       </button>
     </nav>
   );
@@ -2031,7 +2048,8 @@ function OutreachWorkspace({
           mode="mark"
           demoLink={demo?.tracking_available && demo.approved_at
             ? async (channel) => (await territoryApi.createDemoTrackingLink(leadId, channel)).url : undefined}
-          prefill={channelCopy ? touchPrefill : undefined}
+          prefill={markPrefill}
+          contacts={touchContacts}
           onClose={() => setMarkFormOpen(false)}
           onSave={async (input) => {
             await territoryApi.recordOutreachTouch(leadId, input);
@@ -2041,20 +2059,9 @@ function OutreachWorkspace({
         /> : null}
         {isContactedHistory ? (
           <div className="outreach-tab-layout">
-            {workspaceTabs}
-            {workspaceTab === "json" ? (
-              <div className="generated-outreach-canvas">{businessJsonPanel}</div>
-            ) : workspaceTab === "demo" && demo?.url ? (
-              <div className="outreach-history-canvas">
-                <a href={demo.url} target="_blank" rel="noreferrer">Open demo <ExternalLink size={14} /></a>
-                {demo.slug && demo.tracking_available ? <DemoVisitActivity key={demo.slug} leadId={leadId} api={territoryApi} /> : null}
-              </div>
-            ) : (
-              <ContactedOutreach key={workspaceTab} api={territoryApi}
-                lead={{ ...contact, contact_phone: contactPhone }}
-                activityOnly={workspaceTab === "history"} onChanged={onOutreachChanged}
-                demo={demo} drafts={generatedOutreach?.channels} />
-            )}
+            <ContactedOutreach api={territoryApi}
+              lead={{ ...contact, contact_phone: contactPhone }} onChanged={onOutreachChanged}
+              demo={demo} drafts={generatedOutreach?.channels} businessJson={businessJsonPanel} />
           </div>
         ) : loading ? (
           <div className="outreach-template-status"><RotateCw className="spin" size={18} /><strong>Loading outreach…</strong></div>
@@ -4229,15 +4236,7 @@ function ContactCard({
               <strong>{contact.company_name}</strong>
             </span>
             {evaluation ? <LeadEvaluationBadge evaluation={evaluation} /> : null}
-            {contactedView ? <span className="contact-evidence-line">
-              {[
-                outreachStages[contact.outreach_stage || "awaiting_reply"],
-                contact.last_touch_channel && contactChannelLabel(contact.last_touch_channel),
-                contact.last_touch_at && `Last touch ${contactDate(contact.last_touch_at)}`,
-                contact.demo_visited && "Demo visited",
-                contact.next_follow_up_at && `Due ${contactDate(contact.next_follow_up_at)}`,
-              ].filter(Boolean).join(" · ")}
-            </span> : null}
+            {contactedView ? <ContactedRowStatus contact={contact} /> : null}
             {needsVerification ? (
               <span className="contact-evidence-line is-unverified">Not yet verified against the saved-search criteria</span>
             ) : opportunityReason ? (
@@ -4261,7 +4260,12 @@ function ContactCard({
           </span>
         </div>
         <div className="contact-actions" aria-label="Contact availability">
-          <time dateTime={contact.updated_at || contact.created_at}>{formatLeadAge(contact.updated_at || contact.created_at)}</time>
+          {contactedView && (contact.last_touch_at || contact.last_contacted_at) ? (
+            <time dateTime={contact.last_touch_at || contact.last_contacted_at || undefined}
+              title={`Last touch ${contactDate((contact.last_touch_at || contact.last_contacted_at)!)}`}>
+              {formatLeadAge((contact.last_touch_at || contact.last_contacted_at)!)}
+            </time>
+          ) : <time dateTime={contact.updated_at || contact.created_at}>{formatLeadAge(contact.updated_at || contact.created_at)}</time>}
           {contactedView ? null : <button
             aria-label={contact.shortlisted_at ? "Remove from shortlist" : "Add to shortlist"}
             className={contact.shortlisted_at ? "lead-star active" : "lead-star"}
@@ -5904,6 +5908,21 @@ function contactChannelLabel(value: LeadOutcomeChannel) {
   return "Other";
 }
 
+/** Contacted row summary, most urgent first so truncation drops the least useful part. */
+function ContactedRowStatus({ contact }: { contact: DiscoveryResult }) {
+  const due = contact.next_follow_up_at ? followUpDue(contact.next_follow_up_at) : null;
+  const stage = contact.outreach_stage || "details_missing";
+  return (
+    <span className="contact-evidence-line contacted-row-status">
+      <span className={stage === "details_missing" ? "is-missing" : undefined}>{outreachStages[stage]}</span>
+      {due ? <span className={due.overdue ? "is-overdue" : undefined}
+        title={`Follow-up due ${contactDate(contact.next_follow_up_at!)}`}>{due.text}</span> : null}
+      {contact.last_touch_channel ? <span>Last: {contactChannelLabel(contact.last_touch_channel)}</span> : null}
+      {contact.demo_visited ? <span>Demo visited</span> : null}
+    </span>
+  );
+}
+
 function tomorrowDateTimeLocal() {
   const value = new Date();
   value.setDate(value.getDate() + 1);
@@ -6030,6 +6049,11 @@ type ContactOpportunity = {
   services?: string[];
 };
 
+// Some sources emit placeholders such as "Website Quality Score: null"; they say nothing.
+function isMeaningfulSignal(message: string) {
+  return Boolean(message) && !/:\s*(?:null|undefined|none|nan|n\/a)?\s*$/i.test(message);
+}
+
 function contactOpportunityAssessment(contact: DiscoveryResult): ContactOpportunity {
   const searchMatch = contactSearchMatch(contact);
   if (searchMatch.status === "unknown") {
@@ -6042,7 +6066,7 @@ function contactOpportunityAssessment(contact: DiscoveryResult): ContactOpportun
     };
   }
   const profileOpportunity = contactProfileMatchOpportunity(contact);
-  if (profileOpportunity) return profileOpportunity;
+  if (profileOpportunity) return { ...profileOpportunity, signals: profileOpportunity.signals.filter(isMeaningfulSignal) };
   const websiteStatus = contactResolvedWebsiteStatus(contact);
   for (const raw of getRawObjects(contact).reverse()) {
     const value = getRawValue(raw, "digital_opportunity")
@@ -6067,7 +6091,7 @@ function contactOpportunityAssessment(contact: DiscoveryResult): ContactOpportun
           || !["no_website_found", "no_website_listed"].includes(rawValueToString(signal.key)),
       )
       .map((signal) => (typeof signal.message === "string" ? signal.message.trim() : ""))
-      .filter(Boolean);
+      .filter(isMeaningfulSignal);
     if (websiteStatus === "present" && noWebsiteSignals.length && !signals.length) {
       return { level: "none", score: 0, signals: [] };
     }

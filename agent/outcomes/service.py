@@ -13,7 +13,7 @@ from db.models import (
     ProductModel,
     TerritoryModel,
 )
-from demo_sites.attribution import touch_token
+from demo_sites.attribution import find_tracked_demo_link, touch_token
 from outcomes.follow_ups import (
     CADENCE, CLOSED_STAGES, REPLYABLE, STAGES, apply_follow_up, display_stage, follow_up_suggestion,
 )
@@ -171,9 +171,13 @@ class OutcomeService:
                 (event.details or {}).get("message_id"), (event.details or {}).get("provider_message_id"),
             ) if key
         }
+        recorded_keys = {event.event_key for event in events if event.event_key}
         for message in self.session.scalars(select(MessageModel).where(
             MessageModel.lead_id == lead.id, MessageModel.sent_at.is_not(None),
         )):
+            if message.channel == "outreach_package":
+                _append_package_history(timeline, message, recorded_keys)
+                continue
             if message.id in known_ids or message.provider_message_id in known_ids:
                 continue
             matching = [
@@ -191,14 +195,14 @@ class OutcomeService:
             else:
                 timeline.append(event)
         timeline.sort(key=lambda item: _aware(datetime.fromisoformat(item["occurred_at"])), reverse=True)
-        has_reply_touch = self._latest_contact_attempt(lead.id, REPLYABLE) is not None
+        attempts = {item["outcome"] for item in timeline if item["channel"] != OutcomeChannel.OTHER}
+        has_reply_touch = bool(attempts & REPLYABLE)
         return {
             "stage": display_stage(
                 lead.outreach_stage, lead.latest_outcome,
                 contacted=lead.last_contacted_at is not None,
                 has_reply_touch=has_reply_touch,
-                has_attempt=has_reply_touch
-                or self._latest_contact_attempt(lead.id, CONTACT_ATTEMPT_OUTCOMES) is not None,
+                has_attempt=bool(attempts & CONTACT_ATTEMPT_OUTCOMES),
             ) or "awaiting_reply",
             "reminder": {**lead.follow_up, "due_at": lead.next_follow_up_at}
             if lead.next_follow_up_at and lead.follow_up else None,
@@ -320,3 +324,47 @@ class OutcomeService:
 
 def _aware(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def _append_package_history(timeline: list[dict], package: MessageModel, recorded_keys: set[str]) -> None:
+    """Read immutable sent snapshots kept by older versions of Mark sent."""
+    channels = {"email": "email", "sms": "text", "instagram": "instagram", "call": "phone"}
+    for event in (package.generation_context or {}).get("events") or []:
+        if not isinstance(event, dict) or event.get("event_type") != "message_sent":
+            continue
+        draft_channel = event.get("channel")
+        channel = channels.get(draft_channel)
+        if not channel or not event.get("id") or f"package:{package.id}:{draft_channel}" in recorded_keys:
+            continue
+        metadata = event.get("metadata")
+        snapshot = metadata.get("draft") if isinstance(metadata, dict) else None
+        if not isinstance(snapshot, dict):
+            continue
+        try:
+            sent_at = _aware(datetime.fromisoformat(event.get("created_at") or ""))
+        except (TypeError, ValueError):
+            continue
+        body = snapshot.get("body") or snapshot.get("initial")
+        body = body if isinstance(body, str) else None
+        demo_url = find_tracked_demo_link(body) if body else None
+        token = touch_token(demo_url)
+        if token and any(
+            item["outcome"] == LeadOutcome.MESSAGE_SENT and (item.get("details") or {}).get("touch_token") == token
+            for item in timeline
+        ):
+            continue
+        sent = {
+            "id": event["id"], "outcome": "contacted" if channel == "phone" else "message_sent",
+            "channel": channel, "source": "manual", "occurred_at": sent_at.isoformat(),
+            "details": {"subject": snapshot.get("subject"), "body": body, "demo_url": demo_url, "touch_token": token},
+        }
+        legacy_touch = next((
+            item for item in timeline
+            if item["outcome"] == LeadOutcome.CONTACTED
+            and item.get("note") == f"Marked {draft_channel} outreach sent."
+            and abs(_aware(datetime.fromisoformat(item["occurred_at"])) - sent_at) < timedelta(minutes=1)
+        ), None)
+        if legacy_touch:
+            legacy_touch.update(sent)
+        else:
+            timeline.append(sent)

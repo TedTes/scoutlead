@@ -14234,6 +14234,56 @@ button.bulk-recipient-select:hover {
 .contacted-filters {
   padding: 10px 12px;
   border-bottom: 1px solid var(--line);
+  /* Stay on one line when the lead panel narrows the list. */
+  flex-wrap: nowrap;
+}
+
+.contacted-filters button {
+  flex: none;
+  white-space: nowrap;
+}
+
+.contacted-filters select {
+  flex: 1 1 0;
+}
+
+.contacted-row-status {
+  display: flex;
+  gap: 0 6px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.contacted-row-status > span {
+  flex: none;
+}
+
+.contacted-row-status > span + span::before {
+  content: "·";
+  margin-right: 6px;
+  color: var(--faint);
+}
+
+.contacted-row-status .is-missing {
+  color: var(--muted);
+  font-style: italic;
+}
+
+.contacted-row-status .is-overdue,
+.contacted-next .is-overdue {
+  color: var(--red);
+  font-weight: 650;
+}
+
+.outreach-contact-log > header > .contacted-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.contacted-summary-hint {
+  color: var(--muted);
+  font-weight: 400;
 }
 
 .contacted-filters button[aria-pressed="true"] {
@@ -14258,6 +14308,104 @@ button.bulk-recipient-select:hover {
   overflow-y: auto;
 }
 
+.contacted-channel-bar {
+  display: flex;
+  align-items: center;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  flex: none;
+  min-height: 46px;
+  padding-right: 12px;
+  position: relative;
+  z-index: 1;
+}
+
+.contacted-channel-bar .outreach-workspace-tabs {
+  border-bottom: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.contacted-channel-more {
+  flex: none;
+  margin-left: auto;
+  position: relative;
+}
+
+.contacted-channel-more > summary {
+  border-radius: 6px;
+  color: var(--muted);
+  cursor: pointer;
+  display: grid;
+  height: 32px;
+  list-style: none;
+  place-items: center;
+  width: 32px;
+}
+
+.contacted-channel-more > summary::-webkit-details-marker { display: none; }
+.contacted-channel-more > summary:hover { background: var(--panel-muted); color: var(--text); }
+
+.contacted-channel-more > div {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 10%);
+  display: grid;
+  min-width: 142px;
+  padding: 4px;
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+}
+
+.contacted-channel-more > div :is(button, a) {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  color: var(--text);
+  cursor: pointer;
+  display: flex;
+  font: inherit;
+  font-size: 12px;
+  gap: 8px;
+  padding: 8px 10px;
+  text-align: left;
+  text-decoration: none;
+}
+
+.contacted-channel-more > div :is(button, a):hover { background: var(--panel-muted); }
+
+.contacted-json-dialog .outreach-business-json {
+  max-height: 60dvh;
+}
+
+.contacted-json-dialog .outreach-business-json > header {
+  justify-content: flex-end;
+}
+
+.contacted-workflow .outreach-contact-timeline {
+  max-height: none;
+  overflow: visible;
+}
+
+.contacted-workflow .outreach-contact-timeline .contacted-message-subject {
+  color: var(--text);
+  font-weight: 650;
+  margin-top: 6px;
+}
+
+.contacted-workflow .outreach-contact-timeline .contacted-message {
+  color: var(--text);
+  font-size: 13px;
+  margin: 4px 0;
+}
+
+.contacted-workflow .outreach-contact-log > header > .contacted-actions {
+  margin-left: auto;
+}
+
 .contacted-form {
   display: grid;
   gap: 12px;
@@ -14276,7 +14424,8 @@ button.bulk-recipient-select:hover {
 
 .contacted-form-row {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  /* Wraps to two columns in the dialog so "Left voicemail" and the date fit. */
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   gap: 10px;
 }
 
@@ -14300,7 +14449,7 @@ button.bulk-recipient-select:hover {
 
 .contacted-follow-up-draft {
   padding: 12px;
-  margin-bottom: 12px;
+  margin-top: 12px;
 }
 
 .contacted-empty,

@@ -11,6 +11,7 @@ from db.models import (
     BusinessModel,
     ContactModel,
     LeadOutcomeModel,
+    MessageModel,
     NicheModel,
 )
 from db.session import create_database
@@ -350,6 +351,41 @@ def test_closed_stages_are_shown_without_a_logged_touch() -> None:
         service.record(lead.id, LeadOutcomeCreate(outcome=LeadOutcome.CONTACTED))
         service.record(lead.id, LeadOutcomeCreate(outcome=LeadOutcome.WON))
         assert service.summary(lead.id)["stage"] == "won"
+
+
+def test_contacted_history_shows_saved_channel_snapshots_without_unsent_draft_or_duplicates() -> None:
+    with _session_factory()() as session:
+        lead, _ = _territory_lead(session, workspace_id="workspace:first")
+        service = OutcomeService(session, workspace_id="workspace:first")
+        now = utcnow()
+        package_id = "legacy_outreach_package"
+        service.record(lead.id, LeadOutcomeCreate(
+            outcome=LeadOutcome.CONTACTED, channel=OutcomeChannel.PHONE,
+            note="Marked sms outreach sent.", occurred_at=now,
+        ))
+        service.record(lead.id, LeadOutcomeCreate(
+            outcome=LeadOutcome.MESSAGE_SENT, channel=OutcomeChannel.INSTAGRAM,
+            details={"body": "Logged Instagram message"}, occurred_at=now,
+            event_key=f"package:{package_id}:instagram",
+        ))
+        session.add(MessageModel(
+            id=package_id, lead_id=lead.id, product_id=lead.product_id, campaign_id=lead.campaign_id,
+            channel="outreach_package", status="sent", sent_at=now, personalization_notes=[],
+            body="Later draft", approach_tag="legacy",
+            generation_context={"events": [
+                {"id": "old_text", "event_type": "message_sent", "channel": "sms",
+                 "created_at": now.isoformat(), "metadata": {"draft": {"initial": "Exact text previously sent"}}},
+                {"id": "recorded_dm", "event_type": "message_sent", "channel": "instagram",
+                 "created_at": now.isoformat(), "metadata": {"draft": {"initial": "Logged Instagram message"}}},
+                {"id": "draft_email", "event_type": "message_drafted", "channel": "email",
+                 "created_at": now.isoformat(), "metadata": {"draft": {"body": "Unsent email draft"}}},
+            ]},
+        ))
+        session.commit()
+        timeline = service.summary(lead.id)["timeline"]
+        assert sorted((item["channel"], item["details"]["body"]) for item in timeline) == [
+            ("instagram", "Logged Instagram message"), ("text", "Exact text previously sent"),
+        ]
 
 
 def _session_factory():
