@@ -16,6 +16,7 @@ from db.models import (
 from db.session import create_database
 from leads.repository import LeadRepository
 from leads.routes import update_lead
+from leads.workspace import WorkspaceLeadService
 from leads.schemas import LeadUpdate
 from outcomes.follow_ups import OUTREACH_ZONE
 from outcomes.policy import is_positive_outcome
@@ -300,6 +301,55 @@ def test_daily_maintenance_preserves_contacted_leads_without_touch_history() -> 
         session.refresh(lead)
         assert lead.latest_outcome == LeadOutcome.CONTACTED.value
         assert len(session.query(LeadOutcomeModel).all()) == 1
+
+
+def test_contacted_lead_without_logged_touch_shows_details_missing() -> None:
+    with _session_factory()() as session:
+        lead, _ = _territory_lead(session, workspace_id="workspace:first")
+        service = OutcomeService(session, workspace_id="workspace:first")
+        service.record(lead.id, LeadOutcomeCreate(outcome=LeadOutcome.CONTACTED))
+
+        assert service.summary(lead.id)["stage"] == "details_missing"
+        workspace = WorkspaceLeadService(session, workspace_id="workspace:first")
+        page = workspace.page(view="contacted")
+        assert [item.outreach_stage for item in page.items] == ["details_missing"]
+        assert workspace.page(view="contacted", outreach_stage="awaiting_reply").total == 0
+        assert workspace.page(view="contacted", outreach_stage="details_missing").total == 1
+
+        service.record(lead.id, LeadOutcomeCreate(
+            outcome=LeadOutcome.MESSAGE_SENT, channel=OutcomeChannel.EMAIL,
+            backfill=True, occurred_at=utcnow() - timedelta(days=3),
+        ))
+        assert service.summary(lead.id)["stage"] == "awaiting_reply"
+        page = WorkspaceLeadService(session, workspace_id="workspace:first").page(view="contacted")
+        assert [item.outreach_stage for item in page.items] == ["awaiting_reply"]
+
+
+def test_unanswered_calls_do_not_count_as_awaiting_reply() -> None:
+    with _session_factory()() as session:
+        lead, _ = _territory_lead(session, workspace_id="workspace:first")
+        service = OutcomeService(session, workspace_id="workspace:first")
+        service.record(lead.id, LeadOutcomeCreate(outcome=LeadOutcome.NO_ANSWER, channel=OutcomeChannel.PHONE))
+        # Leads migrated with a pending call reminder were stored as awaiting reply.
+        lead.last_contacted_at = utcnow()
+        lead.outreach_stage = "awaiting_reply"
+        session.commit()
+
+        assert service.summary(lead.id)["stage"] == "not_reached"
+        page = WorkspaceLeadService(session, workspace_id="workspace:first").page(view="contacted")
+        assert [item.outreach_stage for item in page.items] == ["not_reached"]
+
+        service.record(lead.id, LeadOutcomeCreate(outcome=LeadOutcome.VOICEMAIL, channel=OutcomeChannel.PHONE))
+        assert service.summary(lead.id)["stage"] == "awaiting_reply"
+
+
+def test_closed_stages_are_shown_without_a_logged_touch() -> None:
+    with _session_factory()() as session:
+        lead, _ = _territory_lead(session, workspace_id="workspace:first")
+        service = OutcomeService(session, workspace_id="workspace:first")
+        service.record(lead.id, LeadOutcomeCreate(outcome=LeadOutcome.CONTACTED))
+        service.record(lead.id, LeadOutcomeCreate(outcome=LeadOutcome.WON))
+        assert service.summary(lead.id)["stage"] == "won"
 
 
 def _session_factory():

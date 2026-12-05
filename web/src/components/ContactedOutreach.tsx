@@ -13,7 +13,12 @@ const readableDay = new Intl.DateTimeFormat("en-CA", { timeZone: zone, month: "s
 export const outreachStages: Record<OutreachStage, string> = {
   awaiting_reply: "Awaiting reply", replied: "Replied", call_booked: "Call booked",
   won: "Won", lost: "Lost", no_reply: "No reply",
+  not_reached: "Not reached yet", details_missing: "Outreach details missing",
 };
+// Derived by the API from the logged touches; they can be filtered on but not chosen.
+const derivedStages = new Set<OutreachStage>(["not_reached", "details_missing"]);
+const replyStages = new Set<OutreachStage>(["awaiting_reply", "no_reply"]);
+export const selectableStages = (Object.keys(outreachStages) as OutreachStage[]).filter((stage) => !derivedStages.has(stage));
 const channelLabels: Record<LeadOutcomeChannel, string> = {
   email: "Email", phone: "Call", text: "Text", instagram: "Instagram",
   visit: "Visit", contact_form: "Contact form", other: "Other",
@@ -218,7 +223,13 @@ export function ContactedOutreach({ api, lead, activityOnly = false, onChanged, 
               awaiting_reply: "awaiting_reply", replied: "replied", call_booked: "meeting_booked", won: "won", no_reply: "no_response",
             };
             if (outcome[value]) void update(async () => { await api.recordOutreachTouch(leadId, { outcome: outcome[value]!, channel: "other" }); });
-          }}>{Object.entries(outreachStages).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
+          }}>{derivedStages.has(stage) ? <option value={stage} disabled>{outreachStages[stage]}</option> : null}
+          {selectableStages.map((key) => (
+            <option key={key} value={key} disabled={!hasOutreach && replyStages.has(key)}
+              title={!hasOutreach && replyStages.has(key) ? "Log a sent message, voicemail or conversation first" : undefined}>
+              {outreachStages[key]}
+            </option>
+          ))}</select></label>
           {lead.contact_email && lead.verification_status !== "invalid"
             ? <a href={`mailto:${lead.contact_email}`}>{lead.contact_email}</a>
             : <small>{lead.contact_email ? "Email marked invalid" : "Email unavailable"}</small>}

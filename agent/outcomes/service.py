@@ -14,7 +14,9 @@ from db.models import (
     TerritoryModel,
 )
 from demo_sites.attribution import touch_token
-from outcomes.follow_ups import CADENCE, CLOSED_STAGES, REPLYABLE, STAGES, apply_follow_up, follow_up_suggestion
+from outcomes.follow_ups import (
+    CADENCE, CLOSED_STAGES, REPLYABLE, STAGES, apply_follow_up, display_stage, follow_up_suggestion,
+)
 from outcomes.policy import CONTACT_ATTEMPT_OUTCOMES
 from outcomes.repository import OutcomeRepository
 from outcomes.schemas import (
@@ -189,8 +191,15 @@ class OutcomeService:
             else:
                 timeline.append(event)
         timeline.sort(key=lambda item: _aware(datetime.fromisoformat(item["occurred_at"])), reverse=True)
+        has_reply_touch = self._latest_contact_attempt(lead.id, REPLYABLE) is not None
         return {
-            "stage": lead.outreach_stage or STAGES.get(lead.latest_outcome) or "awaiting_reply",
+            "stage": display_stage(
+                lead.outreach_stage, lead.latest_outcome,
+                contacted=lead.last_contacted_at is not None,
+                has_reply_touch=has_reply_touch,
+                has_attempt=has_reply_touch
+                or self._latest_contact_attempt(lead.id, CONTACT_ATTEMPT_OUTCOMES) is not None,
+            ) or "awaiting_reply",
             "reminder": {**lead.follow_up, "due_at": lead.next_follow_up_at}
             if lead.next_follow_up_at and lead.follow_up else None,
             "suggestion": self._follow_up_suggestion(lead) if not lead.next_follow_up_at else None,

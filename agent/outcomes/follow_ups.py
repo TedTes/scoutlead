@@ -22,6 +22,29 @@ STAGES = {
     LeadOutcome.NO_RESPONSE: "no_reply",
 }
 CLOSED_STAGES = {"replied", "call_booked", "won", "lost"}
+# Shown for contacted leads only; never stored on the lead.
+NOT_REACHED = "not_reached"
+DETAILS_MISSING = "details_missing"
+
+
+def display_stage(
+    stored: str | None,
+    latest_outcome: str | None,
+    *,
+    contacted: bool,
+    has_reply_touch: bool,
+    has_attempt: bool,
+) -> str | None:
+    """Status to show for a lead.
+
+    "Awaiting reply" needs a logged message, voicemail or conversation. A contacted
+    lead with only unanswered calls is "not reached", and one with no logged touch
+    at all (older one-click "contacted" records) is missing its outreach details.
+    """
+    stage = stored or STAGES.get(latest_outcome)
+    if not contacted or has_reply_touch or stage not in {None, "awaiting_reply"}:
+        return stage
+    return NOT_REACHED if has_attempt else DETAILS_MISSING
 
 
 def aware(value: datetime) -> datetime:

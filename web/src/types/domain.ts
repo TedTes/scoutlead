@@ -975,7 +975,9 @@ export type TouchInput = {
   backfill?: boolean;
 };
 
-export type OutreachStage = "awaiting_reply" | "replied" | "call_booked" | "won" | "lost" | "no_reply";
+export type OutreachStage = "awaiting_reply" | "replied" | "call_booked" | "won" | "lost" | "no_reply"
+  // Derived by the API for contacted leads without a logged message, voicemail or conversation.
+  | "not_reached" | "details_missing";
 export type FollowUpInput = { action: "schedule" | "done" | "snooze" | "skip"; reminder_id?: string; date?: string; channel?: LeadOutcomeChannel };
 export type OutreachStatus = {
   stage: OutreachStage;

@@ -20,7 +20,7 @@ from db.models import (
     TerritoryModel,
 )
 from leads.schemas import LeadRead, WorkspaceLeadCounts
-from outcomes.follow_ups import OUTREACH_ZONE, STAGES
+from outcomes.follow_ups import OUTREACH_ZONE, REPLYABLE, display_stage
 from outcomes.policy import CONTACT_ATTEMPT_OUTCOMES
 from shared.utils import utcnow
 
@@ -77,6 +77,32 @@ class WorkspaceLeadService:
     def __init__(self, session: Session, *, workspace_id: str) -> None:
         self.session = session
         self.workspace_id = workspace_id
+        self._touches: tuple[set[str], set[str]] | None = None
+
+    def _logged_touches(self) -> tuple[set[str], set[str]]:
+        """Lead IDs with a logged reply-worthy touch, and with any logged attempt."""
+        if self._touches is None:
+            rows = self.session.execute(
+                select(LeadOutcomeModel.lead_id, LeadOutcomeModel.outcome).where(
+                    LeadOutcomeModel.workspace_id == self.workspace_id,
+                    LeadOutcomeModel.outcome.in_(CONTACT_ATTEMPT_OUTCOMES),
+                    LeadOutcomeModel.channel != "other",
+                ).distinct()
+            ).all()
+            replyable = {value.value for value in REPLYABLE}
+            self._touches = (
+                {row.lead_id for row in rows if row.outcome in replyable},
+                {row.lead_id for row in rows},
+            )
+        return self._touches
+
+    def _stage(self, lead_id: str | None, stored: str | None, latest_outcome: str | None,
+               contacted_at: datetime | None) -> str | None:
+        replied, attempted = self._logged_touches() if contacted_at else (set(), set())
+        return display_stage(
+            stored, latest_outcome, contacted=contacted_at is not None,
+            has_reply_touch=lead_id in replied, has_attempt=lead_id in attempted,
+        )
 
     def counts(self) -> WorkspaceLeadCounts:
         return self._counts(self._canonical_candidates())
@@ -388,7 +414,9 @@ class WorkspaceLeadService:
                     created_at=item.created_at,
                     updated_at=item.updated_at,
                     searchable=searchable,
-                    outreach_stage=item.outreach_stage or STAGES.get(item.latest_outcome),
+                    outreach_stage=self._stage(
+                        item.outreach_lead_id, item.outreach_stage, item.latest_outcome, contacted_at,
+                    ),
                     due_at=item.next_follow_up_at,
                 )
             )
@@ -454,7 +482,9 @@ class WorkspaceLeadService:
                 contact_policy_status=lead.contact_policy_status,
                 created_at=lead.created_at,
                 updated_at=lead.updated_at,
-                outreach_stage=lead.outreach_stage or STAGES.get(lead.latest_outcome),
+                outreach_stage=self._stage(
+                    lead.id, lead.outreach_stage, lead.latest_outcome, lead.last_contacted_at,
+                ),
                 due_at=lead.next_follow_up_at,
                 searchable=" ".join(
                     value or "" for value in (lead.company_name, lead.geography, lead.description)
