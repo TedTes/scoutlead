@@ -24,6 +24,7 @@ from db.models import (
 )
 from demo_sites.service import build_demo
 from demo_sites.vetting import enqueue_nightly_vetting, vet_business
+from demo_sites.visit_sync import enqueue_demo_visit_sync, sync_demo_visits
 from job_queue.repository import QueueRepository
 from job_queue.schemas import JobStatus, JobType
 from job_queue.service import QueueService
@@ -49,6 +50,7 @@ _last_outcome_maintenance_date: date | None = None
 _last_evidence_expiry_tick = 0.0
 _last_signal_collection_tick = 0.0
 _last_demo_vetting_tick = 0.0
+_last_outreach_sync_tick = 0.0
 
 
 def run_once() -> bool:
@@ -227,6 +229,8 @@ def _execute_job(
         vet_business(session, services.settings, llm, job)
     elif job.type == JobType.LEAD_EVALUATION.value:
         evaluate_lead(session, get_ai_control(services), job)
+    elif job.type == JobType.DEMO_VISIT_SYNC.value:
+        sync_demo_visits(session, services.settings, job.payload["lead_id"])
     else:
         raise ValueError(f"unknown job type: {job.type}")
 
@@ -373,14 +377,18 @@ def _campaign_service(*, session: Session, services: AppServices) -> CampaignSer
 
 
 def _scheduler_tick(session: Session, services: AppServices) -> None:
+    global _last_outreach_sync_tick
     global _last_demo_vetting_tick
     global _last_business_index_scheduler_tick
     global _last_evidence_expiry_tick
     global _last_signal_collection_tick
     global _last_outcome_maintenance_date, _last_territory_scheduler_tick
     now = monotonic()
+    if now - _last_outreach_sync_tick >= 60:
+        enqueue_demo_visit_sync(session, services.settings)
+        _last_outreach_sync_tick = now
     if now - _last_demo_vetting_tick >= 300:
-        job_types = (JobType.LEAD_EVALUATION,)
+        job_types = (JobType.LEAD_EVALUATION, JobType.DEMO_VISIT_SYNC)
         if services.settings.demo_build_enabled or services.settings.demo_vetting_audience_id:
             job_types += (JobType.DEMO_BUILD, JobType.DEMO_VET)
         QueueRepository(session).recover_stale_running(

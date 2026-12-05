@@ -62,6 +62,8 @@ class DemoVisit(BaseModel):
     visited_at: datetime
     channel: str | None
     seconds: int
+    touch_token: str | None = None
+    likely_automated: bool = False
 
 
 class LeadDemoService:
@@ -117,7 +119,7 @@ class LeadDemoService:
     def attach(self, lead_id: str, data: DemoAttachment) -> DemoRead:
         lead = self._owned(lead_id, write=True)
         self._require_idle(lead)
-        url, slug = canonical_demo_url(data.url, self.settings.demo_preview_origin)
+        url, slug = attached_demo_url(data.url, self.settings.demo_preview_origin)
         features = list(dict.fromkeys(item.strip() for item in data.features if item.strip()))
         if not lead.demo or lead.demo.get("url") != url or lead.demo.get("features") != features:
             lead.demo = {"url": url, "slug": slug, "features": features}
@@ -154,6 +156,8 @@ class LeadDemoService:
         return self._read(lead)
 
     def visits(self, lead_id: str) -> list[DemoVisit]:
+        from demo_sites.attribution import TAG_CHANNELS, TOUCH_TAG
+
         lead = self._owned(lead_id)
         slug = (lead.demo or {}).get("slug")
         if not slug:
@@ -163,11 +167,24 @@ class LeadDemoService:
             DemoVisit(
                 id=row["id"],
                 visited_at=datetime.fromtimestamp(row["started_at"] / 1000, timezone.utc),
-                channel=row["src"] if row["src"] in {"email", "text", "instagram", "whatsapp", "facebook"} else None,
+                channel=TAG_CHANNELS.get(row["src"][0]) if TOUCH_TAG.fullmatch(row["src"] or "") else (
+                    row["src"] if row["src"] in {"email", "text", "instagram", "whatsapp", "facebook"} else None
+                ),
                 seconds=row["seconds"],
+                touch_token=row["src"] if TOUCH_TAG.fullmatch(row["src"] or "") else None,
+                likely_automated=(row.get("burst") or 0) >= 4,
             )
             for row in self.cloudflare.visits(slug)
         ]
+
+    def tracking_link(self, lead_id: str, channel: str) -> str:
+        from demo_sites.attribution import tracked_demo_link
+
+        lead = self._owned(lead_id)
+        demo = lead.demo or {}
+        if not demo.get("slug") or not demo.get("approved_at") or not self.cloudflare.can_read:
+            raise WorkflowBoundaryError("Approve a demo with visit tracking before creating a tracked link.")
+        return tracked_demo_link(demo["url"], channel)
 
     def _owned(self, lead_id: str, *, write: bool = False) -> LeadModel:
         if self.workspace_id is None or self.workspace_id != self.settings.demo_workspace_id:
@@ -211,7 +228,7 @@ class LeadDemoService:
         return DemoRead(
             status=state, url=content.get("url"), slug=content.get("slug"),
             features=content.get("features", []), approved_at=content.get("approved_at"),
-            can_build=self.build_settings().enabled, tracking_available=self.cloudflare.can_read,
+            can_build=self.build_settings().enabled, tracking_available=bool(content.get("slug") and self.cloudflare.can_read),
             error=error,
         )
 
@@ -245,6 +262,18 @@ def canonical_demo_url(value: str, origin: str) -> tuple[str, str]:
     except ValueError:
         pass
     raise ValidationError(f"Enter a Demo Day preview link on {origin}.")
+
+
+def attached_demo_url(value: str, origin: str) -> tuple[str, str | None]:
+    try:
+        url = urlsplit(value.strip())
+        if url.netloc == urlsplit(origin).netloc:
+            return canonical_demo_url(value, origin)
+        if url.scheme == "https" and url.hostname and not url.username and not url.password:
+            return urlunsplit(url), None
+    except ValueError:
+        pass
+    raise ValidationError("Enter a valid HTTPS demo link.")
 
 
 def build_demo(session: Session, settings: Settings, llm: LLMClient, job_id: str, lead_id: str) -> None:

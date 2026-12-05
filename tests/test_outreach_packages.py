@@ -557,6 +557,9 @@ def test_demo_is_built_only_on_request_and_reuses_copy_after_a_publish_retry(mon
 
 
 def test_demo_drafts_are_tagged_after_generation_and_keep_other_channels() -> None:
+    from demo_sites.attribution import TOUCH_TAG
+    import re
+
     class DemoOutreachLLM(_StructuredLLM):
         def generate_object(self, **kwargs):
             original = super().generate_object(**kwargs).model_dump()
@@ -587,15 +590,15 @@ def test_demo_drafts_are_tagged_after_generation_and_keep_other_channels() -> No
         drafts = package.content.generated_outreach.channels
         assert llm.calls[-1]["context"]["outreach_input"]["concept_url"] == "[DEMO_LINK]"
         assert llm.calls[-1]["context"]["outreach_input"]["concept_features"] == ["Photo gallery"]
-        assert f"{proof}?r=e" in drafts.email.body
-        assert f"{proof}?r=t" in drafts.sms.initial
+        assert re.search(r"\?r=e_[A-Za-z0-9_-]{16}(?=\.|\s|$)", drafts.email.body)
+        assert re.search(TOUCH_TAG, drafts.sms.initial)
         assert len(drafts.sms.initial) <= 160
         assert drafts.call is not None
 
         regenerated = service.generate(result.id, OutreachGenerateRequest(outreach_input=OutreachGenerationInput(
             channels=["instagram"],
         ))).content.generated_outreach.channels
-        assert f"{proof}?r=i" in regenerated.instagram.initial
+        assert re.search(r"\?r=i_[A-Za-z0-9_-]{16}(?=\.|\s|$)", regenerated.instagram.initial)
         assert regenerated.sms == drafts.sms
         assert regenerated.email == drafts.email
 

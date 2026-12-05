@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends
 
@@ -61,3 +61,12 @@ def approve_demo(lead_id: str, session: DbSession, auth: CurrentAuth, services: 
 @router.get("/{lead_id}/visits", response_model=list[DemoVisit])
 def demo_visits(lead_id: str, session: DbSession, auth: CurrentAuth, services: Services):
     return LeadDemoService(session, services.settings, auth.workspace_id).visits(lead_id)
+
+
+@router.post("/{lead_id}/tracking-link")
+def demo_tracking_link(
+    lead_id: str, channel: Literal["email", "text", "instagram"], session: DbSession,
+    auth: CurrentAuth, services: Services,
+):
+    url = LeadDemoService(session, services.settings, auth.workspace_id).tracking_link(lead_id, channel)
+    return {"url": url}

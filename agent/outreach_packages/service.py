@@ -404,6 +404,7 @@ class OutreachPackageService:
                 outreach_input=generation_input,
                 fallback_proposal=fallback_proposal,
                 demo_url=demo_url,
+                track_touches=bool(demo.get("slug")),
             )
             generated_channels = generated_outreach.channels
             proposal = generated_outreach.proposal

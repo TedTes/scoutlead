@@ -358,3 +358,39 @@ def _territory_lead(session, *, workspace_id: str):
         ),
     )
     return lead, territory
+
+
+def test_demo_visits_attach_to_exact_touch_and_deduplicate_repeated_reads(monkeypatch) -> None:
+    from demo_sites import visit_sync
+    from demo_sites.attribution import touch_token, tracked_demo_link
+
+    with _session_factory()() as session:
+        lead, _ = _territory_lead(session, workspace_id="workspace:first")
+        lead.demo = {"url": "https://preview.example/demo/", "slug": "demo"}
+        lead.shortlisted_at = utcnow()
+        session.commit()
+        link = tracked_demo_link(lead.demo["url"], "email")
+        token = touch_token(link)
+        assert token and len(token) == 18
+        service = OutcomeService(session, workspace_id="workspace:first")
+        service.record(lead.id, LeadOutcomeCreate(
+            outcome=LeadOutcome.MESSAGE_SENT, channel=OutcomeChannel.EMAIL, mark_contacted=True,
+            details={"demo_url": link},
+        ))
+        started_at = int(utcnow().timestamp() * 1000)
+        rows = [
+            {"id": "visit-1", "started_at": started_at, "last_at": started_at, "src": token, "seconds": 15, "burst": 1},
+            {"id": "visit-2", "started_at": started_at, "last_at": started_at, "src": None, "seconds": 0, "burst": 4},
+        ]
+        monkeypatch.setattr(visit_sync.DemoCloudflare, "visits", lambda *args, **kwargs: rows)
+        settings = SimpleNamespace(demo_workspace_id="workspace:first", demo_cloudflare_account_id="account")
+        visit_sync.sync_demo_visits(session, settings, lead.id)
+        rows[0]["seconds"] = 40
+        visit_sync.sync_demo_visits(session, settings, lead.id)
+        visits = [event for event in service.list_for_lead(lead.id) if event.outcome == "demo_visit"]
+        assert len(visits) == 2
+        assert next(event for event in visits if event.channel == "email").details == {
+            "touch_token": token, "visit_class": "tagged", "duration_seconds": 40,
+        }
+        assert next(event for event in visits if event.channel == "other").details["visit_class"] == "likely_automated"
+        assert lead.outreach_stage == "awaiting_reply"

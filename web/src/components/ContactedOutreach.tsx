@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { CalendarClock, ExternalLink, Plus } from "lucide-react";
 import type { ApiClient } from "../api/client";
 import type {
-  DiscoveryResult, FollowUpInput, GeneratedOutreach, LeadOutcomeChannel, LeadOutcomeValue,
+  DiscoveryResult, FollowUpInput, GeneratedOutreach, LeadDemo, LeadOutcomeChannel, LeadOutcomeValue,
   OutreachStage, OutreachStatus, TouchDetails, TouchInput,
 } from "../types/domain";
 import { Modal } from "../shared-ui";
@@ -56,11 +56,12 @@ function dueLabel(value: string) {
   return `${contactDate(value)} · in ${remaining} day${remaining === 1 ? "" : "s"}`;
 }
 
-export function OutreachTouchForm({ mode, onSave, onClose, prefill }: {
+export function OutreachTouchForm({ mode, onSave, onClose, prefill, demoLink }: {
   mode: "mark" | "log" | "backfill";
   onSave: (input: TouchInput) => Promise<void>;
   onClose: () => void;
   prefill?: Partial<TouchDetails> & { channel?: LeadOutcomeChannel };
+  demoLink?: (channel: "email" | "text" | "instagram") => Promise<string>;
 }) {
   const [channel, setChannel] = useState<LeadOutcomeChannel>(prefill?.channel || "email");
   const [outcome, setOutcome] = useState<LeadOutcomeValue>(mode === "log" && !prefill?.body ? "no_answer" : "message_sent");
@@ -113,6 +114,19 @@ export function OutreachTouchForm({ mode, onSave, onClose, prefill }: {
             <label key={field}>{label}<input type={field === "demo_url" ? "url" : "text"} value={input[field] || ""}
               onChange={(event) => setInput({ ...input, [field]: event.target.value })} /></label>
           ))}
+          {demoLink && (channel === "email" || channel === "text" || channel === "instagram") && !input.demo_url ? (
+            <button type="button" className="secondary" disabled={busy} onClick={async () => {
+              setBusy(true);
+              try {
+                const url = await demoLink(channel);
+                setInput((current) => ({ ...current, demo_url: url }));
+              } catch (cause) {
+                setError(cause instanceof Error ? cause.message : "Could not create the link.");
+              } finally {
+                setBusy(false);
+              }
+            }}>Create tracked demo link</button>
+          ) : null}
           <label>Message<textarea rows={3} value={input.body || ""} onChange={(event) => setInput({ ...input, body: event.target.value })} /></label>
         </details>
         <label>Notes<textarea rows={2} maxLength={2000} value={note} onChange={(event) => setNote(event.target.value)} /></label>
@@ -126,11 +140,12 @@ export function OutreachTouchForm({ mode, onSave, onClose, prefill }: {
   );
 }
 
-export function ContactedOutreach({ api, lead, activityOnly = false, onChanged, drafts }: {
+export function ContactedOutreach({ api, lead, activityOnly = false, onChanged, demo, drafts }: {
   api: ApiClient;
   lead: DiscoveryResult;
   activityOnly?: boolean;
   onChanged?: () => Promise<void>;
+  demo?: LeadDemo | null;
   drafts?: GeneratedOutreach["channels"];
 }) {
   const leadId = lead.outreach_lead_id || lead.id;
@@ -284,6 +299,8 @@ export function ContactedOutreach({ api, lead, activityOnly = false, onChanged, 
       </section>
       {logMode ? <OutreachTouchForm mode={logMode} onSave={saveTouch}
         prefill={prefill}
+        demoLink={demo?.tracking_available && demo.approved_at
+          ? async (channel) => (await api.createDemoTrackingLink(leadId, channel)).url : undefined}
         onClose={() => { setLogMode(null); setPrefill(undefined); }} /> : null}
       {reminderMode ? (
         <Modal title={reminderMode === "snooze" ? "Snooze follow-up" : "Schedule follow-up"} onClose={() => setReminderMode(null)}>

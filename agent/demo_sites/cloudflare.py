@@ -64,7 +64,7 @@ class DemoCloudflare:
             if not route:
                 self._result(client.post(routes_path, json={"pattern": pattern, "script": worker}))
 
-    def visits(self, slug: str) -> list[dict]:
+    def visits(self, slug: str, *, after: tuple[int, str] | None = None) -> list[dict]:
         if not self.can_read:
             raise ConfigurationError("Demo visit tracking is not configured.")
         try:
@@ -73,10 +73,14 @@ class DemoCloudflare:
                     f"/accounts/{self.account}/d1/database/{self.settings.demo_cloudflare_d1_id}/query",
                     json={
                         "sql": (
-                            "SELECT id, started_at, src, seconds FROM visits "
-                            "WHERE slug = ? ORDER BY started_at DESC, id DESC LIMIT 50"
+                            "SELECT v.id, v.started_at, v.src, v.seconds, v.last_at, "
+                            "(SELECT COUNT(DISTINCT n.slug) FROM visits n "
+                            "WHERE n.visitor = v.visitor AND n.started_at BETWEEN v.started_at - 10000 AND v.started_at + 10000) AS burst "
+                            "FROM visits v WHERE v.slug = ? "
+                            + ("AND (v.last_at, v.id) > (?, ?) ORDER BY v.last_at, v.id LIMIT 100"
+                               if after is not None else "ORDER BY v.started_at DESC, v.id DESC LIMIT 50")
                         ),
-                        "params": [slug],
+                        "params": [slug, *after] if after is not None else [slug],
                     },
                 ))
             if result and result[0]["success"]:

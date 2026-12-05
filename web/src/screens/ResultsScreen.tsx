@@ -2029,6 +2029,8 @@ function OutreachWorkspace({
 
         {markFormOpen ? <OutreachTouchForm
           mode="mark"
+          demoLink={demo?.tracking_available && demo.approved_at
+            ? async (channel) => (await territoryApi.createDemoTrackingLink(leadId, channel)).url : undefined}
           prefill={channelCopy ? touchPrefill : undefined}
           onClose={() => setMarkFormOpen(false)}
           onSave={async (input) => {
@@ -2051,7 +2053,7 @@ function OutreachWorkspace({
               <ContactedOutreach key={workspaceTab} api={territoryApi}
                 lead={{ ...contact, contact_phone: contactPhone }}
                 activityOnly={workspaceTab === "history"} onChanged={onOutreachChanged}
-                drafts={generatedOutreach?.channels} />
+                demo={demo} drafts={generatedOutreach?.channels} />
             )}
           </div>
         ) : loading ? (

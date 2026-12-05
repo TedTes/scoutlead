@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from typing import Literal
-from urllib.parse import urlsplit, urlunsplit
+from demo_sites.attribution import tracked_demo_link
 import re
 
 from pydantic import BaseModel, Field, ValidationError as PydanticValidationError
@@ -63,6 +63,7 @@ class StructuredOutreachGenerator:
         outreach_input: OutreachGenerationInput,
         fallback_proposal: OutreachProposal,
         demo_url: str | None = None,
+        track_touches: bool = False,
     ) -> GeneratedOutreach:
         persuasion_instruction = PERSUASION_STYLE_INSTRUCTIONS[
             outreach_input.persuasion_style
@@ -102,11 +103,12 @@ class StructuredOutreachGenerator:
             f"Selected message structure: {selected_structure}. {example_instruction}"
         )
         if demo_url:
+            link_length = len(tracked_demo_link(demo_url, "sms") if track_touches else demo_url)
             system += (
                 " A reviewed demo exists. Put the exact token [DEMO_LINK] once in each selected "
                 "written initial message or email body. Do not put URLs or that token in subjects, "
                 "follow-ups or call notes. For SMS the token expands to the actual URL length, "
-                f"so the remaining SMS text (including spaces) may use at most {156 - len(demo_url)} characters. "
+                f"so the remaining SMS text (including spaces) may use at most {160 - link_length} characters. "
                 "Use plain ASCII for SMS. Never refer to an internal shortlist or selection. "
                 "If there is no verified issue, use one confirmed feature of the reviewed demo."
             )
@@ -133,7 +135,7 @@ class StructuredOutreachGenerator:
             response = self._request(system=current_system, prompt=current_prompt, context=context)
             if not demo_url:
                 return response
-            return _insert_demo_links(response, demo_url, set(outreach_input.channels))
+            return _insert_demo_links(response, demo_url, set(outreach_input.channels), track_touches=track_touches)
 
         try:
             generated = request(system, prompt)
@@ -198,19 +200,18 @@ def _validation_feedback(exc: PydanticValidationError | DemoLinkError) -> list |
 
 
 def _insert_demo_links(
-    response: GeneratedOutreachResponse, url: str, selected: set[str],
+    response: GeneratedOutreachResponse, url: str, selected: set[str], *, track_touches: bool = False,
 ) -> GeneratedOutreachResponse:
     data = response.model_dump()
     data["proposal"]["proof_url"] = url
-    parts = urlsplit(url)
-    written_channels = {"sms": ("initial", "t"), "email": ("body", "e"), "instagram": ("initial", "i")}
+    written_channels = {"sms": "initial", "email": "body", "instagram": "initial"}
     for channel, draft in data["channels"].items():
         if channel not in selected:
             data["channels"][channel] = None
             continue
         if draft is None:
             raise DemoLinkError(f"Return the selected {channel} draft.")
-        link_field, tag = written_channels.get(channel, (None, None))
+        link_field = written_channels.get(channel)
         for field, value in draft.items():
             text = " ".join(value) if isinstance(value, list) else value
             if re.search(r"(?:https?://|www\.)", text, re.IGNORECASE):
@@ -218,7 +219,7 @@ def _insert_demo_links(
             if field == link_field:
                 if text.count("[DEMO_LINK]") != 1:
                     raise DemoLinkError(f"Include exactly one [DEMO_LINK] token in the {channel} initial message.")
-                link = urlunsplit(parts._replace(query=f"r={tag}"))
+                link = tracked_demo_link(url, channel) if track_touches else url
                 draft[field] = text.replace("[DEMO_LINK]", link)
             elif "[DEMO_LINK]" in text:
                 raise DemoLinkError(f"Remove [DEMO_LINK] from {channel}.{field}.")

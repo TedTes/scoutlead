@@ -483,6 +483,10 @@ export class ApiClient {
     return this.request<import("../types/domain").LeadDemo>(`/lead-demos/${leadId}`);
   }
 
+  createDemoTrackingLink(leadId: string, channel: "email" | "text" | "instagram") {
+    return this.request<{ url: string }>(`/lead-demos/${leadId}/tracking-link?channel=${channel}`, { method: "POST" });
+  }
+
   getDemoBuildSettings() {
     return this.request<import("../types/domain").WorkspaceDemoBuildSettings>("/workspace/demo-builds");
   }
