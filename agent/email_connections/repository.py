@@ -102,6 +102,8 @@ class EmailConnectionRepository:
             )
             self.session.add(model)
         else:
+            if model.email_address.lower() != email_address.lower() or model.disconnected_at:
+                model.sync_state = None
             model.workspace_id = resolved_workspace_id
             model.product_id = product_id
             model.email_address = email_address
@@ -133,6 +135,7 @@ class EmailConnectionRepository:
             )
         model.disconnected_at = utcnow()
         model.encrypted_refresh_token = None
+        model.sync_state = None
         self.session.commit()
         self.session.refresh(model)
         return model

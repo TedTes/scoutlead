@@ -25,6 +25,7 @@ from db.models import (
 from demo_sites.service import build_demo
 from demo_sites.vetting import enqueue_nightly_vetting, vet_business
 from demo_sites.visit_sync import enqueue_demo_visit_sync, sync_demo_visits
+from email_connections.gmail_sync import enqueue_due_mailboxes, sync_mailbox
 from job_queue.repository import QueueRepository
 from job_queue.schemas import JobStatus, JobType
 from job_queue.service import QueueService
@@ -231,6 +232,8 @@ def _execute_job(
         evaluate_lead(session, get_ai_control(services), job)
     elif job.type == JobType.DEMO_VISIT_SYNC.value:
         sync_demo_visits(session, services.settings, job.payload["lead_id"])
+    elif job.type == JobType.GMAIL_SYNC.value:
+        sync_mailbox(session, services.settings, job.payload["connection_id"])
     else:
         raise ValueError(f"unknown job type: {job.type}")
 
@@ -385,10 +388,12 @@ def _scheduler_tick(session: Session, services: AppServices) -> None:
     global _last_outcome_maintenance_date, _last_territory_scheduler_tick
     now = monotonic()
     if now - _last_outreach_sync_tick >= 60:
+        if getattr(services.settings, "google_oauth_client_id", None):
+            enqueue_due_mailboxes(session)
         enqueue_demo_visit_sync(session, services.settings)
         _last_outreach_sync_tick = now
     if now - _last_demo_vetting_tick >= 300:
-        job_types = (JobType.LEAD_EVALUATION, JobType.DEMO_VISIT_SYNC)
+        job_types = (JobType.LEAD_EVALUATION, JobType.GMAIL_SYNC, JobType.DEMO_VISIT_SYNC)
         if services.settings.demo_build_enabled or services.settings.demo_vetting_audience_id:
             job_types += (JobType.DEMO_BUILD, JobType.DEMO_VET)
         QueueRepository(session).recover_stale_running(

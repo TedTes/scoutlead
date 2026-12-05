@@ -119,6 +119,11 @@ export type SourceProvider = {
 };
 
 export type GmailConnectionStatus = {
+  sync_enabled?: boolean;
+  sync_paused?: boolean;
+  last_synced_at?: string | null;
+  sync_error?: string | null;
+  unmatched_messages?: { id: string; subject: string; sender: string; occurred_at: string; leads: { id: string; name: string }[] }[];
   product_id: string;
   workspace_id?: string | null;
   provider: "gmail";

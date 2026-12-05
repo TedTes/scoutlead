@@ -16,7 +16,6 @@ export function IntegrationsScreen() {
     selectedProduct,
     selectedProductId,
     gmailConnectionStatus,
-    getGmailAuthorizationUrl,
     refreshGmailConnection,
     disconnectGmail,
     updateProduct,
@@ -24,6 +23,7 @@ export function IntegrationsScreen() {
   } = useAppData();
   const { showToast } = useToast();
   const [connectingGmail, setConnectingGmail] = useState(false);
+  const [syncingGmail, setSyncingGmail] = useState(false);
   const [disconnectingGmail, setDisconnectingGmail] = useState(false);
   const [webhookUrl, setWebhookUrl] = useState("");
   const [webhookEnabled, setWebhookEnabled] = useState(false);
@@ -127,11 +127,11 @@ export function IntegrationsScreen() {
     return () => window.removeEventListener("message", handleGmailMessage);
   }, [refreshGmailConnection, selectedProductId]);
 
-  const connectGmail = async () => {
+  const connectGmail = async (sync = false) => {
     if (!selectedProduct || connectingGmail) return;
     setConnectingGmail(true);
     try {
-      const response = await getGmailAuthorizationUrl(selectedProduct.id);
+      const response = await territoryApi.getGmailAuthorizationUrl(selectedProduct.id, sync);
       if (!response?.authorization_url) return;
       const popup = window.open(
         response.authorization_url,
@@ -148,6 +148,37 @@ export function IntegrationsScreen() {
       });
     } finally {
       setConnectingGmail(false);
+    }
+  };
+
+  const syncGmail = async (link?: { messageId: string; leadId: string }) => {
+    if (!selectedProduct || syncingGmail) return;
+    setSyncingGmail(true);
+    try {
+      if (link) {
+        await territoryApi.linkGmailMessage(selectedProduct.id, link.messageId, link.leadId);
+      } else {
+        await territoryApi.syncGmail(selectedProduct.id);
+      }
+      await refreshGmailConnection(selectedProduct.id);
+      showToast({ title: link ? "Message linked" : "Gmail sync queued", tone: "green" });
+    } catch (error) {
+      showToast({ title: "Gmail sync failed", message: error instanceof Error ? error.message : String(error), tone: "red" });
+    } finally {
+      setSyncingGmail(false);
+    }
+  };
+
+  const toggleGmailSync = async () => {
+    if (!selectedProduct || syncingGmail) return;
+    setSyncingGmail(true);
+    try {
+      await territoryApi.setGmailSyncPaused(selectedProduct.id, !gmailConnectionStatus?.sync_paused);
+      await refreshGmailConnection(selectedProduct.id);
+    } catch (error) {
+      showToast({ title: "Could not update Gmail sync", message: error instanceof Error ? error.message : String(error), tone: "red" });
+    } finally {
+      setSyncingGmail(false);
     }
   };
 
@@ -332,6 +363,41 @@ export function IntegrationsScreen() {
             )
           }
         />
+
+        {gmailConnected ? (
+          <section className="integration-sender-card gmail-sync-card" aria-label="Gmail activity sync">
+            <header><strong>Gmail activity sync</strong>
+              <div className="contacted-actions">
+                {gmailConnectionStatus?.sync_enabled ? <>
+                  <button type="button" className="integration-button" disabled={syncingGmail} onClick={() => void toggleGmailSync()}>
+                    {gmailConnectionStatus.sync_paused ? "Resume sync" : "Pause sync"}
+                  </button>
+                  {!gmailConnectionStatus.sync_paused ? (
+                    <button type="button" className="integration-button" disabled={syncingGmail} onClick={() => void syncGmail()}>Sync now</button>
+                  ) : null}
+                  <button type="button" className="integration-button" disabled={syncingGmail}
+                    onClick={() => void refreshGmailConnection(selectedProductId)}>Refresh status</button>
+                </> : (
+                  <button type="button" className="integration-button" disabled={connectingGmail} onClick={() => void connectGmail(true)}>Enable sync</button>
+                )}
+              </div>
+            </header>
+            <p>{gmailConnectionStatus?.sync_paused ? "Sync paused." : gmailConnectionStatus?.last_synced_at
+              ? `Last synced ${new Date(gmailConnectionStatus.last_synced_at).toLocaleString()}`
+              : "Log matched sent emails, replies, and delivery failures in the lead timeline."}</p>
+            {gmailConnectionStatus?.sync_error ? <p role="alert">{gmailConnectionStatus.sync_error}</p> : null}
+            {gmailConnectionStatus?.unmatched_messages?.map((message) => (
+              <div className="gmail-sync-match" key={message.id}>
+                <span><strong>{message.subject || "Gmail message"}</strong><br />{message.sender}</span>
+                <select aria-label={`Link ${message.subject || "message"} to a lead`} value="" disabled={syncingGmail}
+                  onChange={(event) => void syncGmail({ messageId: message.id, leadId: event.target.value })}>
+                  <option value="" disabled>Link to a lead</option>
+                  {message.leads.map((lead) => <option key={lead.id} value={lead.id}>{lead.name}</option>)}
+                </select>
+              </div>
+            ))}
+          </section>
+        ) : null}
 
         <IntegrationRow
           logo="R"

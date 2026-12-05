@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings
 from email_connections.crypto import TokenCipher
+from email_connections.gmail_sync import SYNC_SCOPE
 from email_connections.repository import EmailConnectionRepository
 from email_connections.schemas import EmailConnectionRead, EmailProvider
 from products.repository import ProductRepository
@@ -32,6 +33,11 @@ class GmailConnectionStatus(BaseModel):
     email_address: str | None = None
     scopes: list[str] = Field(default_factory=list)
     last_error: str | None = None
+    sync_enabled: bool = False
+    sync_paused: bool = False
+    last_synced_at: str | None = None
+    sync_error: str | None = None
+    unmatched_messages: list[dict] = Field(default_factory=list)
 
 
 class GmailOAuthService:
@@ -64,19 +70,26 @@ class GmailOAuthService:
             email_address=connection.email_address,
             scopes=connection.scopes,
             last_error=connection.last_error,
+            sync_enabled=SYNC_SCOPE in connection.scopes,
+            sync_paused=bool((connection.sync_state or {}).get("paused")),
+            last_synced_at=(connection.sync_state or {}).get("last_synced_at"),
+            sync_error=(connection.sync_state or {}).get("error"),
+            unmatched_messages=(connection.sync_state or {}).get("pending", []),
         )
 
-    def authorization_url(self, product_id: str) -> GmailAuthorizationUrl:
+    def authorization_url(self, product_id: str, *, sync: bool = False) -> GmailAuthorizationUrl:
         workspace_id = self._workspace_id_for_product(product_id)
         self._assert_oauth_configured()
         state = self._encode_state(
-            {"product_id": product_id, "workspace_id": workspace_id, "issued_at": int(time.time())}
+            {"product_id": product_id, "workspace_id": workspace_id, "issued_at": int(time.time()), "sync": sync}
         )
         params = {
             "client_id": self.settings.google_oauth_client_id,
             "redirect_uri": self.settings.google_oauth_redirect_uri,
             "response_type": "code",
-            "scope": " ".join(self.settings.gmail_oauth_scopes),
+            "scope": " ".join(dict.fromkeys([
+                *self.settings.gmail_oauth_scopes, *([SYNC_SCOPE] if sync else []),
+            ])),
             "state": state,
             "access_type": "offline",
             "include_granted_scopes": "true",
@@ -99,10 +112,26 @@ class GmailOAuthService:
         self._assert_oauth_configured()
 
         token_payload = self._exchange_code(code)
+        access_token = str(token_payload.get("access_token") or "")
+        email_address = self._email_from_token_response(token_payload)
+        if not email_address and access_token:
+            email_address = self._fetch_userinfo_email(access_token)
+        if not email_address:
+            raise ConfigurationError(
+                "Google did not return an email address for this Gmail connection",
+                {"user_message": "Reconnect Gmail and grant the email identity permission."},
+            )
+
+        scope_text = str(token_payload.get("scope") or "")
+        scopes = scope_text.split() if scope_text else list(self.settings.gmail_oauth_scopes)
+        if payload.get("sync") and SYNC_SCOPE not in scopes:
+            raise ValidationError("Gmail inbox access was not granted. Connect again to enable sync.")
         refresh_token = str(token_payload.get("refresh_token") or "")
         if not refresh_token:
             existing = self.connections.get_active_for_workspace(workspace_id, EmailProvider.GMAIL)
-            if existing is None or not existing.encrypted_refresh_token:
+            if (existing is None or not existing.encrypted_refresh_token
+                    or existing.email_address.casefold() != email_address.casefold()
+                    or not set(scopes).issubset(existing.scopes)):
                 raise ConfigurationError(
                     "Google did not return a Gmail refresh token",
                     {
@@ -116,18 +145,6 @@ class GmailOAuthService:
                 existing.encrypted_refresh_token
             )
 
-        access_token = str(token_payload.get("access_token") or "")
-        email_address = self._email_from_token_response(token_payload)
-        if not email_address and access_token:
-            email_address = self._fetch_userinfo_email(access_token)
-        if not email_address:
-            raise ConfigurationError(
-                "Google did not return an email address for this Gmail connection",
-                {"user_message": "Reconnect Gmail and grant the email identity permission."},
-            )
-
-        scope_text = str(token_payload.get("scope") or "")
-        scopes = scope_text.split() if scope_text else list(self.settings.gmail_oauth_scopes)
         encrypted_refresh_token = TokenCipher(self.settings.google_token_encryption_key).encrypt(
             refresh_token
         )

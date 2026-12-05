@@ -17,6 +17,7 @@ class JobType(StrEnum):
     DEMO_VET = "demo.vet"
     LEAD_EVALUATION = "lead.evaluate"
     DEMO_VISIT_SYNC = "demo.visits.sync"
+    GMAIL_SYNC = "gmail.sync"
 
 
 class JobStatus(StrEnum):

@@ -14222,7 +14222,9 @@ button.bulk-recipient-select:hover {
 .contacted-status-line,
 .contacted-actions,
 .contacted-next,
-.contacted-next > div {
+.contacted-next > div,
+.gmail-sync-card header,
+.gmail-sync-match {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -14280,7 +14282,8 @@ button.bulk-recipient-select:hover {
 
 .contacted-form :is(input, textarea, select),
 .contacted-filters select,
-.contacted-status-line select {
+.contacted-status-line select,
+.gmail-sync-match select {
   min-width: 0;
   padding: 7px 9px;
   border: 1px solid var(--line, #d9dee5);
@@ -14300,10 +14303,21 @@ button.bulk-recipient-select:hover {
   margin-bottom: 12px;
 }
 
-.contacted-empty {
+.contacted-empty,
+.gmail-sync-card > p {
   padding: 8px 12px;
   color: var(--muted, #626b78);
   font-size: 12px;
+}
+
+.gmail-sync-card header,
+.gmail-sync-match {
+  justify-content: space-between;
+}
+
+.gmail-sync-match {
+  padding: 10px 0;
+  border-top: 1px solid var(--line, #d9dee5);
 }
 
 @media (max-width: 520px) {

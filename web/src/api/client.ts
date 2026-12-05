@@ -274,8 +274,24 @@ export class ApiClient {
     return this.request<GmailConnectionStatus>(`/products/${productId}/email/gmail/status`);
   }
 
-  getGmailAuthorizationUrl(productId: string) {
-    return this.request<GmailAuthorizationUrl>(`/products/${productId}/email/gmail/connect`);
+  getGmailAuthorizationUrl(productId: string, sync = false) {
+    return this.request<GmailAuthorizationUrl>(`/products/${productId}/email/gmail/connect${sync ? "?sync=true" : ""}`);
+  }
+
+  syncGmail(productId: string) {
+    return this.request(`/products/${productId}/email/gmail/sync`, { method: "POST" });
+  }
+
+  setGmailSyncPaused(productId: string, paused: boolean) {
+    return this.request<GmailConnectionStatus>(`/products/${productId}/email/gmail/sync`, {
+      method: "PUT", body: { paused },
+    });
+  }
+
+  linkGmailMessage(productId: string, messageId: string, leadId: string) {
+    return this.request<GmailConnectionStatus>(`/products/${productId}/email/gmail/messages/${encodeURIComponent(messageId)}/link`, {
+      method: "POST", body: { lead_id: leadId },
+    });
   }
 
   getSenderProfile() {

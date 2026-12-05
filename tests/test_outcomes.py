@@ -360,6 +360,46 @@ def _territory_lead(session, *, workspace_id: str):
     return lead, territory
 
 
+def test_gmail_sync_reconciles_existing_sent_message_before_matching_replies() -> None:
+    from email_connections import gmail_sync
+
+    with _session_factory()() as session:
+        lead, _ = _territory_lead(session, workspace_id="workspace:first")
+        lead.shortlisted_at = utcnow()
+        session.commit()
+        service = OutcomeService(session, workspace_id="workspace:first")
+        sent_at = utcnow()
+        original = service.record(lead.id, LeadOutcomeCreate(
+            outcome=LeadOutcome.CONTACTED, channel=OutcomeChannel.EMAIL,
+            source=OutcomeSource.EMAIL_SEND, occurred_at=sent_at,
+            event_key="message:example", details={"provider_message_id": "gmail:sent-id"},
+        ))
+        mailbox = {"workspace": "workspace:first", "email": "me@example.test"}
+        pending = {}
+        sent = {
+            "id": "sent-id", "thread_id": "thread-1", "occurred_at": sent_at,
+            "sender": "me@example.test", "recipients": [lead.contact_email],
+            "subject": "Concept preview", "body": "A concept for your website",
+            "demo_url": None, "touch_token": None, "sent": True, "automatic": False, "bounce": False,
+        }
+        assert gmail_sync._apply(session, mailbox, sent, pending)
+        assert gmail_sync._apply(session, mailbox, sent, pending)
+        automatic = {**sent, "id": "automatic-id", "sender": lead.contact_email,
+                     "sent": False, "automatic": True, "occurred_at": sent_at + timedelta(minutes=1)}
+        assert gmail_sync._apply(session, mailbox, automatic, pending)
+        assert lead.outreach_stage == "awaiting_reply"
+        replied = {**automatic, "id": "reply-id", "automatic": False, "occurred_at": sent_at + timedelta(minutes=2)}
+        assert gmail_sync._apply(session, mailbox, replied, pending)
+        session.commit()
+        assert original.details["thread_id"] == "thread-1"
+        assert original.details["subject"] == "Concept preview"
+        assert lead.outreach_stage == "replied"
+        assert lead.next_follow_up_at is None
+        assert sorted(event.outcome for event in service.list_for_lead(lead.id)) == [
+            "auto_reply", "contacted", "reminder", "replied",
+        ]
+
+
 def test_demo_visits_attach_to_exact_touch_and_deduplicate_repeated_reads(monkeypatch) -> None:
     from demo_sites import visit_sync
     from demo_sites.attribution import touch_token, tracked_demo_link
@@ -394,3 +434,55 @@ def test_demo_visits_attach_to_exact_touch_and_deduplicate_repeated_reads(monkey
         }
         assert next(event for event in visits if event.channel == "other").details["visit_class"] == "likely_automated"
         assert lead.outreach_stage == "awaiting_reply"
+
+
+def test_ambiguous_gmail_recipient_is_left_for_the_user_to_link() -> None:
+    from email_connections import gmail_sync
+
+    with _session_factory()() as session:
+        first, _ = _territory_lead(session, workspace_id="workspace:first")
+        second = LeadRepository(session, workspace_id="workspace:first").create_from_seed(
+            first.campaign_id, first.product_id,
+            LeadSeedInput(company_name="Another HVAC company", website_url="https://other-hvac.test",
+                          contact_email="another@example.test", geography="Toronto",
+                          description="HVAC contractors"),
+        )
+        first.shortlisted_at = second.shortlisted_at = utcnow()
+        second.contact_email = first.contact_email
+        session.commit()
+        now = utcnow()
+        message = {
+            "id": "ambiguous", "thread_id": "thread-1", "occurred_at": now,
+            "sender": "me@example.test", "recipients": [first.contact_email],
+            "subject": "Preview", "body": "Private body", "demo_url": None, "touch_token": None,
+            "sent": True, "automatic": False, "bounce": False,
+        }
+        pending = {}
+        assert not gmail_sync._apply(session, {"workspace": "workspace:first", "email": "me@example.test"},
+                                     message, pending)
+        assert {row["id"] for row in pending["ambiguous"]["leads"]} == {first.id, second.id}
+        assert "body" not in pending["ambiguous"]
+        assert first.last_contacted_at is None and second.last_contacted_at is None
+        assert session.query(LeadOutcomeModel).count() == 0
+
+
+def test_gmail_bounce_preserves_actual_failed_recipient_and_message_reference() -> None:
+    from base64 import urlsafe_b64encode
+    from email_connections.gmail_sync import _read
+
+    def coded(value: str) -> dict[str, str]:
+        return {"data": urlsafe_b64encode(value.encode()).decode()}
+    result = _read({
+        "id": "dsn", "threadId": "another-thread", "internalDate": 1796480700000,
+        "payload": {
+            "headers": [{"name": "From", "value": "Mailer Daemon <mailer-daemon@example.test>"}],
+            "mimeType": "multipart/report",
+            "parts": [
+                {"mimeType": "message/delivery-status", "body": coded("Final-Recipient: rfc822; sales@example.test\nAction: failed")},
+                {"mimeType": "text/rfc822-headers", "body": coded("Message-ID: <outreach@example.test>")},
+            ],
+        },
+    })
+    assert result["bounce"] is True
+    assert result["bounced_recipient"] == "sales@example.test"
+    assert result["references"] == ["<outreach@example.test>"]
