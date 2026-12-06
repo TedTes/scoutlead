@@ -2239,7 +2239,7 @@ def test_profile_signals_deliver_only_confirmed_matches() -> None:
         )) == 1
 
 
-def test_website_upgrade_keeps_unmeasured_sites_and_ranks_stored_quality() -> None:
+def test_website_upgrade_keeps_unmeasured_sites_and_ignores_scores() -> None:
     session_factory = _session_factory()
     with session_factory() as session:
         offer = _offer(session, workspace_id="workspace:first")
@@ -2304,21 +2304,14 @@ def test_website_upgrade_keeps_unmeasured_sites_and_ranks_stored_quality() -> No
             businesses[0].display_name,
             businesses[1].display_name,
         ]
-        initial_scores = [
-            row["raw"]["profile_match"]["website_improvement_score"]
-            for row in rows
-        ]
-        assert initial_scores[0] > initial_scores[1] == 50.0
-        assert rows[1]["raw"]["profile_match"]["website_improvement_assessment"] == {
-            "candidate": True,
-            "score": 50.0,
-            "coverage": 0.0,
-            "measured_count": 0,
-            "components": [],
-        }
+        for row in rows:
+            match = row["raw"]["profile_match"]
+            assert "website_improvement_score" not in match
+            assert match["matched_signals"][0]["confidence"] == "possible"
+            assert match["matched_signals"][0]["pitch_eligible"] is False
+        assert rows[0]["raw"]["business_attributes"]["website_quality_score"] == 20
+        assert "website_quality_score" not in rows[1]["raw"]["business_attributes"]
 
-        # Strong measured quality ranks below an unmeasured website, but the
-        # site remains available for human review.
         attributes.upsert(
             businesses[0].id,
             BusinessAttributeValue(
@@ -2336,16 +2329,26 @@ def test_website_upgrade_keeps_unmeasured_sites_and_ranks_stored_quality() -> No
             limit=25,
         )
 
-        assert [row["title"] for row in reranked] == [
-            businesses[1].display_name,
-            businesses[0].display_name,
-        ]
-        reranked_scores = [
-            row["raw"]["profile_match"]["website_improvement_score"]
-            for row in reranked
-        ]
-        assert reranked_scores[0] == 50.0
-        assert reranked_scores[1] < reranked_scores[0]
+        assert [row["title"] for row in reranked] == [row["title"] for row in rows]
+
+        # Apply the website-status ordering before cutting the first page.
+        businesses[1].website_url = None
+        attributes.upsert(
+            businesses[1].id,
+            BusinessAttributeValue(
+                key="website_status",
+                value="missing",
+                observed_at=utcnow(),
+                source_evidence_id=_latest_evidence_id(session, businesses[1].id),
+            ),
+        )
+        profile.service_keys = ["website_availability", "website_upgrade"]
+        profile.signal_keys = ["website_status", "website_quality_score"]
+        session.flush()
+        first_page = ProfileMatchService(session).match(
+            profile=profile, niche_ids=[profile.niche_id], limit=1,
+        )
+        assert [row["title"] for row in first_page] == [businesses[1].display_name]
 
 
 def test_profile_matches_google_operational_business_with_no_listed_website() -> None:
@@ -2420,7 +2423,7 @@ def test_profile_matches_google_operational_business_with_no_listed_website() ->
             "website_unavailable"
         ]
         assert evidence["value"] == "not_listed"
-        assert evidence["opportunity_score"] == 100
+        assert "opportunity_score" not in evidence
         assert evidence["matched"] is True
 
 
@@ -2740,29 +2743,17 @@ def test_profile_opportunity_matches_business_attribute_directly() -> None:
 
         assert profile.service_keys == ["website_availability"]
         assert profile.signal_keys == [signal.key]
-        assert rows[0]["raw"]["profile_match"]["matched_services"] == [
-            {
-                "service_key": "website_availability",
-                "label": "No website",
-                "score": 1.0,
-                    "composite_score": 100.0,
-                    "measured_score": 100.0,
-                    "coverage": 1.0,
-                    "matched_weight": 1.0,
-                "supporting_evidence": [
-                    {
-                        "signal_key": signal.key,
-                        "attribute_key": signal.key,
-                        "value": "missing",
-                        "confidence": "confirmed",
-                        "weight": 1.0,
-                    }
-                ],
-            }
-        ]
+        match = rows[0]["raw"]["profile_match"]
+        assert match["matched_services"] == [{
+            "service_key": "website_availability",
+            "label": "No website",
+            "supporting_evidence": match["matched_signals"],
+        }]
+        assert match["matched_signals"][0]["value"] == "missing"
+        assert match["matched_signals"][0]["confidence"] == "confirmed"
 
 
-def test_profile_fills_batch_with_lower_positive_opportunity_scores() -> None:
+def test_no_website_filter_does_not_match_thin_or_present_website() -> None:
     session_factory = _session_factory()
     with session_factory() as session:
         offer = _offer(session, workspace_id="workspace:first")
@@ -2825,11 +2816,7 @@ def test_profile_fills_batch_with_lower_positive_opportunity_scores() -> None:
             limit=25,
         )
 
-        assert [row["title"] for row in rows] == [businesses[0].display_name]
-        match = rows[0]["raw"]["profile_match"]
-        assert match["preferred_signal_count"] == 0
-        assert match["matched_signals"][0]["opportunity_score"] == 55
-        assert match["matched_signals"][0]["match_tier"] == "fallback"
+        assert rows == []
 
 
 def test_profile_matching_does_not_depend_on_learned_outcome_models() -> None:
@@ -3083,11 +3070,7 @@ def test_profile_signals_rank_equal_confirmed_matches_by_distance() -> None:
         assert [
             row["raw"]["profile_match"]["matched_signal_count"] for row in rows
         ] == [1, 2]
-        assert set(rows[0]["raw"]["profile_match"]["score_breakdown"]) == {
-            "severity",
-            "confidence",
-            "freshness",
-        }
+        assert "score_breakdown" not in rows[0]["raw"]["profile_match"]
 
 
 def test_profile_materialization_qualifies_only_confirmed_signal_rows() -> None:

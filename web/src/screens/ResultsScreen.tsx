@@ -87,7 +87,7 @@ import {
 } from "../utils/contact-fields";
 import type { LeadWorkflowView } from "../types/navigation";
 
-type DrawerTab = "evaluation" | "overview" | "evidence";
+type DrawerTab = "evaluation" | "overview" | "attributes" | "evidence";
 type ContactActivityTone = "done" | "pending" | "warning" | "blocked";
 type ContactActivityItem = {
   label: string;
@@ -4290,6 +4290,47 @@ function ContactCard({
   );
 }
 
+function BusinessAttributes({ contact }: { contact: DiscoveryResult }) {
+  const stored = getRawObjects(contact)
+    .map((source) => source.business_attributes)
+    .find(isRecord);
+  const attributes = Object.entries({
+    business_name: contact.company_name,
+    address: getAddress(contact),
+    website_url: contact.website_url,
+    phone: contact.contact_phone,
+    google_rating: getRating(contact),
+    google_review_count: getReviewCount(contact),
+    ...(stored || {}),
+  }).flatMap(([key, entry]) => {
+    if (key.startsWith("__source_payload__:")) return [];
+    const value = isRecord(entry) && "value" in entry ? entry.value : entry;
+    if (value == null || value === "") return [];
+    let text: string;
+    if (typeof value === "boolean") {
+      text = value ? "Yes" : "No";
+    } else if (Array.isArray(value)) {
+      text = value.map(rawValueToString).filter(Boolean).join(", ") || JSON.stringify(value);
+    } else if (typeof value === "object") {
+      text = rawValueToString(value) || JSON.stringify(value);
+    } else {
+      text = String(value);
+    }
+    return [{ key, text }];
+  }).sort((left, right) => left.key.localeCompare(right.key));
+
+  return (
+    <dl className="drawer-source-data drawer-business-attributes" aria-label="Stored business attributes">
+      {attributes.map(({ key, text }) => (
+        <div key={key}>
+          <dt>{profileValueLabel(key)}</dt>
+          <dd>{text}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 function ContactDrawer({
   audiences,
   contact,
@@ -4725,7 +4766,16 @@ function ContactDrawer({
               >
                 {evaluationEnabled ? "Business details" : "Overview"}
               </button>
-              {evaluationEnabled ? null : (
+              {evaluationEnabled ? (
+                <button
+                  aria-pressed={activeTab === "attributes"}
+                  className={activeTab === "attributes" ? "active" : ""}
+                  type="button"
+                  onClick={() => setActiveTab("attributes")}
+                >
+                  Attributes
+                </button>
+              ) : (
                 <button
                   aria-pressed={activeTab === "evidence"}
                   className={activeTab === "evidence" ? "active" : ""}
@@ -4738,7 +4788,7 @@ function ContactDrawer({
               )}
             </nav>
 
-            {activeTab !== "evaluation" ? (
+            {activeTab === "overview" || activeTab === "evidence" ? (
               <>
                 <section className="drawer-location-banner">
                   <MapPin size={20} />
@@ -4783,6 +4833,7 @@ function ContactDrawer({
 
             <div className="drawer-body">
               {activeTab === "evaluation" ? <LeadEvaluationDetail evaluation={evaluation} /> : null}
+              {activeTab === "attributes" ? <BusinessAttributes contact={contact} /> : null}
               {activeTab === "overview" ? (
                 <>
                   <section className="drawer-opportunity-panel">
@@ -5460,10 +5511,11 @@ function deriveAgentFitStatus(qualified: boolean, score: number, nextStep?: stri
 }
 
 function canShortlistContact(contact: DiscoveryResult) {
-  if (searchMatchStatus(contact) === "unknown") return false;
+  const searchStatus = searchMatchStatus(contact);
+  if (searchStatus === "unknown" || searchStatus === "not_matched") return false;
   const status = reviewStatus(contact);
   if (status === "not_fit") return false;
-  if (status === "good_fit" || status === "maybe") return true;
+  if (searchStatus === "matched" || status === "good_fit" || status === "maybe") return true;
   const assessment = getAgentAssessment(contact);
   return assessment?.fitStatus === "good_fit" || assessment?.fitStatus === "maybe";
 }
@@ -6049,7 +6101,6 @@ function formatLeadAge(value: string) {
 
 type ContactOpportunity = {
   level: "high" | "moderate" | "low" | "none" | "unknown";
-  score: number;
   signals: string[];
   services?: string[];
 };
@@ -6064,7 +6115,6 @@ function contactOpportunityAssessment(contact: DiscoveryResult): ContactOpportun
   if (searchMatch.status === "unknown") {
     return {
       level: "unknown",
-      score: 0,
       signals: [
         searchMatch.reason || "Current evidence is still being checked against the search criteria.",
       ],
@@ -6081,7 +6131,6 @@ function contactOpportunityAssessment(contact: DiscoveryResult): ContactOpportun
     if (!isRecord(value)) continue;
     const levelValue = typeof value.level === "string" ? value.level.toLowerCase() : "unknown";
     const level = (["high", "moderate", "low", "none"] as const).find((item) => item === levelValue) || "unknown";
-    const score = typeof value.score === "number" && Number.isFinite(value.score) ? value.score : 0;
     const signalRecords = Array.isArray(value.signals)
       ? value.signals
           .filter(isRecord)
@@ -6098,7 +6147,7 @@ function contactOpportunityAssessment(contact: DiscoveryResult): ContactOpportun
       .map((signal) => (typeof signal.message === "string" ? signal.message.trim() : ""))
       .filter(isMeaningfulSignal);
     if (websiteStatus === "present" && noWebsiteSignals.length && !signals.length) {
-      return { level: "none", score: 0, signals: [] };
+      return { level: "none", signals: [] };
     }
     if (
       websiteStatus !== "present"
@@ -6107,13 +6156,12 @@ function contactOpportunityAssessment(contact: DiscoveryResult): ContactOpportun
     ) {
       return {
         level: "unknown",
-        score: 0,
         signals: ["No website is recorded in the checked sources; verify before outreach."],
       };
     }
-    return { level, score, signals };
+    return { level, signals };
   }
-  return { level: "unknown", score: 0, signals: [] };
+  return { level: "unknown", signals: [] };
 }
 
 function contactProfileMatchOpportunity(contact: DiscoveryResult): ContactOpportunity | null {
@@ -6131,7 +6179,7 @@ function contactProfileMatchOpportunity(contact: DiscoveryResult): ContactOpport
       isRecord(value) ? [[key, value] as const] : [],
     );
     if (!selectedSignals.length) {
-      return { level: "unknown", score: 0, signals: [], services };
+      return { level: "unknown", signals: [], services };
     }
     const retiredWebsitePageSignals = new Set([
       "no_quote_flow",
@@ -6145,26 +6193,13 @@ function contactProfileMatchOpportunity(contact: DiscoveryResult): ContactOpport
       ([key, value]) => value.matched === true && !retiredWebsitePageSignals.has(key),
     );
     if (!matchedSignals.length) {
-      return { level: "none", score: 0, signals: [], services };
+      return { level: "none", signals: [], services };
     }
-    const confirmedSignals = matchedSignals.filter(([, value]) =>
+    const hasConfirmedSignal = matchedSignals.some(([, value]) =>
       rawValueToString(value.confidence || "confirmed") === "confirmed",
     );
-    const publishedScore = typeof profileMatch.opportunity_score === "number"
-      && Number.isFinite(profileMatch.opportunity_score)
-      ? profileMatch.opportunity_score
-      : null;
-    if (!confirmedSignals.length) {
-      return {
-        level: "moderate",
-        score: publishedScore ?? Math.min(65, 50 + (matchedSignals.length - 1) * 5),
-        signals: matchedSignals.map(([key, value]) => profileSignalMessage(key, value)),
-        services,
-      };
-    }
     return {
-      level: publishedScore === null || publishedScore >= 70 ? "high" : "moderate",
-      score: publishedScore ?? Math.min(100, 70 + (matchedSignals.length - 1) * 10),
+      level: hasConfirmedSignal ? "high" : "moderate",
       signals: matchedSignals.map(([key, value]) => profileSignalMessage(key, value)),
       services,
     };
@@ -6174,6 +6209,9 @@ function contactProfileMatchOpportunity(contact: DiscoveryResult): ContactOpport
 
 function profileSignalMessage(signalKey: string, evidence: Record<string, unknown>) {
   const value = evidence.value;
+  if (signalKey === "website_quality_score") {
+    return "Website available to review.";
+  }
   if (signalKey === "website_status") {
     if (rawValueToString(value) === "not_listed") {
       return "No website is listed in the latest source profile.";

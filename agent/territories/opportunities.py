@@ -25,10 +25,7 @@ OPPORTUNITY_CRITERIA: tuple[OpportunityCriterion, ...] = (
     OpportunityCriterion(
         key="website_upgrade",
         label="Website needs improvement",
-        description=(
-            "Find businesses with a website and rank them by the current "
-            "website-quality evidence available."
-        ),
+        description="Find businesses with a recorded website to review for improvements.",
         attribute_key="website_quality_score",
     ),
 )

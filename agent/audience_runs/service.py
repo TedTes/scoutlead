@@ -495,15 +495,6 @@ class AudienceRunService:
         audience = audience or self._audience(result.audience_id)
         snapshot = result.match_snapshot or {}
         raw = snapshot.get("raw") if isinstance(snapshot.get("raw"), dict) else {}
-        profile_match = raw.get("profile_match") if isinstance(raw.get("profile_match"), dict) else {}
-        matched_signals = profile_match.get("matched_signals") or []
-        reasons = [
-            reason
-            for item in matched_signals
-            if isinstance(item, dict)
-            if (reason := _signal_reason(item)) is not None
-        ]
-        score = min(100, 80 + max(0, int(profile_match.get("confirmed_signal_count") or 0) - 1) * 5)
         contact_email = _optional_string(snapshot.get("contact_email"))
         if not preloaded:
             business = self.session.get(BusinessModel, result.business_id)
@@ -564,22 +555,12 @@ class AudienceRunService:
             verification_reason=lead.verification_reason if lead else None,
             verification_score=lead.verification_score if lead else None,
             verification_details=lead.verification_details if lead else None,
-            qualification=lead.qualification if lead else {
-                "qualified": True,
-                "fit_status": "good_fit",
-                "score": score,
-                "rationale": reasons[0] if reasons else "Matched the saved-search criteria.",
-                "positive_signals": reasons,
-                "signal_tags": [str(item.get("signal_key")) for item in matched_signals if isinstance(item, dict) and item.get("signal_key")],
-                "recommended_next_step": "Review the evidence before outreach.",
-            },
+            qualification=lead.qualification if lead else None,
             latest_outcome=lead.latest_outcome if lead else None,
             latest_outcome_at=lead.latest_outcome_at if lead else None,
             outreach_stage=lead.outreach_stage if lead else None,
             next_follow_up_at=lead.next_follow_up_at if lead else None,
             approach=lead.approach if lead else None,
-            outcome_adjustment=float(profile_match.get("outcome_adjustment") or 0.0),
-            rank_score=float(score),
             created_at=result.created_at,
             updated_at=result.updated_at,
         )
@@ -637,24 +618,3 @@ def _optional_float(value) -> float | None:
 def _optional_int(value) -> int | None:
     number = _optional_float(value)
     return int(number) if number is not None else None
-
-
-def _signal_reason(signal: dict) -> str | None:
-    key = str(signal.get("signal_key") or "")
-    value = signal.get("value")
-    if key == "website_unavailable":
-        return "No owned website was found."
-    if key == "reviews_under_15":
-        return f"The business has {int(value or 0)} public reviews."
-    if key in {
-        "no_quote_flow",
-        "no_contact_form",
-        "quote_or_booking_form_present",
-        "contact_form_present",
-        "primary_cta_present",
-        "click_to_call_present",
-    }:
-        return None
-    if key == "website_quality_score":
-        return f"The measured website quality score is {value}."
-    return f"Matched {key.replace('_', ' ')}."
