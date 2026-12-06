@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { CalendarClock, Ellipsis, ExternalLink, Plus } from "lucide-react";
+import { Ellipsis, ExternalLink, Plus } from "lucide-react";
 import type { ApiClient } from "../api/client";
 import type {
   DiscoveryResult, FollowUpInput, GeneratedOutreach, LeadDemo, LeadOutcomeChannel, LeadOutcomeRecord, LeadOutcomeValue,
@@ -19,7 +19,10 @@ export const outreachStages: Record<OutreachStage, string> = {
 // Derived by the API from the logged touches; they can be filtered on but not chosen.
 const derivedStages = new Set<OutreachStage>(["not_reached", "details_missing"]);
 const replyStages = new Set<OutreachStage>(["awaiting_reply", "no_reply"]);
-export const selectableStages = (Object.keys(outreachStages) as OutreachStage[]).filter((stage) => !derivedStages.has(stage));
+const selectableStages = (Object.keys(outreachStages) as OutreachStage[]).filter((stage) => !derivedStages.has(stage));
+const stageOutcomes: Partial<Record<OutreachStage, LeadOutcomeValue>> = {
+  awaiting_reply: "awaiting_reply", replied: "replied", call_booked: "meeting_booked", won: "won", no_reply: "no_response",
+};
 const channelLabels: Record<LeadOutcomeChannel, string> = {
   email: "Email", phone: "Call", text: "Text", instagram: "Instagram",
   visit: "Visit", contact_form: "Contact form", other: "Other",
@@ -233,7 +236,7 @@ export function ContactedOutreach({ api, lead, onChanged, demo, drafts, business
   const [lostReason, setLostReason] = useState(0);
   const [lostNote, setLostNote] = useState("");
   const [activeChannel, setActiveChannel] = useState<OutreachChannel>();
-  const [openDetails, setOpenDetails] = useState<"json" | "history">();
+  const [openDetails, setOpenDetails] = useState<"json" | "history" | "status" | "follow-up">();
   const tabId = useId();
   const moreMenu = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
@@ -296,11 +299,13 @@ export function ContactedOutreach({ api, lead, onChanged, demo, drafts, business
   };
   const changeReminder = (input: FollowUpInput) => update(() => api.changeFollowUp(leadId, input));
   const openReminder = (mode: "schedule" | "snooze") => {
+    if (moreMenu.current) moreMenu.current.open = false;
+    setOpenDetails(undefined);
     setChannel(reminder?.channel || data?.suggestion?.channel || selectedChannel);
     setDueDate(mode === "snooze" && reminder ? day.format(asUtc(reminder.due_at)) : data?.suggestion?.date || day.format(new Date()));
     setReminderMode(mode);
   };
-  const showDetails = (view: "json" | "history") => {
+  const showDetails = (view: NonNullable<typeof openDetails>) => {
     if (moreMenu.current) moreMenu.current.open = false;
     setOpenDetails(view);
   };
@@ -332,7 +337,7 @@ export function ContactedOutreach({ api, lead, onChanged, demo, drafts, business
             </button>
           ))}
         </div>
-        {businessJson || demo?.url || unassignedEvents.length ? (
+        {data || businessJson || demo?.url || unassignedEvents.length ? (
           <details className="contacted-channel-more" ref={moreMenu}
             onBlur={(event) => {
                 if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
@@ -345,6 +350,12 @@ export function ContactedOutreach({ api, lead, onChanged, demo, drafts, business
               }}>
               <summary aria-label="More lead details" title="More lead details"><Ellipsis size={18} aria-hidden /></summary>
               <div>
+                {data ? <button type="button" disabled={busy} onClick={() => showDetails("status")}>Update status</button> : null}
+                {reminder ? (
+                  <button type="button" disabled={busy} onClick={() => showDetails("follow-up")}>Manage follow-up</button>
+                ) : data && !closed ? (
+                  <button type="button" disabled={busy} onClick={() => openReminder("schedule")}>Schedule follow-up</button>
+                ) : null}
                 {unassignedEvents.length ? <button type="button" onClick={() => showDetails("history")}>Unassigned history</button> : null}
                 {businessJson ? <button type="button" onClick={() => showDetails("json")}>Business JSON</button> : null}
                 {demo?.url ? <a href={demo.url} target="_blank" rel="noreferrer" onClick={() => {
@@ -356,43 +367,6 @@ export function ContactedOutreach({ api, lead, onChanged, demo, drafts, business
       </div>
       {!data && !error ? <div className="outreach-template-status" role="status">Loading outreach…</div> : (
         <div className="outreach-history-canvas contacted-workflow">
-          <div className="contacted-status-line">
-            <label>Status<select aria-label="Outreach status" value={stage} disabled={busy || !data} onChange={(event) => {
-              const value = event.target.value as OutreachStage;
-              if (value === "lost") { setLostOpen(true); return; }
-              const outcome: Partial<Record<OutreachStage, LeadOutcomeValue>> = {
-                awaiting_reply: "awaiting_reply", replied: "replied", call_booked: "meeting_booked", won: "won", no_reply: "no_response",
-              };
-              if (outcome[value]) void update(async () => { await api.recordOutreachTouch(leadId, { outcome: outcome[value]!, channel: "other" }); });
-            }}>
-              {derivedStages.has(stage) ? <option value={stage} disabled>{outreachStages[stage]}</option> : null}
-              {selectableStages.map((key) => (
-                <option key={key} value={key} disabled={!hasOutreach && replyStages.has(key)}
-                  title={!hasOutreach && replyStages.has(key) ? "Log a sent message, voicemail or conversation first" : undefined}>
-                  {outreachStages[key]}
-                </option>
-              ))}
-            </select></label>
-          </div>
-          {(reminder || !closed) && data ? (
-            <section className="contacted-next" aria-label="Next follow-up">
-              <div><CalendarClock size={16} /><strong>Next follow-up</strong>
-                {reminder && due ? (
-                  <span className={due.overdue ? "is-overdue" : undefined}>
-                    {channelLabels[reminder.channel]} · {due.text}{due.overdue ? ` (${contactDate(reminder.due_at)})` : ""}
-                  </span>
-                ) : <span>Choose a reminder</span>}</div>
-              <div className="contacted-actions">
-                {reminder ? (
-                  <>
-                    <button type="button" className="secondary" disabled={busy} onClick={() => void changeReminder({ action: "done", reminder_id: reminder.id })}>Done</button>
-                    <button type="button" className="secondary" disabled={busy} onClick={() => openReminder("snooze")}>Snooze</button>
-                    <button type="button" className="secondary" disabled={busy} onClick={() => void changeReminder({ action: "skip", reminder_id: reminder.id })}>Skip</button>
-                  </>
-                ) : <button type="button" className="secondary" disabled={busy} onClick={() => openReminder("schedule")}>Schedule</button>}
-              </div>
-            </section>
-          ) : null}
           {error ? <p role="alert">{error}</p> : null}
           <section className="outreach-contact-log" id={`${tabId}-messages`}
             role="tabpanel" aria-labelledby={`${tabId}-${selectedChannel}`}>
@@ -437,6 +411,51 @@ export function ContactedOutreach({ api, lead, onChanged, demo, drafts, business
       {openDetails === "history" ? (
         <Modal title="Unassigned history" className="contacted-workflow" onClose={() => setOpenDetails(undefined)}>
           <ContactTimeline entries={unassignedEvents} />
+        </Modal>
+      ) : null}
+      {openDetails === "status" ? (
+        <Modal title="Update status" onClose={() => setOpenDetails(undefined)}>
+          <div className="contacted-form">
+            <p>Current status · <strong>{outreachStages[stage]}</strong></p>
+            <div className="contacted-actions">
+              {selectableStages.map((value) => (
+                <button key={value} type="button" className="secondary"
+                  disabled={busy || value === stage || (!hasOutreach && replyStages.has(value))}
+                  title={!hasOutreach && replyStages.has(value) ? "Log a sent message, voicemail or conversation first" : undefined}
+                  onClick={() => {
+                    setOpenDetails(undefined);
+                    if (value === "lost") {
+                      setLostOpen(true);
+                      return;
+                    }
+                    const outcome = stageOutcomes[value];
+                    if (outcome) void update(async () => {
+                      await api.recordOutreachTouch(leadId, { outcome, channel: "other" });
+                    });
+                  }}>
+                  {outreachStages[value]}
+                </button>
+              ))}
+            </div>
+          </div>
+        </Modal>
+      ) : null}
+      {openDetails === "follow-up" && reminder && due ? (
+        <Modal title="Manage follow-up" onClose={() => setOpenDetails(undefined)}>
+          <div className="contacted-form">
+            <p>{channelLabels[reminder.channel]} · {due.text}{due.overdue ? ` (${contactDate(reminder.due_at)})` : ""}</p>
+            <div className="contacted-actions">
+              <button type="button" className="secondary" disabled={busy} onClick={() => {
+                setOpenDetails(undefined);
+                void changeReminder({ action: "done", reminder_id: reminder.id });
+              }}>Done</button>
+              <button type="button" className="secondary" disabled={busy} onClick={() => openReminder("snooze")}>Snooze</button>
+              <button type="button" className="secondary" disabled={busy} onClick={() => {
+                setOpenDetails(undefined);
+                void changeReminder({ action: "skip", reminder_id: reminder.id });
+              }}>Skip</button>
+            </div>
+          </div>
         </Modal>
       ) : null}
       {prefill ? <OutreachTouchForm mode="log" onSave={saveTouch} fixedChannel={prefill.channel}

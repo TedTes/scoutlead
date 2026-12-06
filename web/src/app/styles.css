@@ -14280,10 +14280,7 @@ button.bulk-recipient-select:hover {
   padding: 0;
 }
 
-.contacted-status-line,
 .contacted-actions,
-.contacted-next,
-.contacted-next > div,
 .gmail-sync-card header,
 .gmail-sync-match {
   display: flex;
@@ -14315,8 +14312,7 @@ button.bulk-recipient-select:hover {
   font-style: italic;
 }
 
-.contacted-row-status .is-overdue,
-.contacted-next .is-overdue {
+.contacted-row-status .is-overdue {
   color: var(--red);
   font-weight: 650;
 }
@@ -14329,19 +14325,6 @@ button.bulk-recipient-select:hover {
 .contacted-summary-hint {
   color: var(--muted);
   font-weight: 400;
-}
-
-.contacted-status-line,
-.contacted-next {
-  margin-bottom: 12px;
-}
-
-.contacted-next {
-  justify-content: space-between;
-  padding: 12px;
-  background: var(--surface, #fff);
-  border: 1px solid var(--line, #d9dee5);
-  border-radius: 8px;
 }
 
 .contacted-workflow {
@@ -14461,8 +14444,7 @@ button.bulk-recipient-select:hover {
   gap: 12px;
 }
 
-.contacted-form label,
-.contacted-status-line label {
+.contacted-form label {
   display: grid;
   gap: 4px;
   min-width: 0;
@@ -14480,7 +14462,6 @@ button.bulk-recipient-select:hover {
 }
 
 .contacted-form :is(input, textarea, select),
-.contacted-status-line select,
 .gmail-sync-match select {
   min-width: 0;
   padding: 7px 9px;
