@@ -2024,23 +2024,6 @@ function OutreachWorkspace({
             >
               <ExternalLink size={15} />
             </a> : null}
-            {!isContactedHistory ? <button
-              className="outreach-dismiss"
-              disabled={dismissing || contextSaving || dirty || saveState === "saving"}
-              type="button"
-              onClick={() => void dismissBusiness()}
-            >
-              {dismissing ? <RotateCw className="spin" size={14} /> : <X size={14} />}
-              {dismissing ? "Dismissing…" : "Dismiss"}
-            </button> : null}
-            {!isContactedHistory ? <button
-              className="outreach-mark-contacted"
-              disabled={dirty || contextDirty || saveState === "saving"}
-              type="button"
-              onClick={() => setMarkFormOpen(true)}
-            >
-              <Check size={14} />Mark contacted
-            </button> : null}
             <button aria-label="Close outreach" title="Close" type="button" onClick={closeWorkspace}><X size={17} /></button>
           </div>
         </header>
@@ -2200,6 +2183,27 @@ function OutreachWorkspace({
             </div>
           </div>
         )}
+        {!isContactedHistory ? (
+          <footer className="drawer-footer drawer-action-footer">
+            <div className="drawer-footer-secondary">
+              <button
+                disabled={dismissing || contextSaving || dirty || saveState === "saving"}
+                type="button"
+                onClick={() => void dismissBusiness()}
+              >
+                {dismissing ? "Dismissing…" : "Dismiss"}
+              </button>
+            </div>
+            <button
+              className="drawer-primary-action"
+              disabled={dismissing || dirty || contextDirty || saveState === "saving"}
+              type="button"
+              onClick={() => setMarkFormOpen(true)}
+            >
+              Contacted
+            </button>
+          </footer>
+        ) : null}
       </aside>
     </div>
   );

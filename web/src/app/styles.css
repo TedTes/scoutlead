@@ -14018,6 +14018,10 @@ button.bulk-recipient-select:hover {
   background: var(--panel);
 }
 
+.outreach-workspace > .drawer-action-footer {
+  flex-shrink: 0;
+}
+
 .outreach-workspace-header {
   align-items: center;
   background: var(--panel);
@@ -14130,45 +14134,6 @@ button.bulk-recipient-select:hover {
   gap: 6px;
   padding: 0 10px;
   width: auto;
-}
-
-.outreach-header-actions > .outreach-mark-contacted {
-  background: #18211f;
-  color: #fff;
-  flex-basis: auto;
-  gap: 6px;
-  padding: 0 11px;
-  width: auto;
-}
-
-.outreach-header-actions > .outreach-dismiss {
-  background: #fff;
-  border-color: #efc5c5;
-  color: #b42318;
-  flex-basis: auto;
-  gap: 6px;
-  padding: 0 11px;
-  width: auto;
-}
-
-.outreach-header-actions > .outreach-dismiss:hover {
-  background: #fff4f2;
-  color: #912018;
-}
-
-.outreach-header-actions > .outreach-dismiss:disabled {
-  cursor: not-allowed;
-  opacity: 0.55;
-}
-
-.outreach-header-actions > .outreach-mark-contacted:hover {
-  background: #26332f;
-  color: #fff;
-}
-
-.outreach-header-actions > .outreach-mark-contacted:disabled {
-  cursor: not-allowed;
-  opacity: 0.55;
 }
 
 .outreach-contact-log {
