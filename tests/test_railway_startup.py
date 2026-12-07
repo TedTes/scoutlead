@@ -69,6 +69,9 @@ def test_railway_services_use_dedicated_runtime_images() -> None:
 
     assert "playwright install" not in api_dockerfile
     assert "playwright install --with-deps chromium" in worker_dockerfile
+    apt_install = worker_dockerfile.index("apt-get install -y --no-install-recommends libatomic1")
+    assert apt_install < worker_dockerfile.index("python -m playwright install")
+    assert "AUTO_CREATE_TABLES=false" in worker_dockerfile
     assert "[website-capture]" in worker_dockerfile
     assert "FROM node:24-slim" in web_dockerfile
 

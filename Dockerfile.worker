@@ -4,6 +4,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONPATH=/app/agent \
     PYTHONUNBUFFERED=1 \
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
+    AUTO_CREATE_TABLES=false \
     SCOUTLEAD_SERVICE=worker
 
 WORKDIR /app
@@ -13,7 +14,10 @@ COPY agent ./agent
 COPY data/seeds/canonical-trade-catalog.json ./data/seeds/canonical-trade-catalog.json
 COPY scripts/start_railway_service.py ./scripts/start_railway_service.py
 
-RUN python -m pip install --no-cache-dir --upgrade pip \
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && python -m pip install --no-cache-dir --upgrade pip \
     && python -m pip install --no-cache-dir ".[website-capture]" \
     && python -m playwright install --with-deps chromium
 
