@@ -17,4 +17,15 @@ RUN python -m pip install --no-cache-dir --upgrade pip \
     && python -m pip install --no-cache-dir ".[website-capture]" \
     && python -m playwright install --with-deps chromium
 
+RUN python - <<'PY'
+from playwright.sync_api import sync_playwright
+
+with sync_playwright() as playwright:
+    browser = playwright.chromium.launch()
+    page = browser.new_page()
+    page.set_content("<h1>ScoutLead browser check</h1>")
+    assert page.screenshot()
+    browser.close()
+PY
+
 CMD ["python", "scripts/start_railway_service.py"]

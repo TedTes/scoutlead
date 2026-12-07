@@ -231,7 +231,15 @@ jobs:
         if: steps.changes.outputs.backend == 'true'
         timeout-minutes: 20
         run: |
-          python scripts/railway_up_ci.py railway up \
+          # Make the worker Dockerfile the default for this upload as well as
+          # keeping its configured path. A service-config failure must not
+          # silently build the worker with the shared image.
+          worker_context="$(mktemp -d)"
+          trap 'rm -rf "$worker_context"' EXIT
+          git archive HEAD | tar -x -C "$worker_context"
+          cp "$worker_context/Dockerfile.worker" "$worker_context/Dockerfile"
+          python scripts/railway_up_ci.py railway up "$worker_context" \
+            --path-as-root \
             --project "$RAILWAY_PROJECT_ID" \
             --environment "$RAILWAY_ENVIRONMENT" \
             --service "$RAILWAY_WORKER_SERVICE" \
