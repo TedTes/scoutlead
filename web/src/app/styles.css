@@ -11747,6 +11747,248 @@ body.is-resizing-navigation .rail {
   margin: 7px 0 0;
 }
 
+/* Website scorecard (rubric v1): summary first, detail rows to check further. */
+.website-scorecard {
+  border-top: 1px solid var(--line);
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+  padding-top: 12px;
+}
+
+.website-scorecard-summary {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.website-scorecard-summary small,
+.website-scorecard-summary dt {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  margin: 0;
+  text-transform: uppercase;
+}
+
+.website-scorecard-summary strong {
+  display: block;
+  font-size: 28px;
+  line-height: 1.1;
+}
+
+.website-scorecard-summary strong span {
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.website-scorecard-summary dl {
+  display: flex;
+  gap: 16px;
+  margin: 0;
+}
+
+.website-scorecard-summary dd {
+  font-size: 15px;
+  font-weight: 600;
+  margin: 2px 0 0;
+}
+
+.lead-evaluation-detail .website-scorecard ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.website-scorecard-categories {
+  display: grid;
+  gap: 6px;
+}
+
+.website-scorecard-categories li {
+  align-items: center;
+  display: grid;
+  gap: 10px;
+  grid-template-columns: 150px 1fr 48px;
+}
+
+.website-scorecard-categories meter {
+  height: 8px;
+  width: 100%;
+}
+
+.website-scorecard-categories em {
+  color: var(--muted);
+  font-size: 12px;
+  grid-column: span 2;
+}
+
+.website-scorecard-categories b {
+  font-size: 12px;
+  text-align: right;
+}
+
+.website-scorecard-facts h4 {
+  font-size: 13px;
+  margin: 0 0 6px;
+}
+
+.website-scorecard-facts li {
+  border-left: 3px solid var(--red-line);
+  margin-bottom: 6px;
+  padding-left: 8px;
+}
+
+.website-scorecard-facts li > span {
+  color: var(--red);
+  font-size: 12px;
+}
+
+.lead-evaluation-detail .website-scorecard-facts small {
+  margin: 2px 0 0;
+}
+
+.website-scorecard-category {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.website-scorecard-category summary {
+  cursor: pointer;
+  display: flex;
+  font-weight: 600;
+  justify-content: space-between;
+  padding: 8px 10px;
+}
+
+.website-scorecard-category summary span {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.website-check {
+  border-top: 1px solid var(--line);
+  padding: 8px 10px;
+}
+
+.website-check-head {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+}
+
+.website-check-head strong {
+  flex: 1;
+}
+
+.website-check-id {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  min-width: 26px;
+}
+
+.website-check-value {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 8px;
+}
+
+.website-check-value.is-pass { background: var(--green-bg); border-color: var(--green-line); color: #087346; }
+.website-check-value.is-partial { background: var(--amber-bg); border-color: var(--amber-line); color: var(--amber); }
+.website-check-value.is-fail { background: var(--red-bg); border-color: var(--red-line); color: var(--red); }
+.website-check-value.is-unknown { color: var(--muted); }
+
+.website-check-points {
+  color: var(--muted);
+  font-size: 12px;
+  min-width: 42px;
+  text-align: right;
+}
+
+.lead-evaluation-detail .website-check p {
+  margin: 4px 0 2px 34px;
+}
+
+.lead-evaluation-detail .website-check small {
+  margin: 0 0 0 34px;
+}
+
+.lead-evaluation-detail .website-scorecard-meta {
+  margin: 0;
+}
+
+.lead-evaluation-stale {
+  background: var(--amber-bg);
+  border: 1px solid var(--amber-line);
+  border-radius: 6px;
+  margin-top: 8px;
+  padding: 8px 10px;
+}
+
+.lead-evaluation-detail .lead-evaluation-stale p {
+  margin: 0 0 6px;
+}
+
+.lead-evaluation-stale .dialog-actions {
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.lead-evaluation-detail .lead-evaluation-status {
+  color: var(--muted);
+}
+
+.lead-evaluation-basis h4 {
+  font-size: 13px;
+  margin: 10px 0 6px;
+}
+
+.lead-evaluation-detail .lead-evaluation-basis ul {
+  list-style: none;
+  padding: 0;
+}
+
+.lead-evaluation-basis li {
+  border-left: 3px solid var(--line-strong);
+  margin-bottom: 6px;
+  padding-left: 8px;
+}
+
+.lead-evaluation-basis li .website-check-value {
+  margin-left: 6px;
+}
+
+.lead-evaluation-detail .lead-evaluation-basis small {
+  margin: 2px 0 0;
+}
+
+.website-check-actions {
+  display: flex;
+  gap: 12px;
+  margin: 4px 0 0 34px;
+}
+
+.website-check-correction {
+  display: grid;
+  gap: 6px;
+  margin: 6px 0 0 34px;
+}
+
+.website-check-correction select,
+.website-check-correction textarea {
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 6px;
+}
+
 .results-header-action[data-tooltip]::after {
   background: var(--black);
   border-radius: 6px;

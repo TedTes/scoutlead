@@ -32,7 +32,15 @@ import type { CSSProperties, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AudienceProfileScreen } from "./AudienceProfileScreen";
 import { DemoVisitActivity, LeadDemoPanel, LeadVettingReview } from "../components/LeadDemoPanel";
-import { evaluationKey, LeadEvaluationBadge, LeadEvaluationDetail, LeadEvaluationDialog, useLeadEvaluations } from "../components/LeadEvaluation";
+import {
+  evaluationKey,
+  LeadEvaluationBadge,
+  LeadEvaluationDetail,
+  LeadEvaluationDialog,
+  useLeadEvaluations,
+  type CheckOverrideHandler,
+  type RejudgeHandlers,
+} from "../components/LeadEvaluation";
 import { AICostEstimate } from "../components/AICostEstimate";
 import { ContactedOutreach, OutreachTouchForm, contactDate, followUpDue, outreachStages } from "../components/ContactedOutreach";
 import { searchIntentFromRun } from "../components/SearchIntentChips";
@@ -1117,6 +1125,19 @@ export function ResultsScreen({
             contact={detailContact}
             evaluationEnabled={workflowView === "inbox"}
             evaluation={workflowView === "inbox" ? evaluations[evaluationKey(detailContact)] : undefined}
+            onOverrideCheck={workflowView === "inbox" ? async (checkId, value, evidence) => {
+              await territoryApi.overrideLeadEvaluationCheck({
+                key: evaluationKey(detailContact), check_id: checkId, value, evidence,
+              });
+              setEvaluationRevision((current) => current + 1);
+            } : undefined}
+            rejudge={workflowView === "inbox" ? {
+              estimate: () => territoryApi.estimateLeadEvaluationRejudge(evaluationKey(detailContact)),
+              start: async (confirmation) => {
+                await territoryApi.startLeadEvaluationRejudge(evaluationKey(detailContact), confirmation);
+                setEvaluationRevision((current) => current + 1);
+              },
+            } : undefined}
             dismissedView={workflowView === "dismissed"}
             persistent={desktopSplitView}
             message={selectedMessage}
@@ -4346,7 +4367,9 @@ function ContactDrawer({
   onQualifyLead,
   onMarkMessageReplied,
   onGenerateApproach,
+  onOverrideCheck,
   onRecordOutcome,
+  rejudge,
   onSendMessage,
   onUpdateContactPolicy,
   onUpdateLead,
@@ -4366,7 +4389,9 @@ function ContactDrawer({
   onQualifyLead?: (leadId: string) => Promise<void>;
   onMarkMessageReplied: (messageId: string, body?: string) => Promise<void>;
   onGenerateApproach?: (leadId: string) => Promise<void>;
+  onOverrideCheck?: CheckOverrideHandler;
   onRecordOutcome?: (leadId: string, outcome: LeadOutcomeValue) => Promise<void>;
+  rejudge?: RejudgeHandlers;
   onSendMessage: (messageId: string) => Promise<void>;
   onUpdateContactPolicy: (leadId: string, update: LeadContactPolicyInput) => Promise<void>;
   onUpdateLead: (leadId: string, update: LeadUpdateInput) => Promise<void>;
@@ -4386,9 +4411,8 @@ function ContactDrawer({
   const [draftBody, setDraftBody] = useState("");
   const [savingDraft, setSavingDraft] = useState(false);
   const [selectedTab, setActiveTab] = useState<DrawerTab | null>(null);
-  const showEvaluationTab = evaluationEnabled
-    && evaluation?.status === "completed"
-    && Boolean(evaluation.review?.verdict);
+  // A lead keeps its Evaluation tab while corrected findings are being re-reviewed.
+  const showEvaluationTab = evaluationEnabled && Boolean(evaluation?.review?.verdict);
   const activeTab = selectedTab === "evaluation" && !showEvaluationTab
     ? "overview"
     : selectedTab || (showEvaluationTab ? "evaluation" : "overview");
@@ -4832,7 +4856,7 @@ function ContactDrawer({
             ) : null}
 
             <div className="drawer-body">
-              {activeTab === "evaluation" ? <LeadEvaluationDetail evaluation={evaluation} /> : null}
+              {activeTab === "evaluation" ? <LeadEvaluationDetail evaluation={evaluation} onOverrideCheck={onOverrideCheck} rejudge={rejudge} /> : null}
               {activeTab === "attributes" ? <BusinessAttributes contact={contact} /> : null}
               {activeTab === "overview" ? (
                 <>

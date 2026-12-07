@@ -317,6 +317,63 @@ export type LeadEvaluationEstimate = {
   confirmation: string;
 };
 
+export type WebsiteCheckValue = "pass" | "partial" | "fail" | "unknown";
+
+export type WebsiteCheck = {
+  id: string;
+  category: string;
+  label: string;
+  points: number;
+  rule: { pass: string; partial: string | null; fail: string };
+  value: WebsiteCheckValue;
+  evidence: string | null;
+  source: "code" | "llm";
+  reason: string | null;
+  inspected: string | null;
+  override?: { value: WebsiteCheckValue; evidence: string | null; by: string | null; at: string };
+};
+
+export type WebsiteFindingCited = {
+  id: string;
+  check: string;
+  result: WebsiteCheckValue;
+  evidence: string | null;
+  inspected: string | null;
+  source: string | null;
+};
+
+export type RejudgeEstimate = {
+  model: string;
+  label: string | null;
+  estimated_micros: number;
+  confirmation: string;
+};
+
+export type WebsiteScorecard = {
+  rubric_version: string;
+  captured_at: string | null;
+  page_urls: string[];
+  checks: WebsiteCheck[];
+  summary: {
+    site_score: number | null;
+    coverage: number;
+    average: number | null;
+    opportunity: number | null;
+    unknown_count: number;
+    categories: {
+      key: string;
+      label: string;
+      weight: number;
+      known_points: number;
+      earned_points: number;
+      score: number | null;
+      percent: number | null;
+      enough_data: boolean;
+    }[];
+    email_facts: { id: string; label: string; value: WebsiteCheckValue; points_lost: number; evidence: string }[];
+  };
+};
+
 export type LeadEvaluation = {
   status: "queued" | "running" | "completed" | "failed" | "dead_letter" | "canceled";
   error?: string | null;
@@ -332,6 +389,10 @@ export type LeadEvaluation = {
       source_url: string | null;
       observed_at: string;
     }[];
+    rubric_version?: string;
+    verdict_stale?: boolean;
+    findings_cited?: WebsiteFindingCited[];
+    scorecard?: WebsiteScorecard | null;
   } | null;
 };
 
