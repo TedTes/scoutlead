@@ -11747,7 +11747,52 @@ body.is-resizing-navigation .rail {
   margin: 7px 0 0;
 }
 
-/* Website scorecard (rubric v1): summary first, detail rows to check further. */
+/* Website evaluation */
+.lead-evaluation-attributes {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.lead-attributes-header {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: space-between;
+}
+
+.lead-attributes-header h3,
+.lead-evaluation-attributes .lead-evaluation-empty {
+  margin: 0;
+}
+
+.lead-attributes-header h3 {
+  font-size: 14px;
+}
+
+.lead-evaluation-attributes ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.lead-evaluation-attributes small {
+  color: var(--muted);
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.lead-evaluation-attributes .lead-evaluation-badge {
+  justify-self: start;
+}
+
+.lead-stored-attributes .drawer-business-attributes {
+  border: 0;
+  border-radius: 0;
+  margin: 0;
+}
+
 .website-scorecard {
   border-top: 1px solid var(--line);
   display: grid;
@@ -11858,17 +11903,32 @@ body.is-resizing-navigation .rail {
 }
 
 .website-scorecard-category summary {
+  align-items: center;
   cursor: pointer;
   display: flex;
   font-weight: 600;
-  justify-content: space-between;
+  gap: 8px;
   padding: 8px 10px;
+}
+
+.website-scorecard-category summary::before {
+  border-bottom: 1px solid currentColor;
+  border-right: 1px solid currentColor;
+  content: "";
+  flex: 0 0 6px;
+  height: 6px;
+  transform: rotate(-45deg);
+}
+
+.website-scorecard-category[open] > summary::before {
+  transform: rotate(45deg);
 }
 
 .website-scorecard-category summary span {
   color: var(--muted);
   font-size: 12px;
   font-weight: 500;
+  margin-left: auto;
 }
 
 .website-check {
@@ -11886,13 +11946,6 @@ body.is-resizing-navigation .rail {
   flex: 1;
 }
 
-.website-check-id {
-  color: var(--muted);
-  font-family: var(--mono);
-  font-size: 11px;
-  min-width: 26px;
-}
-
 .website-check-value {
   border: 1px solid var(--line);
   border-radius: 999px;
@@ -11906,19 +11959,12 @@ body.is-resizing-navigation .rail {
 .website-check-value.is-fail { background: var(--red-bg); border-color: var(--red-line); color: var(--red); }
 .website-check-value.is-unknown { color: var(--muted); }
 
-.website-check-points {
-  color: var(--muted);
-  font-size: 12px;
-  min-width: 42px;
-  text-align: right;
+.website-check p {
+  margin: 4px 0 2px;
 }
 
-.lead-evaluation-detail .website-check p {
-  margin: 4px 0 2px 34px;
-}
-
-.lead-evaluation-detail .website-check small {
-  margin: 0 0 0 34px;
+.website-check small {
+  margin: 3px 0 0;
 }
 
 .lead-evaluation-detail .website-scorecard-meta {
@@ -11973,13 +12019,13 @@ body.is-resizing-navigation .rail {
 .website-check-actions {
   display: flex;
   gap: 12px;
-  margin: 4px 0 0 34px;
+  margin: 4px 0 0;
 }
 
 .website-check-correction {
   display: grid;
   gap: 6px;
-  margin: 6px 0 0 34px;
+  margin: 6px 0 0;
 }
 
 .website-check-correction select,

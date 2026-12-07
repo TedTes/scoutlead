@@ -319,6 +319,15 @@ export type LeadEvaluationEstimate = {
 
 export type WebsiteCheckValue = "pass" | "partial" | "fail" | "unknown";
 
+export type WebsiteEvaluationRubric = {
+  rubric_version: string;
+  categories: {
+    key: string;
+    label: string;
+    checks: { id: string; label: string; pass_rule: string }[];
+  }[];
+};
+
 export type WebsiteCheck = {
   id: string;
   category: string;

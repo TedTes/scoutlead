@@ -9,6 +9,7 @@ import type {
   RejudgeEstimate,
   WebsiteCheck,
   WebsiteCheckValue,
+  WebsiteEvaluationRubric,
   WebsiteScorecard,
 } from "../types/domain";
 import { formatAIUsd } from "./AICostEstimate";
@@ -86,9 +87,9 @@ export type RejudgeHandlers = {
   start: (confirmation: string) => Promise<void>;
 };
 
-export function LeadEvaluationDetail({ evaluation, onOverrideCheck, rejudge }: {
+export function LeadEvaluationDetail({ evaluation, onShowAttributes, rejudge }: {
   evaluation?: LeadEvaluation;
-  onOverrideCheck?: CheckOverrideHandler;
+  onShowAttributes: () => void;
   rejudge?: RejudgeHandlers;
 }) {
   if (!evaluation) {
@@ -146,10 +147,10 @@ export function LeadEvaluationDetail({ evaluation, onOverrideCheck, rejudge }: {
             </ul>
           ) : null}
           {review.scorecard ? (
-            <WebsiteScorecardView
-              scorecard={review.scorecard}
-              onOverrideCheck={busy ? undefined : onOverrideCheck}
-            />
+            <>
+              <WebsiteScoreSummary scorecard={review.scorecard} />
+              <button type="button" className="secondary" onClick={onShowAttributes}>View website findings</button>
+            </>
           ) : null}
         </>
       ) : busy ? null : (
@@ -281,13 +282,85 @@ export function LeadEvaluationDialog({ api, selected, loadScope, onClose, onQueu
   );
 }
 
+export function LeadEvaluationAttributes({
+  api, websiteUrl, evaluation, onEvaluate, onOverrideCheck,
+}: {
+  api: ApiClient;
+  websiteUrl?: string | null;
+  evaluation?: LeadEvaluation;
+  onEvaluate?: () => void;
+  onOverrideCheck?: CheckOverrideHandler;
+}) {
+  const scorecard = evaluation?.review?.scorecard;
+  const busy = evaluation?.status === "queued" || evaluation?.status === "running";
+  const needsRubric = Boolean(websiteUrl && !scorecard);
+  const [rubric, setRubric] = useState<WebsiteEvaluationRubric | null>(null);
+  const [rubricError, setRubricError] = useState(false);
+  const [revision, setRevision] = useState(0);
+
+  useEffect(() => {
+    if (!needsRubric || rubric) return;
+    let canceled = false;
+    api.getWebsiteEvaluationRubric().then(
+      (result) => { if (!canceled) setRubric(result); },
+      () => { if (!canceled) setRubricError(true); },
+    );
+    return () => { canceled = true; };
+  }, [api, needsRubric, revision, rubric]);
+
+  const canEvaluate = !busy && (!evaluation?.review?.rubric_version
+    || evaluation.review.verdict === "insufficient_evidence");
+  return (
+    <section className="lead-evaluation-attributes" aria-label="Website evaluation attributes">
+      <header className="lead-attributes-header">
+        <h3>Website checks</h3>
+        {canEvaluate && onEvaluate ? (
+          <button type="button" className="secondary" onClick={onEvaluate}>Evaluate this lead</button>
+        ) : null}
+      </header>
+      {busy && evaluation ? <LeadEvaluationBadge evaluation={evaluation} /> : null}
+      {scorecard ? (
+        <WebsiteFindingsView scorecard={scorecard} onOverrideCheck={busy ? undefined : onOverrideCheck} />
+      ) : !websiteUrl ? (
+        <p className="lead-evaluation-empty">No website URL is on file. Evaluation uses the available business evidence.</p>
+      ) : rubric ? (
+        <>
+          <p className="lead-evaluation-empty">Findings appear here after evaluation.</p>
+          {rubric.categories.map((category, index) => (
+            <details key={category.key} className="website-scorecard-category" open={index === 0 || undefined}>
+              <summary>{category.label}</summary>
+              <ul>
+                {category.checks.map((check) => (
+                  <li key={check.id} className="website-check">
+                    <strong>{check.label}</strong>
+                    <small>{check.pass_rule}</small>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ))}
+        </>
+      ) : rubricError ? (
+        <p className="lead-evaluation-empty" role="alert">
+          Website checks couldn’t be loaded.{" "}
+          <button type="button" className="secondary" onClick={() => {
+            setRubricError(false);
+            setRevision((value) => value + 1);
+          }}>Retry</button>
+        </p>
+      ) : (
+        <p className="lead-evaluation-empty" role="status">Loading website checks…</p>
+      )}
+    </section>
+  );
+}
+
 const VALUE_LABELS: Record<WebsiteCheckValue, string> = {
   pass: "Pass",
   partial: "Partial",
   fail: "Fail",
   unknown: "Unknown",
 };
-const VALUE_FACTOR: Record<WebsiteCheckValue, number | null> = { pass: 1, partial: 0.5, fail: 0, unknown: null };
 
 function effectiveValue(check: WebsiteCheck): WebsiteCheckValue {
   return check.override?.value || check.value;
@@ -297,13 +370,10 @@ function formatPoints(value: number) {
   return Number.isInteger(value) ? String(value) : value.toFixed(1);
 }
 
-export function WebsiteScorecardView({ scorecard, onOverrideCheck }: {
-  scorecard: WebsiteScorecard;
-  onOverrideCheck?: CheckOverrideHandler;
-}) {
+function WebsiteScoreSummary({ scorecard }: { scorecard: WebsiteScorecard }) {
   const { summary } = scorecard;
   return (
-    <section className="website-scorecard" aria-label="Website findings">
+    <section className="website-scorecard" aria-label="Website score summary">
       <header className="website-scorecard-summary">
         <div>
           <small>Website score</small>
@@ -348,26 +418,38 @@ export function WebsiteScorecardView({ scorecard, onOverrideCheck }: {
           </ul>
         </div>
       ) : null}
-
-      {summary.categories.map((category) => (
-        <details key={category.key} className="website-scorecard-category">
-          <summary>
-            {category.label}
-            <span>{category.known_points}/{category.weight} pts known</span>
-          </summary>
-          <ul>
-            {scorecard.checks.filter((check) => check.category === category.key).map((check) => (
-              <WebsiteCheckRow key={check.id} check={check} onOverrideCheck={onOverrideCheck} />
-            ))}
-          </ul>
-        </details>
-      ))}
-      <small className="website-scorecard-meta">
-        Rubric {scorecard.rubric_version}
-        {scorecard.captured_at ? ` · captured ${new Date(scorecard.captured_at).toLocaleDateString()}` : ""}
-        {" · unknown findings are left out of the score"}
-      </small>
     </section>
+  );
+}
+
+function WebsiteFindingsView({ scorecard, onOverrideCheck }: {
+  scorecard: WebsiteScorecard;
+  onOverrideCheck?: CheckOverrideHandler;
+}) {
+  return (
+    <>
+      {scorecard.summary.categories.map((category, index) => {
+        const checks = scorecard.checks.filter((check) => check.category === category.key);
+        const observed = checks.filter((check) => effectiveValue(check) !== "unknown").length;
+        return (
+          <details key={category.key} className="website-scorecard-category" open={index === 0 || undefined}>
+            <summary>
+              {category.label}
+              <span>{observed}/{checks.length} assessed</span>
+            </summary>
+            <ul>
+              {checks.map((check) => (
+                <WebsiteCheckRow key={check.id} check={check} onOverrideCheck={onOverrideCheck} />
+              ))}
+            </ul>
+          </details>
+        );
+      })}
+      <small className="website-scorecard-meta">
+        {scorecard.captured_at ? `Captured ${new Date(scorecard.captured_at).toLocaleDateString()} · ` : ""}
+        Checklist {scorecard.rubric_version}
+      </small>
+    </>
   );
 }
 
@@ -376,7 +458,6 @@ function WebsiteCheckRow({ check, onOverrideCheck }: { check: WebsiteCheck; onOv
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const value = effectiveValue(check);
-  const factor = VALUE_FACTOR[value];
   const needsEvidence = draft !== null && draft.value !== "unknown";
 
   const save = async (nextValue: WebsiteCheckValue | null, evidence: string | null) => {
@@ -396,12 +477,8 @@ function WebsiteCheckRow({ check, onOverrideCheck }: { check: WebsiteCheck; onOv
   return (
     <li className={`website-check is-${value}`}>
       <div className="website-check-head">
-        <span className="website-check-id">{check.id}</span>
         <strong>{check.label}</strong>
         <span className={`website-check-value is-${value}`}>{VALUE_LABELS[value]}</span>
-        <span className="website-check-points">
-          {factor == null ? "–" : formatPoints(check.points * factor)}/{check.points}
-        </span>
       </div>
       {check.override ? (
         <>

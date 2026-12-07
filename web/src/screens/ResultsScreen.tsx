@@ -30,10 +30,12 @@ import {
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { createPortal } from "react-dom";
+import type { ApiClient } from "../api/client";
 import { AudienceProfileScreen } from "./AudienceProfileScreen";
 import { DemoVisitActivity, LeadDemoPanel, LeadVettingReview } from "../components/LeadDemoPanel";
 import {
   evaluationKey,
+  LeadEvaluationAttributes,
   LeadEvaluationBadge,
   LeadEvaluationDetail,
   LeadEvaluationDialog,
@@ -1121,10 +1123,15 @@ export function ResultsScreen({
           />
         ) : detailContact ? (
           <ContactDrawer
+            api={territoryApi}
             audiences={territories.filter((territory) => territory.product_id === detailContact.product_id)}
             contact={detailContact}
             evaluationEnabled={workflowView === "inbox"}
             evaluation={workflowView === "inbox" ? evaluations[evaluationKey(detailContact)] : undefined}
+            onEvaluate={workflowView === "inbox" ? () => setEvaluationDialog({
+              selected: true,
+              loadScope: async () => ({ lead_ids: [detailContact.id] }),
+            }) : undefined}
             onOverrideCheck={workflowView === "inbox" ? async (checkId, value, evidence) => {
               await territoryApi.overrideLeadEvaluationCheck({
                 key: evaluationKey(detailContact), check_id: checkId, value, evidence,
@@ -4353,6 +4360,7 @@ function BusinessAttributes({ contact }: { contact: DiscoveryResult }) {
 }
 
 function ContactDrawer({
+  api,
   audiences,
   contact,
   dismissedView = false,
@@ -4367,6 +4375,7 @@ function ContactDrawer({
   onQualifyLead,
   onMarkMessageReplied,
   onGenerateApproach,
+  onEvaluate,
   onOverrideCheck,
   onRecordOutcome,
   rejudge,
@@ -4375,6 +4384,7 @@ function ContactDrawer({
   onUpdateLead,
   onUpdateMessage,
 }: {
+  api: ApiClient;
   audiences: Territory[];
   contact: DiscoveryResult;
   dismissedView?: boolean;
@@ -4389,6 +4399,7 @@ function ContactDrawer({
   onQualifyLead?: (leadId: string) => Promise<void>;
   onMarkMessageReplied: (messageId: string, body?: string) => Promise<void>;
   onGenerateApproach?: (leadId: string) => Promise<void>;
+  onEvaluate?: () => void;
   onOverrideCheck?: CheckOverrideHandler;
   onRecordOutcome?: (leadId: string, outcome: LeadOutcomeValue) => Promise<void>;
   rejudge?: RejudgeHandlers;
@@ -4856,8 +4867,24 @@ function ContactDrawer({
             ) : null}
 
             <div className="drawer-body">
-              {activeTab === "evaluation" ? <LeadEvaluationDetail evaluation={evaluation} onOverrideCheck={onOverrideCheck} rejudge={rejudge} /> : null}
-              {activeTab === "attributes" ? <BusinessAttributes contact={contact} /> : null}
+              {activeTab === "evaluation" ? (
+                <LeadEvaluationDetail evaluation={evaluation} onShowAttributes={() => setActiveTab("attributes")} rejudge={rejudge} />
+              ) : null}
+              {activeTab === "attributes" ? (
+                <>
+                  <LeadEvaluationAttributes
+                    api={api}
+                    websiteUrl={contact.website_url}
+                    evaluation={evaluation}
+                    onEvaluate={onEvaluate}
+                    onOverrideCheck={onOverrideCheck}
+                  />
+                  <details className="website-scorecard-category lead-stored-attributes">
+                    <summary>Stored business data</summary>
+                    <BusinessAttributes contact={contact} />
+                  </details>
+                </>
+              ) : null}
               {activeTab === "overview" ? (
                 <>
                   <section className="drawer-opportunity-panel">
