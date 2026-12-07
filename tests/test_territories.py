@@ -61,7 +61,15 @@ from territories.refill import enqueue_refill_if_depleted
 from territories.scheduler import enqueue_due_territories
 from territories.source_expansion import enqueue_profile_source_expansion
 from leads.repository import LeadRepository
-from leads.evaluation import EvaluationScope, EvaluationStart, LeadEvaluationService, evaluate_lead
+from leads.evaluation import (
+    CheckOverride,
+    EvaluationScope,
+    EvaluationStart,
+    LeadEvaluationService,
+    RejudgeRequest,
+    RejudgeStart,
+    evaluate_lead,
+)
 from website_capture.contracts import ViewportCapture, WebsiteCaptureResult
 from leads.workspace import WorkspaceLeadService
 from leads.schemas import (
@@ -3415,16 +3423,17 @@ def test_evaluation_uses_the_workspace_inbox_and_reuses_existing_jobs() -> None:
 
 
 @pytest.mark.parametrize(
-    ("website_status", "model_verdict", "citation"),
+    ("website_status", "model_verdict", "citation", "expected_verdict"),
     [
-        ("missing", "qualified", "website_status"),
-        ("not_listed", "medium_fit", "website_status"),
-        ("missing", "qualified", "invented_key"),
-        (None, "insufficient_evidence", None),
+        ("missing", "qualified", "website_status", "qualified"),
+        ("not_listed", "medium_fit", "website_status", "medium_fit"),
+        ("not_listed", "qualified", "website_status", "insufficient_evidence"),
+        ("missing", "qualified", "invented_key", None),
+        (None, "insufficient_evidence", None, "insufficient_evidence"),
     ],
 )
 def test_evaluation_persists_evidence_without_changing_lead_workflow(
-    website_status, model_verdict, citation,
+    website_status, model_verdict, citation, expected_verdict,
 ) -> None:
     with _session_factory()() as session:
         workspace = "workspace:first"
@@ -3473,7 +3482,7 @@ def test_evaluation_persists_evidence_without_changing_lead_workflow(
 
         saved = service.status([f"business:{lead.business_id}"])[f"business:{lead.business_id}"]
         assert saved["status"] == "completed"
-        assert saved["review"]["verdict"] == model_verdict
+        assert saved["review"]["verdict"] == expected_verdict
         assert saved["review"]["model"] == "test"
         assert len(calls) == 1
         if citation:
@@ -3481,11 +3490,21 @@ def test_evaluation_persists_evidence_without_changing_lead_workflow(
         workspace_leads = WorkspaceLeadService(session, workspace_id=workspace)
         assert workspace_leads.page(view="inbox").items[0].id == lead.id
         assert workspace_leads.counts().shortlisted == 0
-        assert service.prepare(EvaluationScope(), ai)[0]["pending"] == 0
+        pending, _ = service.prepare(EvaluationScope(), ai)
+        assert pending["pending"] == (1 if expected_verdict == "insufficient_evidence" else 0)
 
 
-@pytest.mark.parametrize("capture_available", [True, False])
-def test_evaluation_calls_the_model_for_a_website_without_stored_quality(monkeypatch, capture_available):
+@pytest.mark.parametrize(
+    ("capture_available", "finding_value", "expected_verdict"),
+    [
+        (True, "fail", "qualified"),
+        (True, "pass", "insufficient_evidence"),
+        (False, None, "insufficient_evidence"),
+    ],
+)
+def test_evaluation_requires_findings_to_support_a_website_opportunity(
+    monkeypatch, capture_available, finding_value, expected_verdict,
+):
     with _session_factory()() as session:
         workspace = "workspace:first"
         offer = _offer(session, workspace_id=workspace)
@@ -3522,20 +3541,32 @@ def test_evaluation_calls_the_model_for_a_website_without_stored_quality(monkeyp
                 viewports=[ViewportCapture("desktop", 1440, 1000, b"image", {"status_code": 200})],
             )
 
-        def generate_object(*, response_model, context, images=(), **_kwargs):
-            calls.append(context)
-            if capture_available:
-                assert images == (b"image",)
-                assert context["website_capture"] == "screenshots_attached"
-                return response_model(
-                    verdict="qualified", reason="The homepage preview shows a specific improvement.",
-                    evidence_keys=["desktop_screenshot"],
+        def generate_object(*, task, response_model, context, images=(), **_kwargs):
+            calls.append(task)
+            if task == "website_findings":
+                # Step 1 sees the screenshots and fills the judgment checks.
+                assert capture_available and images == (b"image",)
+                details = (
+                    "Hero image is a stock photo." if finding_value == "fail" else "Five original project photos."
                 )
+                return response_model(checks=[
+                    {"id": "T8", "value": finding_value, "evidence": details, "inspected": "desktop screenshot"},
+                ])
+            # Step 2 judges from the findings, without screenshots.
             assert images == ()
-            assert context["website_capture"] == "screenshots_unavailable"
+            if capture_available:
+                assert context["website_capture"] == "captured"
+                assert any(
+                    item["id"] == "T8" and item["result"] == finding_value for item in context["website_findings"]
+                )
+                return response_model(
+                    verdict="qualified", reason="The findings show only stock photos on the homepage.",
+                    finding_ids=["T8"],
+                )
+            assert context["website_capture"] == "capture_unavailable"
             return response_model(
-                verdict="insufficient_evidence", reason="The site could not be assessed from available evidence.",
-                evidence_keys=[],
+                verdict="qualified", reason="The business already has a website to improve.",
+                evidence_keys=["business_status"],
             )
 
         monkeypatch.setattr(
@@ -3549,17 +3580,150 @@ def test_evaluation_calls_the_model_for_a_website_without_stored_quality(monkeyp
         service = LeadEvaluationService(session, workspace)
         proposal, _ = service.prepare(EvaluationScope(), ai)
         assert estimate_images == [0, 2]
-        assert proposal["estimated_micros"] == 2000
+        # One verdict call (1000) plus one findings call with two screenshots (2000).
+        assert proposal["estimated_micros"] == 3000
         service.start(EvaluationStart(confirmation=proposal["confirmation"]), ai)
         queue = QueueRepository(session)
         job = queue.claim_next()
         job_id = job.id
         evaluate_lead(session, ai, job)
         queue.complete(job_id)
-        assert len(calls) == 1
+        assert calls == (["website_findings", "lead_evaluation"] if capture_available else ["lead_evaluation"])
         status = service.status([f"business:{lead.business_id}"])[f"business:{lead.business_id}"]
-        assert status["review"]["verdict"] == ("qualified" if capture_available else "insufficient_evidence")
+        assert status["review"]["verdict"] == expected_verdict
         assert status["review"]["model"] == "test"
+        if expected_verdict == "qualified":
+            assert status["review"]["findings_cited"][0]["evidence"] == "Hero image is a stock photo."
+        else:
+            assert status["review"]["findings_cited"] == []
+            retry, _ = service.prepare(EvaluationScope(), ai)
+            assert retry["pending"] == 1
+            assert service.start(EvaluationStart(confirmation=retry["confirmation"]), ai) == 1
+
+
+def test_evaluation_judges_from_findings_and_rereviews_after_corrections(monkeypatch):
+    with _session_factory()() as session:
+        workspace = "workspace:first"
+        offer = _offer(session, workspace_id=workspace)
+        campaign = CampaignRepository(session, workspace_id=workspace).create(
+            CampaignCreate(product_id=offer.id, name="Scorecard evaluation", max_leads=10)
+        )
+        website_url = "https://roofer.example.test"
+        lead = LeadRepository(session, workspace_id=workspace).create_from_seed(
+            campaign.id, offer.id, LeadSeedInput(company_name="Example Roofing"),
+        )
+        business = session.get(BusinessModel, lead.business_id)
+        business.website_url = website_url
+        session.commit()
+        page = {
+            "text_excerpt": "Example Roofing. Roof repair in Toronto. " + "Shingles and flat roofs. " * 60,
+            "footer_text": "© 2023 Example Roofing",
+            "h1_texts": ["Roof repair in Toronto"],
+            "forms": [],
+            "tel_links": ["tel:4165550100"],
+            "tel_in_first_screen": True,
+        }
+
+        def capture(url):
+            return WebsiteCaptureResult(
+                requested_url=url, final_url=url, captured_at=utcnow().isoformat(), title="Example",
+                viewports=[
+                    ViewportCapture("desktop", 1440, 1000, b"desk", {"status_code": 200, "word_count": 400}, page),
+                    ViewportCapture("mobile", 390, 844, b"mob", {"status_code": 200, "horizontal_overflow_px": 0}, page),
+                ],
+            )
+
+        calls = []
+
+        def generate_object(*, task, response_model, context, images=(), **_kwargs):
+            calls.append((task, context))
+            if task == "website_findings":
+                asked = {spec["id"] for spec in context["website_checks"]}
+                assert "T8" in asked and "F1" not in asked  # code owns the footer year
+                assert "Roof repair in Toronto" in context["page_text"]["homepage"]
+                return response_model(checks=[
+                    {"id": "T8", "value": "pass", "evidence": "Six original project photos.", "inspected": "homepage text"},
+                    {"id": "F1", "value": "pass", "evidence": "The model may not set code findings."},
+                ])
+            findings = {item["id"]: item for item in context["website_findings"]}
+            assert "site_score" not in str(context) and "points" not in findings["T8"]
+            if findings["T8"]["result"] == "fail":
+                assert findings["T8"]["evidence"] == "All six are iStock images."
+                return response_model(verdict="qualified", reason="Stock photos and an old footer.",
+                                      finding_ids=["T8", "F1"])
+            return response_model(verdict="medium_fit", reason="Real photos; the footer year is dated.",
+                                  finding_ids=["F1"])
+
+        monkeypatch.setattr("leads.evaluation.PlaywrightBrowserCapture", lambda **kwargs: SimpleNamespace(capture=capture))
+        monkeypatch.setattr("leads.evaluation._http_redirects_to_https", lambda url: True)
+        ai = SimpleNamespace(
+            estimate=lambda *_args, **_kwargs: {"model": "test", "label": "Test", "estimated_micros": 1},
+            settings=SimpleNamespace(website_capture_timeout_seconds=10),
+            client=lambda *_args, **_kwargs: SimpleNamespace(generate_object=generate_object),
+        )
+        service = LeadEvaluationService(session, workspace)
+        queue = QueueRepository(session)
+        key = f"business:{lead.business_id}"
+
+        # An evaluation from before the checklist is not reused.
+        queue.enqueue(
+            JobType.LEAD_EVALUATION,
+            {"workspace_id": workspace, "target": key, "ai_model": "test",
+             "review": {"verdict": "qualified", "reason": "Old evaluation.", "model": "test", "evidence": []}},
+            idempotency_key="legacy-evaluation", parent_run_id=service._correlation(key), max_attempts=1,
+        )
+        legacy = queue.claim_next()
+        queue.complete(legacy.id)
+        proposal, _ = service.prepare(EvaluationScope(), ai)
+        assert proposal["pending"] == 1
+
+        service.start(EvaluationStart(confirmation=proposal["confirmation"]), ai)
+        job = queue.claim_next()
+        job_id = job.id
+        evaluate_lead(session, ai, job)
+        queue.complete(job_id)
+        assert [task for task, _ in calls] == ["website_findings", "lead_evaluation"]
+
+        review = service.status([key])[key]["review"]
+        rows = {row["id"]: row for row in review["scorecard"]["checks"]}
+        assert review["verdict"] == "medium_fit" and review["verdict_stale"] is False
+        assert [item["id"] for item in review["findings_cited"]] == ["F1"]
+        assert rows["T8"]["value"] == "pass" and rows["T8"]["inspected"] == "homepage text"
+        assert rows["F1"]["source"] == "code" and "2023" in rows["F1"]["evidence"]
+        assert rows["C2"]["value"] == "unknown"  # no form and no contact page to inspect
+        assert service.prepare(EvaluationScope(), ai)[0]["pending"] == 0
+
+        with pytest.raises(ValidationError, match="evidence"):
+            service.override_check(CheckOverride(key=key, check_id="T8", value="fail"), actor="user_1")
+        corrected = service.override_check(
+            CheckOverride(key=key, check_id="T8", value="fail", evidence="All six are iStock images."),
+            actor="user_1",
+        )["review"]
+        t8 = next(row for row in corrected["scorecard"]["checks"] if row["id"] == "T8")
+        assert t8["evidence"] == "Six original project photos."
+        assert t8["override"] == {"value": "fail", "evidence": "All six are iStock images.", "by": "user_1",
+                                  "at": t8["override"]["at"]}
+        assert corrected["verdict_stale"] is True and corrected["verdict"] == "medium_fit"
+
+        estimate = service.rejudge_estimate(RejudgeRequest(key=key), ai)
+        queued = service.rejudge(RejudgeStart(key=key, confirmation=estimate["confirmation"]), ai)
+        assert queued["status"] == "queued" and queued["review"]["verdict_stale"] is True
+        with pytest.raises(ConflictError):
+            service.override_check(CheckOverride(key=key, check_id="T8", value=None), actor="user_1")
+        job = queue.claim_next()
+        job_id = job.id
+        evaluate_lead(session, ai, job)
+        queue.complete(job_id)
+
+        assert [task for task, _ in calls][2:] == ["lead_evaluation"]  # no new capture or findings call
+        rereviewed = service.status([key])[key]
+        assert rereviewed["status"] == "completed"
+        assert rereviewed["review"]["verdict"] == "qualified"
+        assert rereviewed["review"]["verdict_stale"] is False
+        assert {item["id"] for item in rereviewed["review"]["findings_cited"]} == {"T8", "F1"}
+        t8 = next(row for row in rereviewed["review"]["scorecard"]["checks"] if row["id"] == "T8")
+        assert t8["override"]["value"] == "fail"
+        assert service.prepare(EvaluationScope(), ai)[0]["pending"] == 0
 
 
 def test_workspace_contacted_lead_leaves_shortlisted_view() -> None:

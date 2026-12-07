@@ -7,7 +7,15 @@ from campaigns.repository import CampaignRepository
 from campaigns.schemas import LeadSeedInput
 from leads.repository import LeadRepository
 from leads.approach_service import LeadApproachService
-from leads.evaluation import EvaluationLookup, EvaluationScope, EvaluationStart, LeadEvaluationService
+from leads.evaluation import (
+    CheckOverride,
+    EvaluationLookup,
+    EvaluationScope,
+    EvaluationStart,
+    LeadEvaluationService,
+    RejudgeRequest,
+    RejudgeStart,
+)
 from leads.schemas import LeadContactPolicyUpdate, LeadRead, LeadUpdate
 from leads.workspace import WorkspaceLeadPage, WorkspaceLeadService, WorkspaceLeadView
 from leads.service import LeadQualificationService
@@ -69,6 +77,25 @@ def start_evaluation(data: EvaluationStart, session: DbSession, auth: CurrentAut
 @router.post("/leads/evaluations/status")
 def evaluation_status(data: EvaluationLookup, session: DbSession, auth: CurrentAuth):
     return LeadEvaluationService(session, current_workspace_id(auth)).status(data.keys)
+
+
+@router.post("/leads/evaluations/check-override")
+def override_evaluation_check(data: CheckOverride, session: DbSession, auth: CurrentAuth):
+    """Correct one website check; the scorecard summary is recomputed from the rows."""
+    return LeadEvaluationService(session, current_workspace_id(auth)).override_check(
+        data, actor=auth.user_id,
+    )
+
+
+@router.post("/leads/evaluations/rejudge/estimate")
+def estimate_evaluation_rejudge(data: RejudgeRequest, session: DbSession, auth: CurrentAuth, ai: AIControls):
+    return LeadEvaluationService(session, current_workspace_id(auth)).rejudge_estimate(data, ai)
+
+
+@router.post("/leads/evaluations/rejudge", status_code=202)
+def start_evaluation_rejudge(data: RejudgeStart, session: DbSession, auth: CurrentAuth, ai: AIControls):
+    """Re-run only the verdict step on the current (corrected) findings."""
+    return LeadEvaluationService(session, current_workspace_id(auth)).rejudge(data, ai)
 
 
 @router.get("/leads/{lead_id}", response_model=LeadRead)

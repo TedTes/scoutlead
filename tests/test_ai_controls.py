@@ -116,7 +116,7 @@ def test_openai_vetting_sends_images_and_meters_cached_usage(control, monkeypatc
 
     def post(*args, **kwargs):
         body = kwargs["json"]
-        assert body["max_output_tokens"] == 2000
+        assert body["max_output_tokens"] == 3000
         assert body["input"][1]["content"][1]["image_url"].startswith("data:image/png;base64,")
         return response(
             output_text='{"value":"ok"}',

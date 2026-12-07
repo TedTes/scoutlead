@@ -20,7 +20,8 @@ from shared.errors import ConfigurationError, DemoBuildsPaused, NotFoundError, S
 from shared.utils import new_id, utcnow
 
 Workflow = Literal["vetting", "demo", "outreach"]
-OUTPUT_LIMITS: dict[Workflow, int] = {"vetting": 2000, "demo": 7000, "outreach": 2400}
+# Vetting includes up to ~17 website rubric checks with evidence.
+OUTPUT_LIMITS: dict[Workflow, int] = {"vetting": 3000, "demo": 7000, "outreach": 2400}
 BUDGET_ZONE = ZoneInfo("America/Toronto")
 SETTINGS_ID = "generation"
 
