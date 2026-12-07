@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 
+import pytest
+
 import job_queue.worker as worker
 
 
@@ -80,3 +82,26 @@ def test_territory_scheduler_still_runs_when_enabled(monkeypatch) -> None:
     )
 
     assert territory_calls == [session]
+
+
+@pytest.mark.parametrize("auto_create_tables", [False, True])
+def test_worker_leaves_managed_schema_to_migrations(monkeypatch, auto_create_tables):
+    def session():
+        yield object()
+
+    engine = object()
+    settings = SimpleNamespace(log_level="INFO", auto_create_tables=auto_create_tables)
+    services = SimpleNamespace(db=SimpleNamespace(engine=engine, session=session))
+    schema_calls = []
+    monkeypatch.setattr(worker, "get_settings", lambda: settings)
+    monkeypatch.setattr(worker, "create_app_services", lambda settings: services)
+    monkeypatch.setattr(worker, "create_database", schema_calls.append)
+    monkeypatch.setattr(worker, "_scheduler_tick", lambda session, services: None)
+    monkeypatch.setattr(worker, "QueueRepository", lambda session: SimpleNamespace(
+        claim_next=lambda: None, recover_stale_running=lambda: [],
+    ))
+
+    worker._recover_interrupted_jobs()
+    assert worker.run_once() is False
+
+    assert schema_calls == ([engine, engine] if auto_create_tables else [])

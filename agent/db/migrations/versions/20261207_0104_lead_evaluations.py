@@ -4,6 +4,8 @@ from datetime import datetime, timedelta, timezone
 
 import sqlalchemy as sa
 from alembic import op
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 revision = "20261207_0104"
 down_revision = "20261205_0103"
@@ -12,8 +14,18 @@ depends_on = None
 
 
 def upgrade() -> None:
-    evaluations = op.create_table(
+    bind = op.get_bind()
+    metadata = sa.MetaData()
+    businesses = sa.Table(
+        "businesses", metadata, sa.Column("id", sa.String(64), primary_key=True),
+        sa.Column("website_url", sa.Text()),
+    )
+    workspaces = sa.Table(
+        "workspaces", metadata, sa.Column("id", sa.String(255), primary_key=True),
+    )
+    evaluations = sa.Table(
         "lead_evaluations",
+        metadata,
         sa.Column("workspace_id", sa.String(255), sa.ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True),
         sa.Column("business_id", sa.String(64), sa.ForeignKey("businesses.id", ondelete="CASCADE"), primary_key=True),
         sa.Column("job_id", sa.String(64), nullable=False),
@@ -25,15 +37,19 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
     )
-    op.create_index("ix_lead_evaluations_business_id", "lead_evaluations", ["business_id"])
-    op.create_index("ix_lead_evaluations_workspace_updated", "lead_evaluations", ["workspace_id", "updated_at"])
-    bind = op.get_bind()
+    # Earlier workers could create the ORM table before Alembic ran.
+    bind.execute(sa.schema.CreateTable(evaluations, if_not_exists=True))
+    indexes = (
+        sa.Index("ix_lead_evaluations_business_id", evaluations.c.business_id),
+        sa.Index("ix_lead_evaluations_workspace_updated", evaluations.c.workspace_id,
+                 evaluations.c.updated_at),
+    )
+    for index in indexes:
+        bind.execute(sa.schema.CreateIndex(index, if_not_exists=True))
     jobs = sa.table(
         "queue_jobs", sa.column("id"), sa.column("type"), sa.column("status"),
         sa.column("payload", sa.JSON()), sa.column("completed_at", sa.DateTime(timezone=True)),
     )
-    businesses = sa.table("businesses", sa.column("id"), sa.column("website_url"))
-    workspaces = sa.table("workspaces", sa.column("id"))
     workspace_id = jobs.c.payload["workspace_id"].as_string()
     target = jobs.c.payload["target"].as_string()
     now = datetime.now(timezone.utc)
@@ -76,7 +92,12 @@ def upgrade() -> None:
             expires_at=expires_at, created_at=now, updated_at=now,
         ))
     if restored:
-        bind.execute(evaluations.insert(), restored)
+        insert = sqlite_insert if bind.dialect.name == "sqlite" else postgresql_insert
+        # Never overwrite an evaluation already written by the worker.
+        bind.execute(
+            insert(evaluations).on_conflict_do_nothing(index_elements=["workspace_id", "business_id"]),
+            restored,
+        )
 
 
 def downgrade() -> None:

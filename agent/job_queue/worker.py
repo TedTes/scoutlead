@@ -61,7 +61,8 @@ def run_once() -> bool:
     settings = get_settings()
     configure_logging(settings.log_level)
     services = create_app_services(settings)
-    create_database(services.db.engine)
+    if settings.auto_create_tables:
+        create_database(services.db.engine)
 
     generator = services.db.session()
     session = next(generator)
@@ -274,7 +275,8 @@ def _recover_interrupted_jobs() -> None:
     settings = get_settings()
     configure_logging(settings.log_level)
     services = create_app_services(settings)
-    create_database(services.db.engine)
+    if settings.auto_create_tables:
+        create_database(services.db.engine)
     generator = services.db.session()
     session = next(generator)
     try:
