@@ -32,13 +32,12 @@ import type { CSSProperties, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { ApiClient } from "../api/client";
 import { AudienceProfileScreen } from "./AudienceProfileScreen";
-import { DemoVisitActivity, LeadDemoPanel, LeadVettingReview } from "../components/LeadDemoPanel";
+import { DemoVisitActivity, LeadDemoPanel } from "../components/LeadDemoPanel";
 import {
   evaluationKey,
   LeadEvaluationAttributes,
   LeadEvaluationBadge,
   LeadEvaluationDetail,
-  LeadEvaluationDialog,
   useLeadEvaluations,
   type CheckOverrideHandler,
   type RejudgeHandlers,
@@ -60,7 +59,6 @@ import type {
   LeadContactPolicyInput,
   LeadDemo,
   LeadEvaluation,
-  LeadEvaluationScope,
   LeadOutcomeChannel,
   LeadOutcomeRecord,
   LeadReviewStatus,
@@ -177,6 +175,7 @@ export function ResultsScreen({
     selectedProduct,
     selectedProductId,
     selectedProfileId,
+    selectProfile,
     switchingProfileId,
     profileBatch,
     productContacts,
@@ -223,7 +222,6 @@ export function ResultsScreen({
   const [sendingWebhook, setSendingWebhook] = useState(false);
   const [refreshingBatch, setRefreshingBatch] = useState(false);
   const [bulkReview, setBulkReview] = useState<BulkReview | null>(null);
-  const [evaluationDialog, setEvaluationDialog] = useState<{ selected: boolean; loadScope: () => Promise<LeadEvaluationScope> } | null>(null);
   const [evaluationRevision, setEvaluationRevision] = useState(0);
   const [generatingBulkDrafts, setGeneratingBulkDrafts] = useState(false);
   const [bulkSelectedContactIds, setBulkSelectedContactIds] = useState<string[]>([]);
@@ -262,7 +260,7 @@ export function ResultsScreen({
     ? productContacts
     : visibleProfileBatch
     ? visibleProfileBatch.leads
-    : selectedRunMatchesActiveProfile && selectedDiscoveryRunId
+    : workflowView !== "inbox" && selectedRunMatchesActiveProfile && selectedDiscoveryRunId
       ? snapshot.results
       : [];
   const contacts = useMemo(() => isGlobalView ? sourceContacts : dedupeContacts(sourceContacts), [isGlobalView, sourceContacts]);
@@ -330,6 +328,15 @@ export function ResultsScreen({
   const selectedMessage = selectedContact
     ? messageByLeadId.get(selectedContact.outreach_lead_id || selectedContact.id)
     : undefined;
+  const legacyProfileId = !selectedProfileId && selectedRunMatchesActiveProfile
+    ? activeProfile?.id
+    : undefined;
+  useEffect(() => {
+    if (workflowView === "inbox" && legacyProfileId) {
+      void selectProfile(legacyProfileId).catch(() => undefined);
+    }
+  }, [legacyProfileId, selectProfile, workflowView]);
+
   useEffect(() => {
     const media = window.matchMedia("(min-width: 1160px)");
     const update = () => setDesktopSplitView(media.matches);
@@ -440,26 +447,6 @@ export function ResultsScreen({
 
   const closeBulkReview = () => {
     if (!generatingBulkDrafts && !bulkLeadAction) setBulkReview(null);
-  };
-
-  const openEvaluation = () => {
-    const loadScope = async (): Promise<LeadEvaluationScope> => {
-      if (bulkSelecting) return { lead_ids: bulkSelectedContactIds };
-      if (isGlobalView) return { search: leadSearch };
-      if (!visibleProfileBatch) return { lead_ids: visibleContacts.map((contact) => contact.id) };
-
-      const matches = [...visibleContacts];
-      let cursor = visibleProfileBatch.next_cursor;
-      while (cursor != null) {
-        const page = await territoryApi.getProfileBatch(visibleProfileBatch.audience.id, { cursor, pageSize: 100 });
-        matches.push(...page.leads.filter((lead) =>
-          matchesWorkflowView(lead, "inbox", workflowContext) && matchesLeadText(lead, leadSearch),
-        ));
-        cursor = page.next_cursor;
-      }
-      return { lead_ids: [...new Set(matches.map((lead) => lead.id))] };
-    };
-    setEvaluationDialog({ selected: bulkSelecting, loadScope });
   };
 
   const openBulkReview = async (action: BulkReview["action"]) => {
@@ -871,19 +858,6 @@ export function ResultsScreen({
             <MessageCircle size={18} aria-hidden="true" />
           </button>
         ) : null}
-        {workflowView === "inbox" ? (
-          <button
-            className="results-header-action"
-            aria-label="Evaluate"
-            aria-haspopup="dialog"
-            data-tooltip="Evaluate leads"
-            disabled={leadListPending || Boolean(workspaceLeadsError) || (!actionScopeCount && visibleProfileBatch?.next_cursor == null)}
-            type="button"
-            onClick={openEvaluation}
-          >
-            <Sparkles size={18} aria-hidden="true" />
-          </button>
-        ) : null}
         {workflowView === "inbox" && bulkSelecting ? (
           <button className="results-header-action" aria-label="Shortlist" aria-haspopup="dialog" data-tooltip="Add to Shortlisted" disabled={!canReviewBusinesses} type="button" onClick={() => void openBulkReview("shortlist")}>
             {bulkLeadAction === "shortlist" ? <RotateCw className="spin" size={18} aria-hidden="true" /> : <Star size={18} aria-hidden="true" />}
@@ -926,10 +900,6 @@ export function ResultsScreen({
 
       <div className={detailContact ? "results-body has-detail" : "results-body"}>
         <section className="lead-feed-pane" aria-label="Lead list">
-          {visibleProfileBatch && !leadListPending ? (
-            <LeadVettingReview key={visibleProfileBatch.audience.id}
-              api={territoryApi} audienceId={visibleProfileBatch.audience.id} />
-          ) : null}
           {leadListPending ? (
             <section
               className="lead-list-loading"
@@ -1128,10 +1098,6 @@ export function ResultsScreen({
             contact={detailContact}
             evaluationEnabled={workflowView === "inbox"}
             evaluation={workflowView === "inbox" ? evaluations[evaluationKey(detailContact)] : undefined}
-            onEvaluate={workflowView === "inbox" ? () => setEvaluationDialog({
-              selected: true,
-              loadScope: async () => ({ lead_ids: [detailContact.id] }),
-            }) : undefined}
             onOverrideCheck={workflowView === "inbox" ? async (checkId, value, evidence) => {
               await territoryApi.overrideLeadEvaluationCheck({
                 key: evaluationKey(detailContact), check_id: checkId, value, evidence,
@@ -1169,19 +1135,6 @@ export function ResultsScreen({
           {...pendingExport}
           onClose={() => setPendingExport(null)}
         />
-      ) : null}
-      {evaluationDialog ? createPortal(
-        <LeadEvaluationDialog
-          api={territoryApi}
-          {...evaluationDialog}
-          onClose={() => setEvaluationDialog(null)}
-          onQueued={(queued) => {
-            setEvaluationDialog(null);
-            setEvaluationRevision((value) => value + 1);
-            showToast({ title: `${queued.toLocaleString()} ${queued === 1 ? "evaluation" : "evaluations"} queued`, tone: "green" });
-          }}
-        />,
-        document.body,
       ) : null}
       {bulkReview?.action === "drafts" && bulkReview.contacts?.length ? createPortal(
         <>
@@ -4222,7 +4175,7 @@ function ContactCard({
   selectionEnabled?: boolean;
   selected?: boolean;
 }) {
-  const opportunityReason = contactListPrimarySignal(contact);
+  const opportunityReason = evaluation?.review?.reason || contactListPrimarySignal(contact);
   const category = contactListCategoryLabel(contact);
   const displayCategory = /^(?:local service provider|service contractor)$/i.test(category)
     ? ""
@@ -4375,7 +4328,6 @@ function ContactDrawer({
   onQualifyLead,
   onMarkMessageReplied,
   onGenerateApproach,
-  onEvaluate,
   onOverrideCheck,
   onRecordOutcome,
   rejudge,
@@ -4399,7 +4351,6 @@ function ContactDrawer({
   onQualifyLead?: (leadId: string) => Promise<void>;
   onMarkMessageReplied: (messageId: string, body?: string) => Promise<void>;
   onGenerateApproach?: (leadId: string) => Promise<void>;
-  onEvaluate?: () => void;
   onOverrideCheck?: CheckOverrideHandler;
   onRecordOutcome?: (leadId: string, outcome: LeadOutcomeValue) => Promise<void>;
   rejudge?: RejudgeHandlers;
@@ -4876,7 +4827,6 @@ function ContactDrawer({
                     api={api}
                     websiteUrl={contact.website_url}
                     evaluation={evaluation}
-                    onEvaluate={onEvaluate}
                     onOverrideCheck={onOverrideCheck}
                   />
                   <details className="website-scorecard-category lead-stored-attributes">
@@ -5990,7 +5940,7 @@ function emptyBatchCopy(
   }
   return {
     title: "No matching leads are available yet.",
-    detail: "Try adjusting the cities, filters, or website opportunity.",
+    detail: "Results appear after matching businesses are evaluated. You can also try adjusting your search filters.",
   };
 }
 

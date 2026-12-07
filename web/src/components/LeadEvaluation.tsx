@@ -1,11 +1,8 @@
 import { useEffect, useState } from "react";
 import type { ApiClient } from "../api/client";
-import { Modal } from "../shared-ui";
 import type {
   DiscoveryResult,
   LeadEvaluation,
-  LeadEvaluationEstimate,
-  LeadEvaluationScope,
   RejudgeEstimate,
   WebsiteCheck,
   WebsiteCheckValue,
@@ -93,7 +90,7 @@ export function LeadEvaluationDetail({ evaluation, onShowAttributes, rejudge }: 
   rejudge?: RejudgeHandlers;
 }) {
   if (!evaluation) {
-    return <p className="lead-evaluation-empty">Use Evaluate in the Leads toolbar to assess this business.</p>;
+    return <p className="lead-evaluation-empty">Waiting for a completed evaluation.</p>;
   }
   const { review, status, error } = evaluation;
   const busy = status === "queued" || status === "running";
@@ -105,7 +102,7 @@ export function LeadEvaluationDetail({ evaluation, onShowAttributes, rejudge }: 
           {review.model ? (
             <small className="lead-evaluation-model">{review.model} · {new Date(review.checked_at).toLocaleDateString()}</small>
           ) : (
-            <small className="lead-evaluation-model">Earlier evaluation. Use Evaluate again to run the AI assessment.</small>
+            <small className="lead-evaluation-model">Earlier evaluation. The verdict will refresh after reassessment.</small>
           )}
           {busy ? <p className="lead-evaluation-status" role="status">Re-reviewing the corrected findings…</p> : null}
           {!busy && (status === "failed" || status === "dead_letter") ? (
@@ -114,7 +111,7 @@ export function LeadEvaluationDetail({ evaluation, onShowAttributes, rejudge }: 
           {review.verdict_stale && !busy ? <StaleVerdict rejudge={rejudge} /> : null}
           <p>{review.reason}</p>
           {review.verdict === "insufficient_evidence" && !review.verdict_stale && !busy ? (
-            <p className="lead-evaluation-status">Use Evaluate to try again when more evidence is available.</p>
+            <p className="lead-evaluation-status">This business can be reassessed when more evidence is available.</p>
           ) : null}
           {review.findings_cited?.length ? (
             <div className="lead-evaluation-basis">
@@ -203,92 +200,12 @@ function StaleVerdict({ rejudge }: { rejudge?: RejudgeHandlers }) {
   );
 }
 
-export function LeadEvaluationDialog({ api, selected, loadScope, onClose, onQueued }: {
-  api: ApiClient;
-  selected: boolean;
-  loadScope: () => Promise<LeadEvaluationScope>;
-  onClose: () => void;
-  onQueued: (count: number) => void;
-}) {
-  const [proposal, setProposal] = useState<{ scope: LeadEvaluationScope; estimate: LeadEvaluationEstimate } | null>(null);
-  const [error, setError] = useState("");
-  const [starting, setStarting] = useState(false);
-  const [revision, setRevision] = useState(0);
-
-  useEffect(() => {
-    let cancelled = false;
-    const prepare = async () => {
-      try {
-        const scope = await loadScope();
-        if (cancelled) return;
-        const estimate = await api.estimateLeadEvaluation(scope);
-        if (!cancelled) setProposal({ scope, estimate });
-      } catch (cause) {
-        if (!cancelled) setError(cause instanceof Error ? cause.message : "Could not estimate this evaluation.");
-      }
-    };
-    void prepare();
-    return () => { cancelled = true; };
-  }, [api, loadScope, revision]);
-
-  const start = async () => {
-    if (!proposal || starting) return;
-    setStarting(true);
-    setError("");
-    try {
-      const { queued } = await api.startLeadEvaluation(proposal.scope, proposal.estimate.confirmation);
-      onQueued(queued);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not queue the evaluation.");
-      setProposal(null);
-      setStarting(false);
-    }
-  };
-
-  const estimate = proposal?.estimate;
-  return (
-    <Modal title="Evaluate leads" className="bulk-review-modal" onClose={() => { if (!starting) onClose(); }}>
-      {error ? <p role="alert">{error}</p> : null}
-      {!estimate && !error ? (
-        <div className="loading-indicator" role="status"><span className="sl-spin" aria-hidden="true" /> Checking scope and cost…</div>
-      ) : null}
-      {estimate ? (
-        <>
-          <p>
-            <strong>{estimate.total.toLocaleString()}</strong>
-            {" "}{selected ? "selected" : "matching"} {estimate.total === 1 ? "lead" : "leads"}
-            {selected ? "" : " across all pages"}
-          </p>
-          {estimate.pending ? (
-            <>
-              <p>{estimate.pending.toLocaleString()} to evaluate · {estimate.label} · estimated {formatAIUsd(estimate.estimated_micros)} USD</p>
-              <p>The model reviews business evidence and website screenshots when available. You decide which businesses to shortlist.</p>
-            </>
-          ) : <p>{estimate.total ? "These leads are already evaluated or queued." : "There are no eligible leads in this selection."}</p>}
-        </>
-      ) : null}
-      <div className="dialog-actions">
-        <button className="secondary" type="button" onClick={onClose} disabled={starting}>Close</button>
-        {error ? (
-          <button className="secondary" type="button" onClick={() => { setError(""); setRevision((value) => value + 1); }}>Check again</button>
-        ) : null}
-        {estimate?.pending ? (
-          <button className="runbtn" type="button" onClick={() => void start()} disabled={starting}>
-            {starting ? "Queuing…" : `Evaluate ${estimate.pending.toLocaleString()}`}
-          </button>
-        ) : null}
-      </div>
-    </Modal>
-  );
-}
-
 export function LeadEvaluationAttributes({
-  api, websiteUrl, evaluation, onEvaluate, onOverrideCheck,
+  api, websiteUrl, evaluation, onOverrideCheck,
 }: {
   api: ApiClient;
   websiteUrl?: string | null;
   evaluation?: LeadEvaluation;
-  onEvaluate?: () => void;
   onOverrideCheck?: CheckOverrideHandler;
 }) {
   const scorecard = evaluation?.review?.scorecard;
@@ -308,19 +225,17 @@ export function LeadEvaluationAttributes({
     return () => { canceled = true; };
   }, [api, needsRubric, revision, rubric]);
 
-  const canEvaluate = !busy && (!evaluation?.review?.rubric_version
-    || evaluation.review.verdict === "insufficient_evidence");
   return (
     <section className="lead-evaluation-attributes" aria-label="Website evaluation attributes">
       <header className="lead-attributes-header">
         <h3>Website checks</h3>
-        {canEvaluate && onEvaluate ? (
-          <button type="button" className="secondary" onClick={onEvaluate}>Evaluate this lead</button>
-        ) : null}
       </header>
       {busy && evaluation ? <LeadEvaluationBadge evaluation={evaluation} /> : null}
       {scorecard ? (
-        <WebsiteFindingsView scorecard={scorecard} onOverrideCheck={busy ? undefined : onOverrideCheck} />
+        <>
+          {scorecard.summary.site_score != null ? <WebsiteScoreSummary scorecard={scorecard} /> : null}
+          <WebsiteFindingsView scorecard={scorecard} onOverrideCheck={busy ? undefined : onOverrideCheck} />
+        </>
       ) : !websiteUrl ? (
         <p className="lead-evaluation-empty">No website URL is on file. Evaluation uses the available business evidence.</p>
       ) : rubric ? (
@@ -478,7 +393,12 @@ function WebsiteCheckRow({ check, onOverrideCheck }: { check: WebsiteCheck; onOv
     <li className={`website-check is-${value}`}>
       <div className="website-check-head">
         <strong>{check.label}</strong>
-        <span className={`website-check-value is-${value}`}>{VALUE_LABELS[value]}</span>
+        <span className={`website-check-value is-${value}`}>
+          {VALUE_LABELS[value]}
+          {value !== "unknown" && check.points > 0
+            ? ` · ${formatPoints(check.points * (value === "pass" ? 1 : value === "partial" ? 0.5 : 0))}/${check.points} pts`
+            : ""}
+        </span>
       </div>
       {check.override ? (
         <>

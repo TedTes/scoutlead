@@ -307,16 +307,6 @@ export type VettingReview = {
   reason: string;
 };
 
-export type LeadEvaluationScope = { search?: string; lead_ids?: string[] };
-
-export type LeadEvaluationEstimate = {
-  total: number;
-  pending: number;
-  label: string | null;
-  estimated_micros: number;
-  confirmation: string;
-};
-
 export type WebsiteCheckValue = "pass" | "partial" | "fail" | "unknown";
 
 export type WebsiteEvaluationRubric = {

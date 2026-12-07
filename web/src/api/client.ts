@@ -369,22 +369,8 @@ export class ApiClient {
     );
   }
 
-  estimateLeadEvaluation(scope: import("../types/domain").LeadEvaluationScope) {
-    return this.request<import("../types/domain").LeadEvaluationEstimate>("/leads/evaluations/estimate", {
-      method: "POST",
-      body: scope,
-    });
-  }
-
   getWebsiteEvaluationRubric() {
     return this.request<import("../types/domain").WebsiteEvaluationRubric>("/leads/evaluations/rubric");
-  }
-
-  startLeadEvaluation(scope: import("../types/domain").LeadEvaluationScope, confirmation: string) {
-    return this.request<{ queued: number }>("/leads/evaluations", {
-      method: "POST",
-      body: { ...scope, confirmation },
-    });
   }
 
   overrideLeadEvaluationCheck(input: {
