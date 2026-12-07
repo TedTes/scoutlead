@@ -30,6 +30,7 @@ from db.models import (
     AudienceResultModel,
     CampaignModel,
     LeadModel,
+    LeadEvaluationModel,
     LeadOutcomeModel,
     NicheModel,
     QueueJobModel,
@@ -72,6 +73,8 @@ from leads.evaluation import (
 )
 from website_capture.contracts import ViewportCapture, WebsiteCaptureResult
 from leads.workspace import WorkspaceLeadService
+from leads.evaluation_scheduler import enqueue_lead_evaluations, enqueue_searches_with_new_evaluations
+from website_scoring.rubric import RUBRIC_VERSION
 from leads.schemas import (
     AgentFitStatus,
     ContactPolicyStatus,
@@ -1656,7 +1659,7 @@ def test_when_depleted_profile_enqueues_one_replacement_batch() -> None:
     with session_factory() as session:
         offer = _offer(session, workspace_id="workspace:first")
         niche = _niche(session, slug="home_service_hvac", label="HVAC contractors")
-        _seed_hvac_businesses(session)
+        _seed_hvac_businesses(session, evaluated_for="workspace:first")
         territory = TerritoryService(session, workspace_id="workspace:first").create(
             TerritoryCreate(
                 product_id=offer.id,
@@ -1700,7 +1703,7 @@ def test_audience_run_returns_new_results_then_reuses_previous_results() -> None
     with session_factory() as session:
         offer = _offer(session, workspace_id="workspace:first")
         _niche(session, slug="home_service_hvac", label="HVAC contractors")
-        _seed_hvac_businesses(session)
+        _seed_hvac_businesses(session, evaluated_for="workspace:first")
         businesses = list(
             session.scalars(select(BusinessModel).order_by(BusinessModel.display_name))
         )
@@ -1798,7 +1801,7 @@ def test_dismissed_business_stays_out_of_refills_and_can_be_restored() -> None:
     with session_factory() as session:
         offer = _offer(session, workspace_id="workspace:first")
         _niche(session, slug="home_service_hvac", label="HVAC contractors")
-        _seed_hvac_businesses(session)
+        _seed_hvac_businesses(session, evaluated_for="workspace:first")
         profile = TerritoryService(
             session,
             workspace_id="workspace:first",
@@ -1856,7 +1859,7 @@ def test_dismissed_business_stays_out_of_other_saved_searches_in_workspace() -> 
     with session_factory() as session:
         offer = _offer(session, workspace_id="workspace:first")
         _niche(session, slug="home_service_hvac", label="HVAC contractors")
-        _seed_hvac_businesses(session)
+        _seed_hvac_businesses(session, evaluated_for="workspace:first")
         territory_service = TerritoryService(session, workspace_id="workspace:first")
         first_profile = territory_service.create_profile(
             _profile_create(
@@ -1908,7 +1911,7 @@ def test_dismissing_promoted_lead_blocks_business_from_other_saved_searches() ->
     with session_factory() as session:
         offer = _offer(session, workspace_id="workspace:first")
         _niche(session, slug="home_service_hvac", label="HVAC contractors")
-        _seed_hvac_businesses(session)
+        _seed_hvac_businesses(session, evaluated_for="workspace:first")
         territory_service = TerritoryService(session, workspace_id="workspace:first")
         first_profile = territory_service.create_profile(
             _profile_create(
@@ -1964,7 +1967,7 @@ def test_audience_run_returns_partial_stored_results_without_collection() -> Non
     with session_factory() as session:
         offer = _offer(session, workspace_id="workspace:first")
         _niche(session, slug="home_service_hvac", label="HVAC contractors")
-        _seed_hvac_businesses(session)
+        _seed_hvac_businesses(session, evaluated_for="workspace:first")
         profile = TerritoryService(
             session,
             workspace_id="workspace:first",
@@ -2002,7 +2005,7 @@ def test_audience_result_creates_outreach_records_only_after_user_action() -> No
     with session_factory() as session:
         offer = _offer(session, workspace_id="workspace:first")
         _niche(session, slug="home_service_hvac", label="HVAC contractors")
-        _seed_hvac_businesses(session)
+        _seed_hvac_businesses(session, evaluated_for="workspace:first")
         profile = TerritoryService(
             session,
             workspace_id="workspace:first",
@@ -2065,7 +2068,7 @@ def test_audience_result_suppression_blocks_shortlisting_without_creating_a_lead
     with session_factory() as session:
         offer = _offer(session, workspace_id="workspace:first")
         _niche(session, slug="home_service_hvac", label="HVAC contractors")
-        _seed_hvac_businesses(session)
+        _seed_hvac_businesses(session, evaluated_for="workspace:first")
         profile = TerritoryService(
             session,
             workspace_id="workspace:first",
@@ -3363,6 +3366,7 @@ def test_workspace_lead_read_model_returns_counts_and_one_page() -> None:
         )
         service = WorkspaceLeadService(session, workspace_id="workspace:first")
 
+        _store_test_evaluation(session, active.business_id, workspace_id="workspace:first")
         counts = service.counts()
         page = service.page(view="inbox", limit=1)
 
@@ -3371,6 +3375,87 @@ def test_workspace_lead_read_model_returns_counts_and_one_page() -> None:
         assert counts.all == 2
         assert page.total == 1
         assert page.items[0].id == active.id
+
+
+def test_background_evaluation_gates_saved_searches_and_inbox() -> None:
+    with _session_factory()() as session:
+        workspace = "workspace:first"
+        offer = _offer(session, workspace_id=workspace)
+        niche = _niche(session, slug="home_service_hvac", label="HVAC contractors")
+        _seed_hvac_businesses(session)
+        businesses = list(session.scalars(select(BusinessModel).order_by(BusinessModel.display_name)))
+        before, candidate = businesses
+        _store_test_evaluation(session, before.id, workspace_id=workspace, verdict="medium_fit")
+        BusinessAttributeRepository(session).upsert(
+            candidate.id,
+            BusinessAttributeValue(
+                key="website_status", value="missing", confidence=95, observed_at=utcnow(),
+                source_provider="test", source_url="https://example.test/business-listing",
+            ),
+            commit=True,
+        )
+        service = TerritoryService(session, workspace_id=workspace)
+        profiles = [
+            service.create_profile(_profile_create(
+                session, product_id=offer.id, trades=["hvac"], customer_kind="residential",
+                market={"city": "Toronto", "radius_km": radius}, signals=[], exclude=[], limit=1,
+            ))
+            for radius in (25, 50)
+        ]
+        runs = AudienceRunService(session, workspace_id=workspace)
+        for profile in profiles:
+            profile.batch_size = 1
+            runs.process(runs.create(profile.id).id)
+            assert runs.latest_lead_page(profile.id) == ([], None)
+
+        def generate_object(*, response_model, **_kwargs):
+            return response_model(
+                verdict="qualified", reason="The business has no website after verification.",
+                evidence_keys=["website_status"],
+            )
+
+        ai = SimpleNamespace(
+            estimate=lambda *_args, **_kwargs: {"model": "test", "estimated_micros": 1},
+            client=lambda *_args, **_kwargs: SimpleNamespace(generate_object=generate_object),
+        )
+        inbox = WorkspaceLeadService(session, workspace_id=workspace)
+        assert inbox.page().total == 0
+        assert enqueue_lead_evaluations(session, ai, daily_limit=1) == 1
+        assert enqueue_lead_evaluations(session, ai, daily_limit=1) == 0
+        queue = QueueRepository(session)
+        job = queue.claim_next()
+        assert job.payload["target"] == f"business:{candidate.id}"
+        assert runs.lead_count(profiles[0].id) == 0
+        evaluate_lead(session, ai, job)
+        queue.complete(job.id)
+        assert enqueue_searches_with_new_evaluations(session) == 2
+        for _ in profiles:
+            refresh = queue.claim_next()
+            assert refresh.type == JobType.AUDIENCE_RUN
+            runs.process(refresh.payload["audience_run_id"])
+            queue.complete(refresh.id)
+        assert all(runs.lead_count(profile.id) == 1 for profile in profiles)
+        assert [item.business_id for item in inbox.page(limit=1).items] == [candidate.id]
+        review = LeadEvaluationService(session, workspace).status([f"business:{candidate.id}"])
+        assert review[f"business:{candidate.id}"]["review"]["evidence"][0]["value"] == "missing"
+
+        # A new URL invalidates a no-website verdict before a search is refreshed.
+        candidate = session.get(BusinessModel, candidate.id)
+        candidate.website_url = "https://candidate.example"
+        session.commit()
+        assert inbox.page().total == 0
+        assert runs.latest_lead_page(profiles[0].id) == ([], None)
+
+        candidate.website_url = None
+        session.commit()
+        [result] = runs.latest_leads_for_audience(profiles[0].id)
+        runs.update_result(result.id, AudienceResultUpdate(shortlisted=True))
+        candidate.website_url = "https://candidate.example"
+        session.commit()
+        runs.process(profiles[0].id)
+        assert runs.latest_leads_for_audience(profiles[0].id) == []
+        assert session.get(AudienceResultModel, result.id) is not None
+        assert [lead.business_id for lead in inbox.page(view="shortlisted").items] == [candidate.id]
 
 
 def test_evaluation_uses_the_workspace_inbox_and_reuses_existing_jobs() -> None:
@@ -3394,7 +3479,7 @@ def test_evaluation_uses_the_workspace_inbox_and_reuses_existing_jobs() -> None:
         )
         service = LeadEvaluationService(session, workspace)
         keys = [f"business:{lead.business_id}" for lead in (first, second)]
-        assert WorkspaceLeadService(session, workspace_id=workspace).page(search="painting", limit=1).total == 2
+        assert WorkspaceLeadService(session, workspace_id=workspace).page(search="painting", limit=1).total == 0
         scope = EvaluationScope(search="painting")
         estimate, targets = service.prepare(scope, ai)
         assert targets == sorted(keys)
@@ -3488,7 +3573,8 @@ def test_evaluation_persists_evidence_without_changing_lead_workflow(
         if citation:
             assert saved["review"]["evidence"][0]["source_url"] == "https://example.test/listing"
         workspace_leads = WorkspaceLeadService(session, workspace_id=workspace)
-        assert workspace_leads.page(view="inbox").items[0].id == lead.id
+        delivered = workspace_leads.page(view="inbox").items
+        assert [item.id for item in delivered] == ([lead.id] if expected_verdict == "qualified" else [])
         assert workspace_leads.counts().shortlisted == 0
         pending, _ = service.prepare(EvaluationScope(), ai)
         assert pending["pending"] == (1 if expected_verdict == "insufficient_evidence" else 0)
@@ -3795,7 +3881,7 @@ def test_territory_metrics_report_coverage_and_conversion() -> None:
     with session_factory() as session:
         offer = _offer(session, workspace_id="workspace:first")
         niche = _niche(session, slug="home_service_hvac", label="HVAC contractors")
-        _seed_hvac_businesses(session)
+        _seed_hvac_businesses(session, evaluated_for="workspace:first")
         territory = TerritoryService(session, workspace_id="workspace:first").create(
             TerritoryCreate(
                 product_id=offer.id,
@@ -3912,6 +3998,8 @@ def test_overlapping_radius_audiences_reuse_one_business_with_distinct_distances
             },
         )
         _validate_business_memberships(session)
+        for link in (located, missing_coordinates):
+            _store_test_evaluation(session, link.business_id, workspace_id="workspace:first")
         service = TerritoryService(session, workspace_id="workspace:first")
         toronto = service.create_profile(
             _profile_create(session,
@@ -4124,10 +4212,10 @@ def _profile_create(
     )
 
 
-def _seed_hvac_businesses(session) -> None:
+def _seed_hvac_businesses(session, *, evaluated_for: str | None = None) -> None:
     canonical = CanonicalRepository(session)
     for index in (1, 2):
-        canonical.upsert_from_discovery_result(
+        link = canonical.upsert_from_discovery_result(
             company_name=f"HVAC {index}",
             contact_email=f"owner{index}@hvac-{index}.example",
             geography="Toronto",
@@ -4151,7 +4239,26 @@ def _seed_hvac_businesses(session) -> None:
             },
         )
 
+        if evaluated_for:
+            _store_test_evaluation(session, link.business_id, workspace_id=evaluated_for)
+
     _validate_business_memberships(session)
+
+
+def _store_test_evaluation(session, business_id: str, *, workspace_id: str, verdict="qualified"):
+    business = session.get(BusinessModel, business_id)
+    now = utcnow()
+    session.add(LeadEvaluationModel(
+        workspace_id=workspace_id,
+        business_id=business_id,
+        job_id="test-evaluation",
+        website_url=business.website_url or None,
+        verdict=verdict,
+        rubric_version=RUBRIC_VERSION,
+        expires_at=now + timedelta(days=30),
+        review={"verdict": verdict, "reason": "A completed test evaluation."},
+    ))
+    session.commit()
 
 
 def _latest_evidence_id(session, business_id: str) -> str:

@@ -23,13 +23,14 @@ from db.models import (
     TerritoryModel,
 )
 from demo_sites.service import build_demo
-from demo_sites.vetting import enqueue_nightly_vetting, vet_business
+from demo_sites.vetting import vet_business
 from demo_sites.visit_sync import enqueue_demo_visit_sync, sync_demo_visits
 from email_connections.gmail_sync import enqueue_due_mailboxes, sync_mailbox
 from job_queue.repository import QueueRepository
 from job_queue.schemas import JobStatus, JobType
 from job_queue.service import QueueService
 from leads.evaluation import evaluate_lead
+from leads.evaluation_scheduler import enqueue_lead_evaluations, enqueue_searches_with_new_evaluations
 from messages.service import MessageService
 from signal_collection.service import SignalCollectionService
 from signal_collection.scheduler import enqueue_due_signal_collections
@@ -51,6 +52,7 @@ _last_outcome_maintenance_date: date | None = None
 _last_evidence_expiry_tick = 0.0
 _last_signal_collection_tick = 0.0
 _last_demo_vetting_tick = 0.0
+_last_lead_evaluation_tick = 0.0
 _last_outreach_sync_tick = 0.0
 
 
@@ -382,6 +384,7 @@ def _campaign_service(*, session: Session, services: AppServices) -> CampaignSer
 def _scheduler_tick(session: Session, services: AppServices) -> None:
     global _last_outreach_sync_tick
     global _last_demo_vetting_tick
+    global _last_lead_evaluation_tick
     global _last_business_index_scheduler_tick
     global _last_evidence_expiry_tick
     global _last_signal_collection_tick
@@ -399,11 +402,13 @@ def _scheduler_tick(session: Session, services: AppServices) -> None:
         QueueRepository(session).recover_stale_running(
             stale_after_seconds=900, job_types=job_types,
         )
-        if services.settings.demo_vetting_audience_id:
-            model = get_ai_control(services).selected("vetting", workspace_id=services.settings.demo_workspace_id)
-            if model:
-                enqueue_nightly_vetting(session, services.settings, datetime.now(timezone.utc), model=model)
         _last_demo_vetting_tick = now
+    if now - _last_lead_evaluation_tick >= 60:
+        enqueue_searches_with_new_evaluations(session)
+        enqueue_lead_evaluations(
+            session, get_ai_control(services), daily_limit=services.settings.lead_evaluation_daily_limit,
+        )
+        _last_lead_evaluation_tick = now
     if (
         services.settings.business_index_scheduler_enabled
         and now - _last_business_index_scheduler_tick >= 60

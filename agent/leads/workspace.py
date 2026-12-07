@@ -20,6 +20,7 @@ from db.models import (
     TerritoryModel,
 )
 from leads.schemas import LeadRead, WorkspaceLeadCounts
+from leads.evaluated import qualified_business_ids
 from outcomes.follow_ups import OUTREACH_ZONE, REPLYABLE, display_stage
 from outcomes.policy import CONTACT_ATTEMPT_OUTCOMES
 from shared.utils import utcnow
@@ -105,7 +106,7 @@ class WorkspaceLeadService:
         )
 
     def counts(self) -> WorkspaceLeadCounts:
-        return self._counts(self._canonical_candidates())
+        return self._counts(self._visible_candidates())
 
     def page(
         self,
@@ -118,7 +119,7 @@ class WorkspaceLeadService:
         outreach_stage: str | None = None,
         sort_due: bool = False,
     ) -> WorkspaceLeadPage:
-        canonical = self._canonical_candidates()
+        canonical = self._visible_candidates()
         filtered = self._filter(canonical, view, search)
         today = utcnow().astimezone(OUTREACH_ZONE).date()
         def is_due(item: _Candidate) -> bool:
@@ -142,6 +143,16 @@ class WorkspaceLeadService:
             counts=self._counts(canonical),
             follow_ups_due=sum(is_due(item) for item in canonical if self._matches_view(item, "contacted")),
         )
+
+    def _visible_candidates(self) -> list[_Candidate]:
+        canonical = self._canonical_candidates()
+        qualified = set(self.session.scalars(qualified_business_ids(self.workspace_id)))
+        return [
+            item for item in canonical
+            if not self._matches_view(item, "inbox") or (
+                item.key.startswith("business:") and item.key.removeprefix("business:") in qualified
+            )
+        ]
 
     def evaluation_targets(
         self, *, search: str | None = None, lead_ids: list[str] | None = None,
@@ -375,6 +386,7 @@ class WorkspaceLeadService:
                 AudienceResultModel.outreach_lead_id,
                 AudienceResultModel.created_at,
                 AudienceResultModel.updated_at,
+                AudienceResultModel.rank_position,
                 AudienceResultModel.match_snapshot["title"].as_string().label("title"),
                 AudienceResultModel.match_snapshot["geography"].as_string().label("geography"),
                 AudienceResultModel.match_snapshot["snippet"].as_string().label("snippet"),
@@ -391,6 +403,8 @@ class WorkspaceLeadService:
         ).all()
         candidates: list[_Candidate] = []
         for item in selected:
+            if item.rank_position < 1 and not item.outreach_lead_id:
+                continue
             policy = item.contact_policy_status or "allowed"
             contacted_at = item.last_contacted_at
             searchable = " ".join(

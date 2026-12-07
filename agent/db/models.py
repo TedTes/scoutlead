@@ -353,6 +353,24 @@ class BusinessAttributeModel(TimestampMixin, Base):
         # Provenance now lives directly on the attribute row.
         pass
 
+class LeadEvaluationModel(TimestampMixin, Base):
+    __tablename__ = "lead_evaluations"
+    __table_args__ = (Index("ix_lead_evaluations_workspace_updated", "workspace_id", "updated_at"),)
+
+    workspace_id: Mapped[str] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True
+    )
+    business_id: Mapped[str] = mapped_column(
+        ForeignKey("businesses.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    job_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    website_url: Mapped[str | None] = mapped_column(Text)
+    verdict: Mapped[str] = mapped_column(String(32), nullable=False)
+    rubric_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    review: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+
+
 class AudienceResultModel(TimestampMixin, Base):
     __tablename__ = "audience_results"
     __table_args__ = (

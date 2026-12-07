@@ -111,7 +111,6 @@ class QueueRepository:
                     JobType.SIGNAL_COLLECTION.value,
                     JobType.WEBSITE_CAPTURE.value,
                     JobType.DEMO_VET.value,
-                    JobType.LEAD_EVALUATION.value,
                 ]),
                 20,
             ),

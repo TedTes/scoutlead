@@ -23,6 +23,7 @@ from db.models import (
     TerritoryModel,
 )
 from leads.disposition import apply_business_review_status, dismissed_business_ids
+from leads.evaluated import current_evaluation_exists, qualified_business_ids
 from leads.repository import LeadRepository
 from leads.schemas import ContactPolicyStatus, LeadContactPolicyUpdate, LeadReviewStatus, LeadUpdate
 from shared.errors import ConflictError, NotFoundError
@@ -70,7 +71,10 @@ class AudienceRunService:
 
     def process(self, run_id: str) -> tuple[TerritoryModel, bool]:
         """Match a saved search using stored business attributes only."""
-        audience = self._audience(run_id)
+        audience = self.session.scalar(
+            select(TerritoryModel).where(TerritoryModel.id == self._audience(run_id).id)
+            .with_for_update().execution_options(populate_existing=True)
+        )
         now = utcnow()
         audience.match_state = AudienceRunState.MATCHING.value
         audience.match_started_at = now
@@ -89,6 +93,7 @@ class AudienceRunService:
             # hydration must not expand that into an 8x candidate batch.
             limit=audience.match_requested_count,
             exclude_business_ids=dismissed,
+            evaluation_condition=current_evaluation_exists(audience.workspace_id, qualified_only=True),
         )
 
         existing = {
@@ -99,7 +104,9 @@ class AudienceRunService:
                 )
             )
         }
-        for temporary_rank, result in enumerate(existing.values(), start=1):
+        oldest_rank = min((row.rank_position for row in existing.values()), default=0)
+        temporary_start = 1 + max(len(existing), -oldest_rank)
+        for temporary_rank, result in enumerate(existing.values(), start=temporary_start):
             result.rank_position = -temporary_rank
         self.session.flush()
 
@@ -125,9 +132,16 @@ class AudienceRunService:
                 result.rank_position = rank
                 result.is_new = False
                 result.match_snapshot = row
+        history_rank = 0
         for business_id, result in existing.items():
-            if business_id not in selected_ids:
+            if business_id in selected_ids:
+                continue
+            if result.outreach_lead_id is None:
                 self.session.delete(result)
+            else:
+                # Keep the result ID available to the existing outreach record.
+                history_rank -= 1
+                result.rank_position = history_rank
 
         if selected and audience.folder_id is None:
             self._assign_trade_folder(audience)
@@ -166,7 +180,7 @@ class AudienceRunService:
         results = list(
             self.session.scalars(
                 select(AudienceResultModel)
-                .where(AudienceResultModel.audience_id == audience.id)
+                .where(*self._visible_results(audience))
                 .order_by(AudienceResultModel.rank_position)
             )
         )
@@ -177,17 +191,7 @@ class AudienceRunService:
         return self._run_read(audience, results)
 
     def latest_for_audience(self, audience_id: str) -> AudienceRunRead | None:
-        audience = self._audience(audience_id)
-        return self._run_read(
-            audience,
-            list(
-                self.session.scalars(
-                    select(AudienceResultModel)
-                    .where(AudienceResultModel.audience_id == audience.id)
-                    .order_by(AudienceResultModel.rank_position)
-                )
-            ),
-        )
+        return self.get_read(audience_id)
 
     def latest_leads_for_audience(
         self,
@@ -214,9 +218,7 @@ class AudienceRunService:
         dismissed = dismissed_business_ids(
             self.session, workspace_id=audience.workspace_id
         )
-        statement = select(AudienceResultModel).where(
-            AudienceResultModel.audience_id == audience.id
-        )
+        statement = select(AudienceResultModel).where(*self._visible_results(audience))
         if dismissed:
             statement = statement.where(
                 AudienceResultModel.business_id.not_in(dismissed)
@@ -314,7 +316,7 @@ class AudienceRunService:
                 LeadModel,
                 AudienceResultModel.outreach_lead_id == LeadModel.id,
             )
-            .where(AudienceResultModel.audience_id == audience.id)
+            .where(*self._visible_results(audience))
             .where(
                 or_(
                     LeadModel.id.is_(None),
@@ -337,14 +339,20 @@ class AudienceRunService:
         dismissed = dismissed_business_ids(
             self.session, workspace_id=audience.workspace_id
         )
-        statement = select(func.count(AudienceResultModel.id)).where(
-            AudienceResultModel.audience_id == audience.id
-        )
+        statement = select(func.count(AudienceResultModel.id)).where(*self._visible_results(audience))
         if dismissed:
             statement = statement.where(
                 AudienceResultModel.business_id.not_in(dismissed)
             )
         return int(self.session.scalar(statement) or 0)
+
+    @staticmethod
+    def _visible_results(audience: TerritoryModel):
+        return (
+            AudienceResultModel.audience_id == audience.id,
+            AudienceResultModel.rank_position > 0,
+            AudienceResultModel.business_id.in_(qualified_business_ids(audience.workspace_id)),
+        )
 
     def update_result(self, result_id: str, update: AudienceResultUpdate) -> AudienceLeadRead:
         result = self._result(result_id)
@@ -449,8 +457,8 @@ class AudienceRunService:
             criteria_version=audience.criteria_version,
             state=AudienceRunState(audience.match_state),
             requested_count=audience.match_requested_count,
-            result_count=audience.match_result_count,
-            new_result_count=audience.match_new_result_count,
+            result_count=len(results),
+            new_result_count=sum(row.is_new for row in results),
             index_snapshot_at=audience.match_index_snapshot_at,
             deadline_at=audience.match_deadline_at or now,
             started_at=audience.match_started_at,

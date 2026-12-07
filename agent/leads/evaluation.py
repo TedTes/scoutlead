@@ -15,9 +15,10 @@ from sqlalchemy.orm import Session
 
 from ai_controls.service import AIControl
 from business_attributes.repository import BusinessAttributeRepository, attribute_value
-from db.models import BusinessAttributeModel, BusinessModel, QueueJobModel, WorkspaceModel
+from db.models import BusinessAttributeModel, BusinessModel, LeadEvaluationModel, QueueJobModel, WorkspaceModel
 from job_queue.repository import QueueRepository
 from job_queue.schemas import JobStatus, JobType
+from leads.evaluated import save_evaluation
 from leads.workspace import WorkspaceLeadService
 from shared.errors import ConfigurationError, ConflictError, ValidationError
 from shared.logger import get_logger
@@ -89,7 +90,7 @@ class LeadEvaluationService:
         self.workspace_id = workspace_id
 
     def status(self, keys: list[str]) -> dict:
-        return {
+        status = {
             key: {
                 "status": job.status,
                 "review": job.payload.get("review"),
@@ -97,6 +98,17 @@ class LeadEvaluationService:
             }
             for key, job in self._latest_jobs(keys).items()
         }
+        business_ids = [key.removeprefix("business:") for key in keys if key.startswith("business:")]
+        if business_ids:
+            stored = self.session.scalars(select(LeadEvaluationModel).where(
+                LeadEvaluationModel.workspace_id == self.workspace_id,
+                LeadEvaluationModel.business_id.in_(business_ids),
+            ))
+            for row in stored:
+                key = f"business:{row.business_id}"
+                if (status.get(key) or {}).get("status") not in ACTIVE_STATUSES:
+                    status[key] = {"status": "completed", "review": row.review}
+        return status
 
     def prepare(self, scope: EvaluationScope, ai: AIControl) -> tuple[dict, list[str]]:
         targets = WorkspaceLeadService(self.session, workspace_id=self.workspace_id).evaluation_targets(
@@ -160,6 +172,25 @@ class LeadEvaluationService:
             raise ConflictError("These leads may already be queued. Check the estimate again.") from exc
         return len(pending)
 
+    def enqueue_automatic(self, business_id: str, model: str, queue: QueueRepository) -> None:
+        key = f"business:{business_id}"
+        correlation = self._correlation(key)
+        payload = {
+            "workspace_id": self.workspace_id, "target": key, "ai_model": model, "automatic": True,
+        }
+        current = self.session.get(LeadEvaluationModel, (self.workspace_id, business_id))
+        business = self.session.get(BusinessModel, business_id)
+        if (
+            current and business and current.review.get("verdict_stale")
+            and current.rubric_version == RUBRIC_VERSION
+            and current.website_url == ((business.website_url or "").strip() or None)
+        ):
+            payload.update(mode="rejudge", review=current.review)
+        queue.enqueue_once(
+            JobType.LEAD_EVALUATION, payload, dedupe_key=correlation, parent_run_id=correlation,
+            max_attempts=1, commit=False,
+        )
+
     def override_check(self, data: CheckOverride, *, actor: str | None) -> dict:
         """Record a reviewer correction on one finding.
 
@@ -179,6 +210,13 @@ class LeadEvaluationService:
             actor=actor, at=utcnow().isoformat(),
         )
         job.payload = {**job.payload, "review": {**review, "scorecard": updated, "verdict_stale": True}}
+        if data.key.startswith("business:"):
+            current = self.session.get(
+                LeadEvaluationModel, (self.workspace_id, data.key.removeprefix("business:"))
+            )
+            if current is not None:
+                current.review = job.payload["review"]
+                current.expires_at = utcnow()
         self.session.commit()
         return self.status([data.key])[data.key]
 
@@ -212,7 +250,7 @@ class LeadEvaluationService:
                 "workspace_id": self.workspace_id, "target": data.key, "ai_model": estimate["model"],
                 "mode": "rejudge", "review": review,
             },
-            idempotency_key=f"{JobType.LEAD_EVALUATION.value}:{correlation}:rejudge:{job.id}",
+            idempotency_key=f"{JobType.LEAD_EVALUATION.value}:{correlation}",
             parent_run_id=correlation, max_attempts=1, commit=False, flush=False,
         )
         try:
@@ -302,6 +340,7 @@ def evaluate_lead(session: Session, ai: AIControl, job: QueueJobModel) -> None:
     payload = dict(job.payload)
     kind, identifier = payload["target"].split(":", 1)
     business = session.get(BusinessModel, identifier) if kind == "business" else None
+    stored_url = (business.website_url or "").strip() if business is not None else ""
     now = utcnow()
     evidence = {}
     context = {"business_record_available": business is not None}
@@ -392,7 +431,10 @@ def evaluate_lead(session: Session, ai: AIControl, job: QueueJobModel) -> None:
     by_id = {row["id"]: row for row in findings}
     if result.verdict != "insufficient_evidence":
         unsupported_reason = None
-        if website_url:
+        ownership = (evidence.get("website_ownership") or {}).get("value")
+        if stored_url and (not website_url or ownership == "failed"):
+            unsupported_reason = "The recorded website could not be attributed to this business."
+        elif website_url:
             if not cited_findings:
                 unsupported_reason = "The evaluation did not cite an assessed website feature."
             elif result.verdict in {"qualified", "medium_fit"} and not any(
@@ -425,6 +467,11 @@ def evaluate_lead(session: Session, ai: AIControl, job: QueueJobModel) -> None:
     row = session.get(QueueJobModel, job_id)
     if row is not None and row.status == JobStatus.RUNNING:
         row.payload = payload
+        if business is not None and session.get(BusinessModel, identifier) is not None:
+            save_evaluation(
+                session, row, business_id=identifier, website_url=stored_url or None,
+                review=payload["review"],
+            )
 
 
 JUDGE_SYSTEM_PROMPT = (

@@ -81,9 +81,42 @@ class ProfileMatchService:
         niche_ids: list[str],
         limit: int,
         exclude_business_ids: set[str] | None = None,
+        evaluation_condition=None,
     ) -> list[dict[str, Any]]:
         if not niche_ids or limit <= 0:
             return []
+        statement, cutoff, signal_specs = self._ranked_candidates(
+            profile, niche_ids, limit, exclude_business_ids, evaluation_condition,
+        )
+        ranked = self.session.execute(statement).mappings().all()
+        business_ids = [str(item["id"]) for item in ranked]
+        businesses, facts_by_business, observations_by_business, contacts_by_business = (
+            self._load_result_context(business_ids=business_ids, cutoff=cutoff)
+        )
+        return [
+            self._result_row(
+                business=businesses[business_id],
+                facts=facts_by_business.get(business_id, {}),
+                observations=observations_by_business.get(business_id, []),
+                contacts=contacts_by_business.get(business_id, []),
+                matched_keys={
+                    spec.key for index, spec in enumerate(signal_specs) if item[f"signal_{index}"]
+                },
+                distance_km=float(item["distance_km"]) if item.get("distance_km") is not None else None,
+                rank_position=rank_position,
+                selected_services=profile.service_keys or [],
+                signal_specs=signal_specs,
+            )
+            for rank_position, (business_id, item) in enumerate(zip(business_ids, ranked), start=1)
+        ]
+
+    def candidate_ids(self, *, profile, niche_ids, limit, condition, exclude_business_ids=None):
+        statement, _, _ = self._ranked_candidates(
+            profile, niche_ids, limit, exclude_business_ids, condition,
+        )
+        return list(self.session.scalars(statement))
+
+    def _ranked_candidates(self, profile, niche_ids, limit, exclude_business_ids, condition):
         cutoff = utcnow() - timedelta(days=profile.evidence_max_age_days)
         statement = (
             select(BusinessModel.id)
@@ -95,6 +128,8 @@ class ProfileMatchService:
             .where(active_membership_condition())
             .where(*searchable_business_conditions())
         )
+        if condition is not None:
+            statement = statement.where(condition)
         if exclude_business_ids:
             statement = statement.where(BusinessModel.id.not_in(exclude_business_ids))
         location_market_keys = _profile_location_market_keys(profile)
@@ -258,29 +293,7 @@ class ProfileMatchService:
             .order_by(*order, BusinessModel.display_name, BusinessModel.id)
             .limit(limit)
         )
-        ranked = self.session.execute(statement).mappings().all()
-        business_ids = [str(item["id"]) for item in ranked]
-        businesses, facts_by_business, observations_by_business, contacts_by_business = (
-            self._load_result_context(business_ids=business_ids, cutoff=cutoff)
-        )
-        return [
-            self._result_row(
-                business=businesses[business_id],
-                facts=facts_by_business.get(business_id, {}),
-                observations=observations_by_business.get(business_id, []),
-                contacts=contacts_by_business.get(business_id, []),
-                matched_keys={
-                    spec.key
-                    for index, spec in enumerate(signal_specs)
-                    if item[f"signal_{index}"]
-                },
-                distance_km=float(item["distance_km"]) if item.get("distance_km") is not None else None,
-                rank_position=rank_position,
-                selected_services=profile.service_keys or [],
-                signal_specs=signal_specs,
-            )
-            for rank_position, (business_id, item) in enumerate(zip(business_ids, ranked), start=1)
-        ]
+        return statement, cutoff, signal_specs
 
     def _load_result_context(
         self,
