@@ -22,6 +22,7 @@ from leads.service import LeadQualificationService
 from outcomes.schemas import LeadOutcome, LeadOutcomeCreate, OutcomeSource
 from outcomes.service import OutcomeService
 from territories.refill import enqueue_refill_if_depleted
+from website_scoring.rubric import CATEGORIES, CHECKS, RUBRIC_VERSION
 
 router = APIRouter(tags=["leads"])
 
@@ -77,6 +78,24 @@ def start_evaluation(data: EvaluationStart, session: DbSession, auth: CurrentAut
 @router.post("/leads/evaluations/status")
 def evaluation_status(data: EvaluationLookup, session: DbSession, auth: CurrentAuth):
     return LeadEvaluationService(session, current_workspace_id(auth)).status(data.keys)
+
+
+@router.get("/leads/evaluations/rubric")
+def evaluation_rubric(auth: CurrentAuth):
+    return {
+        "rubric_version": RUBRIC_VERSION,
+        "categories": [
+            {
+                "key": category.key,
+                "label": category.label,
+                "checks": [
+                    {"id": check.id, "label": check.label, "pass_rule": check.pass_rule}
+                    for check in CHECKS if check.category == category.key
+                ],
+            }
+            for category in CATEGORIES
+        ],
+    }
 
 
 @router.post("/leads/evaluations/check-override")
