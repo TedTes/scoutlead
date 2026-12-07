@@ -916,10 +916,13 @@ export function ResultsScreen({
             <ul className="contact-card-list">
               {visibleContacts.map((contact) => (
                 <ContactCard
-                  audienceLabel={isGlobalView ? contactAudienceLabel(contact, territories, productDiscoveryRuns) : ""}
+                  audienceLabel={isGlobalView && workflowView !== "inbox"
+                    ? contactAudienceLabel(contact, territories, productDiscoveryRuns)
+                    : undefined}
                   contact={contact}
                   contactedView={workflowView === "contacted"}
                   evaluation={workflowView === "inbox" ? evaluations[evaluationKey(contact)] : undefined}
+                  showEvidenceLine={workflowView !== "inbox"}
                   key={contact.id}
                   selectionChecked={bulkSelectedContactIds.includes(contact.id)}
                   selectionEnabled
@@ -4163,6 +4166,7 @@ function ContactCard({
   selectionChecked = false,
   selectionEnabled = false,
   selected = false,
+  showEvidenceLine,
 }: {
   audienceLabel?: string;
   contact: DiscoveryResult;
@@ -4174,14 +4178,17 @@ function ContactCard({
   selectionChecked?: boolean;
   selectionEnabled?: boolean;
   selected?: boolean;
+  showEvidenceLine: boolean;
 }) {
-  const opportunityReason = evaluation?.review?.reason || contactListPrimarySignal(contact);
   const category = contactListCategoryLabel(contact);
   const displayCategory = /^(?:local service provider|service contractor)$/i.test(category)
     ? ""
     : category;
   const geography = contact.geography || contact.research?.geography || "";
   const needsVerification = searchMatchStatus(contact) === "unknown";
+  const evidenceLine = showEvidenceLine
+    ? needsVerification ? "Not yet verified against the saved-search criteria" : contactListPrimarySignal(contact)
+    : null;
   const cardClass = [
     "contact-card",
     isReachableContact(contact) ? "" : "no-contact",
@@ -4223,20 +4230,22 @@ function ContactCard({
             </span>
             {evaluation ? <LeadEvaluationBadge evaluation={evaluation} /> : null}
             {contactedView ? <ContactedRowStatus contact={contact} /> : null}
-            {needsVerification ? (
-              <span className="contact-evidence-line is-unverified">Not yet verified against the saved-search criteria</span>
-            ) : opportunityReason ? (
-              <span className="contact-evidence-line">{opportunityReason}</span>
+            {evidenceLine ? (
+              <span className={needsVerification ? "contact-evidence-line is-unverified" : "contact-evidence-line"}>
+                {evidenceLine}
+              </span>
             ) : null}
-            <small className="contact-meta-line">
-              {displayCategory ? <span>{displayCategory}</span> : null}
-              {geography ? (
-                <>
-                  <MapPin size={12} />
-                  <span>{geography}</span>
-                </>
-              ) : null}
-            </small>
+            {displayCategory || geography ? (
+              <small className="contact-meta-line">
+                {displayCategory ? <span>{displayCategory}</span> : null}
+                {geography ? (
+                  <>
+                    <MapPin size={12} />
+                    <span>{geography}</span>
+                  </>
+                ) : null}
+              </small>
+            ) : null}
             {audienceLabel ? (
               <span className={audienceLabel === "Unassigned" ? "contact-audience-line is-unassigned" : "contact-audience-line"}>
                 <Users size={11} />
