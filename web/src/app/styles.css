@@ -11727,24 +11727,56 @@ body.is-resizing-navigation .rail {
   margin: 7px 0 0;
 }
 
-.lead-evaluation-detail ul {
-  margin: 8px 0 0;
-  padding-inline-start: 18px;
-}
-
 .lead-evaluation-detail small {
   color: var(--muted);
   display: block;
-  margin-bottom: 3px;
+}
+
+.lead-evaluation-header {
+  align-items: center;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.lead-assessment-scores {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  margin: 12px 0 0;
+}
+
+.lead-assessment-scores > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.lead-assessment-scores > div + div {
+  border-top: 1px solid var(--line);
+}
+
+.lead-assessment-scores dt {
+  font-weight: 600;
+}
+
+.lead-assessment-scores dd {
+  margin: 0;
+}
+
+.lead-assessment-scores small {
+  margin-top: 3px;
+  overflow-wrap: anywhere;
+}
+
+.lead-evaluation-detail > button {
+  margin-top: 12px;
 }
 
 .lead-evaluation-empty {
   color: var(--muted);
   font-size: 13px;
-}
-
-.lead-evaluation-detail .lead-evaluation-model {
-  margin: 7px 0 0;
 }
 
 /* Website evaluation */
@@ -11990,30 +12022,6 @@ body.is-resizing-navigation .rail {
 
 .lead-evaluation-detail .lead-evaluation-status {
   color: var(--muted);
-}
-
-.lead-evaluation-basis h4 {
-  font-size: 13px;
-  margin: 10px 0 6px;
-}
-
-.lead-evaluation-detail .lead-evaluation-basis ul {
-  list-style: none;
-  padding: 0;
-}
-
-.lead-evaluation-basis li {
-  border-left: 3px solid var(--line-strong);
-  margin-bottom: 6px;
-  padding-left: 8px;
-}
-
-.lead-evaluation-basis li .website-check-value {
-  margin-left: 6px;
-}
-
-.lead-evaluation-detail .lead-evaluation-basis small {
-  margin: 2px 0 0;
 }
 
 .website-check-actions {

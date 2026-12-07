@@ -15,6 +15,9 @@ from outcomes.follow_ups import OUTREACH_ZONE
 from shared.errors import ConfigurationError, ConflictError
 from shared.utils import utcnow
 from territories.matching import ProfileMatchService
+from website_capture.playwright_provider import VIEWPORTS
+
+HAS_WEBSITE = func.nullif(func.trim(BusinessModel.website_url), "").is_not(None)
 
 
 def enqueue_lead_evaluations(session, ai, *, daily_limit: int) -> int:
@@ -54,7 +57,7 @@ def enqueue_lead_evaluations(session, ai, *, daily_limit: int) -> int:
     for profile in profiles:
         workspace = profile.workspace_id
         if workspace not in models:
-            estimate = ai.estimate("vetting", workspace_id=workspace, image_count=0)
+            estimate = ai.estimate("vetting", workspace_id=workspace, image_count=len(VIEWPORTS))
             models[workspace] = None
             if estimate["model"] and estimate["estimated_micros"] is not None:
                 try:
@@ -63,12 +66,11 @@ def enqueue_lead_evaluations(session, ai, *, daily_limit: int) -> int:
                     pass
                 else:
                     models[workspace] = estimate["model"]
-        if not (model := models[workspace]):
-            continue
+        model = models[workspace]
         try:
             candidates = matcher.candidate_ids(
                 profile=profile, niche_ids=[profile.niche_id], limit=1,
-                condition=_evaluation_candidate(workspace, now),
+                condition=_evaluation_candidate(workspace, now, include_websites=model is not None),
             )
         except ConflictError:
             # A legacy saved search without usable geography cannot be matched.
@@ -82,7 +84,7 @@ def enqueue_lead_evaluations(session, ai, *, daily_limit: int) -> int:
     return queued
 
 
-def _evaluation_candidate(workspace: str, now):
+def _evaluation_candidate(workspace: str, now, *, include_websites: bool):
     recent_attempt = exists(select(QueueJobModel.id).where(
         QueueJobModel.type == JobType.LEAD_EVALUATION,
         QueueJobModel.payload["workspace_id"].as_string() == workspace,
@@ -106,7 +108,7 @@ def _evaluation_candidate(workspace: str, now):
     ).correlate(BusinessModel))
     return and_(
         ~current_evaluation_exists(workspace), ~worked, ~recent_attempt,
-        or_(func.nullif(func.trim(BusinessModel.website_url), "").is_not(None), missing_website),
+        or_(HAS_WEBSITE, missing_website) if include_websites else and_(~HAS_WEBSITE, missing_website),
     )
 
 

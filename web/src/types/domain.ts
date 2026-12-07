@@ -332,17 +332,8 @@ export type WebsiteCheck = {
   override?: { value: WebsiteCheckValue; evidence: string | null; by: string | null; at: string };
 };
 
-export type WebsiteFindingCited = {
-  id: string;
-  check: string;
-  result: WebsiteCheckValue;
-  evidence: string | null;
-  inspected: string | null;
-  source: string | null;
-};
-
 export type RejudgeEstimate = {
-  model: string;
+  model: string | null;
   label: string | null;
   estimated_micros: number;
   confirmation: string;
@@ -390,7 +381,16 @@ export type LeadEvaluation = {
     }[];
     rubric_version?: string;
     verdict_stale?: boolean;
-    findings_cited?: WebsiteFindingCited[];
+    assessment?: {
+      website_score: number | null;
+      website_detail: string;
+      website_coverage: number | null;
+      minimum_website_coverage: number;
+      minimum_website_score: number;
+      review_count: number | null;
+      review_points: number | null;
+      minimum_reviews: number;
+    };
     scorecard?: WebsiteScorecard | null;
   } | null;
 };

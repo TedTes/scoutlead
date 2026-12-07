@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import pytest
+
+from leads.assessment import assess_lead
 from website_scoring.code_checks import CodeCheckInput, run_code_checks, stock_image_hints
 from website_scoring.merge import ModelCheck, checks_for_model, merge_results
 from website_scoring.rubric import CATEGORIES, CHECKS
@@ -7,7 +10,6 @@ from website_scoring.scorecard import (
     apply_override,
     build_scorecard,
     check_result,
-    findings_for_judge,
     unknown,
 )
 
@@ -81,20 +83,19 @@ def test_correction_uses_its_own_evidence_and_keeps_the_original() -> None:
     assert row["evidence"] == "Six original project photos."  # original kept for reference
     fact = next(fact for fact in corrected["summary"]["email_facts"] if fact["id"] == "T8")
     assert fact["evidence"] == "All six are iStock images."
-    finding = next(item for item in findings_for_judge(corrected) if item["id"] == "T8")
-    assert finding == {
-        "id": "T8", "check": "Real job photos", "category": "trust", "result": "fail",
-        "inspected": "homepage text", "source": "reviewer correction", "evidence": "All six are iStock images.",
-    }
 
 
-def test_findings_for_the_verdict_carry_no_scores() -> None:
-    results = _all("pass")
-    results["C2"] = unknown("Contact page could not be read (HTTP 404).", inspected="contact page")
-    findings = findings_for_judge(build_scorecard(results))
-    assert all("points" not in item and "score" not in item for item in findings)
-    c2 = next(item for item in findings if item["id"] == "C2")
-    assert c2["result"] == "unknown" and "404" in c2["why_unknown"]
+@pytest.mark.parametrize(
+    ("check_value", "verdict", "website_score"),
+    [("pass", "not_qualified", 0), ("fail", "qualified", 100), ("unknown", "insufficient_evidence", None)],
+)
+def test_lead_evaluation_uses_the_website_score_and_coverage(check_value, verdict, website_score):
+    evidence = {"google_review_count": {"value": 24}}
+    result, _reason, assessment = assess_lead(
+        evidence, build_scorecard(_all(check_value)), has_recorded_url=True, website_url="https://example.test",
+    )
+    assert result == verdict
+    assert assessment["website_score"] == website_score
 
 
 def _roofer_page() -> CodeCheckInput:

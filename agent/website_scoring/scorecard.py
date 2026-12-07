@@ -1,8 +1,6 @@
 """Website scorecard: findings per rubric check, plus a computed summary.
 
-The findings (result, evidence, what was inspected) are what the verdict step
-reads.  The numeric summary is shown to people for orientation only; it plays no
-part in deciding whether a lead qualifies.
+The summary measures website quality and evidence coverage for lead evaluation.
 
 Summary rules:
 1. pass = full points, partial = half, fail = 0, unknown = left out (never a fail).
@@ -151,37 +149,6 @@ def summarize(checks: list[dict[str, Any]]) -> dict[str, Any]:
         "email_facts": email_facts,
         "unknown_count": sum(1 for row in checks if effective_value(row) == "unknown"),
     }
-
-
-def findings_for_judge(scorecard: dict[str, Any]) -> list[dict[str, Any]]:
-    """The findings the verdict step reads: result, evidence and what was inspected.
-
-    No scores or thresholds are included, so the verdict rests on the evidence.
-    """
-    findings = []
-    for row in scorecard.get("checks") or []:
-        value = effective_value(row)
-        corrected = isinstance(row.get("override"), dict)
-        item = {
-            "id": row["id"],
-            "check": row.get("label"),
-            "category": row.get("category"),
-            "result": value,
-            "inspected": row.get("inspected") or ("Reviewer" if corrected else None),
-            "source": "reviewer correction" if corrected else row.get("source"),
-        }
-        if value == "unknown":
-            item["why_unknown"] = (row.get("override") or {}).get("evidence") or row.get("reason")
-        else:
-            item["evidence"] = effective_evidence(row)
-        findings.append(item)
-    return findings
-
-
-def known_finding_ids(scorecard: dict[str, Any] | None) -> set[str]:
-    if not isinstance(scorecard, dict):
-        return set()
-    return {row["id"] for row in scorecard.get("checks") or [] if effective_value(row) != "unknown"}
 
 
 def apply_override(

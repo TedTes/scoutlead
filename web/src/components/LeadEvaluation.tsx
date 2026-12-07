@@ -9,11 +9,10 @@ import type {
   WebsiteEvaluationRubric,
   WebsiteScorecard,
 } from "../types/domain";
-import { formatAIUsd } from "./AICostEstimate";
 
 const labels = {
-  qualified: "Qualified",
-  medium_fit: "Medium fit",
+  qualified: "Meets criteria",
+  medium_fit: "Below review minimum",
   not_qualified: "Not qualified",
   insufficient_evidence: "Insufficient evidence",
 };
@@ -64,9 +63,12 @@ export function LeadEvaluationBadge({ evaluation }: { evaluation: LeadEvaluation
   } else if (review?.verdict_stale) {
     label = "Verdict out of date";
     tone = "medium_fit";
-  } else if (review) {
+  } else if (review?.assessment) {
     label = labels[review.verdict];
     tone = review.verdict;
+  } else if (review) {
+    label = "Awaiting reassessment";
+    tone = "insufficient_evidence";
   } else {
     label = "Evaluation failed";
   }
@@ -96,64 +98,73 @@ export function LeadEvaluationDetail({ evaluation, onShowAttributes, rejudge }: 
   const busy = status === "queued" || status === "running";
   return (
     <section className="lead-evaluation-detail" aria-label="Lead evaluation">
-      <LeadEvaluationBadge evaluation={evaluation} />
-      {review ? (
+      <header className="lead-evaluation-header">
+        <LeadEvaluationBadge evaluation={evaluation} />
+        {review?.checked_at ? <small>{new Date(review.checked_at).toLocaleDateString()}</small> : null}
+      </header>
+      {busy ? <p className="lead-evaluation-status" role="status">Scoring the available findings…</p> : null}
+      {!busy && (status === "failed" || status === "dead_letter") ? (
+        <p className="lead-evaluation-status" role="alert">{error || "The evaluation could not finish."}</p>
+      ) : null}
+      {review?.verdict_stale && !busy ? <StaleVerdict rejudge={rejudge} /> : null}
+      {review?.assessment && !review.verdict_stale ? (
         <>
-          {review.model ? (
-            <small className="lead-evaluation-model">{review.model} · {new Date(review.checked_at).toLocaleDateString()}</small>
-          ) : (
-            <small className="lead-evaluation-model">Earlier evaluation. The verdict will refresh after reassessment.</small>
-          )}
-          {busy ? <p className="lead-evaluation-status" role="status">Re-reviewing the corrected findings…</p> : null}
-          {!busy && (status === "failed" || status === "dead_letter") ? (
-            <p className="lead-evaluation-status" role="alert">{error || "The re-review could not finish."}</p>
-          ) : null}
-          {review.verdict_stale && !busy ? <StaleVerdict rejudge={rejudge} /> : null}
           <p>{review.reason}</p>
-          {review.verdict === "insufficient_evidence" && !review.verdict_stale && !busy ? (
-            <p className="lead-evaluation-status">This business can be reassessed when more evidence is available.</p>
-          ) : null}
-          {review.findings_cited?.length ? (
-            <div className="lead-evaluation-basis">
-              <h4>Based on these findings</h4>
-              <ul>
-                {review.findings_cited.map((finding) => (
-                  <li key={finding.id}>
-                    <strong>{finding.check}</strong>
-                    <span className={`website-check-value is-${finding.result}`}>{VALUE_LABELS[finding.result]}</span>
-                    {finding.evidence ? <small>{finding.evidence}</small> : null}
-                    {finding.inspected ? <small>Inspected: {finding.inspected}</small> : null}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
-          {review.evidence.length ? (
-            <ul>
-              {review.evidence.map((item) => (
-                <li key={item.key}>
-                  <strong>{item.key.replace(/_/g, " ")}</strong> · {String(item.value)}
-                  <small>
-                    {item.source_url ? (
-                      <a href={item.source_url} target="_blank" rel="noreferrer">{item.provider.replace(/_/g, " ")}</a>
-                    ) : item.provider.replace(/_/g, " ")}
-                    {" · "}{new Date(item.observed_at).toLocaleDateString()}
-                  </small>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-          {review.scorecard ? (
-            <>
-              <WebsiteScoreSummary scorecard={review.scorecard} />
-              <button type="button" className="secondary" onClick={onShowAttributes}>View website findings</button>
-            </>
-          ) : null}
+          <LeadAssessmentScores review={review} />
         </>
-      ) : busy ? null : (
-        <p>{error || "The evaluation could not finish. Select this lead and use Evaluate to retry."}</p>
-      )}
+      ) : review && !review.verdict_stale && !busy ? (
+        <p className="lead-evaluation-status">This result is awaiting evaluation under the current criteria.</p>
+      ) : null}
+      {review?.scorecard ? (
+        <button type="button" className="secondary" onClick={onShowAttributes}>View website findings</button>
+      ) : null}
     </section>
+  );
+}
+
+function LeadAssessmentScores({ review }: { review: NonNullable<LeadEvaluation["review"]> }) {
+  const assessment = review.assessment;
+  if (!assessment) return null;
+  const websiteSource = review.evidence.find((item) => item.key === "website_status");
+  const reviewSource = review.evidence.find((item) => item.key === "google_review_count");
+  const rating = review.evidence.find((item) => item.key === "google_rating")?.value;
+  const reviewDetail = assessment.review_count == null
+    ? "No current count available."
+    : `${assessment.review_count} public reviews${typeof rating === "number" ? ` · ${rating} stars` : ""}`;
+  const coverage = assessment.website_coverage;
+  return (
+    <dl className="lead-assessment-scores">
+      <div>
+        <dt>Website opportunity</dt>
+        <dd>
+          <strong>{assessment.website_score == null ? "Unknown" : `${assessment.website_score}/100`}</strong>
+          <small>{assessment.website_detail}</small>
+          {coverage != null ? (
+            <small>{coverage}% score coverage · minimum {assessment.minimum_website_coverage}%</small>
+          ) : <EvidenceSource item={websiteSource} />}
+          <small>Minimum opportunity score {assessment.minimum_website_score}/100</small>
+        </dd>
+      </div>
+      <div>
+        <dt>Google reviews</dt>
+        <dd>
+          <strong>{assessment.review_points == null ? "Unknown" : `${assessment.review_points}/${assessment.minimum_reviews}`}</strong>
+          <small>{reviewDetail} · minimum {assessment.minimum_reviews}</small>
+          <EvidenceSource item={assessment.review_count != null ? reviewSource : undefined} />
+        </dd>
+      </div>
+    </dl>
+  );
+}
+
+function EvidenceSource({ item }: { item?: NonNullable<LeadEvaluation["review"]>["evidence"][number] }) {
+  if (!item) return null;
+  const provider = item.provider.replace(/_/g, " ");
+  return (
+    <small>
+      {item.source_url ? <a href={item.source_url} target="_blank" rel="noreferrer">{provider}</a> : provider}
+      {" · "}{new Date(item.observed_at).toLocaleDateString()}
+    </small>
   );
 }
 
@@ -182,7 +193,7 @@ function StaleVerdict({ rejudge }: { rejudge?: RejudgeHandlers }) {
       {rejudge ? (
         estimate ? (
           <div className="dialog-actions">
-            <span>Re-review with {estimate.label || estimate.model} · estimated {formatAIUsd(estimate.estimated_micros)} USD</span>
+            <span>Recalculate the verdict using the corrected findings.</span>
             <button className="secondary" type="button" disabled={working} onClick={() => setEstimate(null)}>Cancel</button>
             <button className="runbtn" type="button" disabled={working}
               onClick={() => void run(() => rejudge.start(estimate.confirmation))}>
@@ -192,7 +203,7 @@ function StaleVerdict({ rejudge }: { rejudge?: RejudgeHandlers }) {
         ) : (
           <button className="secondary" type="button" disabled={working}
             onClick={() => void run(async () => setEstimate(await rejudge.estimate()))}>
-            {working ? "Checking cost…" : "Re-review verdict"}
+            {working ? "Checking…" : "Recalculate verdict"}
           </button>
         )
       ) : null}
@@ -237,7 +248,7 @@ export function LeadEvaluationAttributes({
           <WebsiteFindingsView scorecard={scorecard} onOverrideCheck={busy ? undefined : onOverrideCheck} />
         </>
       ) : !websiteUrl ? (
-        <p className="lead-evaluation-empty">No website URL is on file. Evaluation uses the available business evidence.</p>
+        <p className="lead-evaluation-empty">No website URL is on file.</p>
       ) : rubric ? (
         <>
           <p className="lead-evaluation-empty">Findings appear here after evaluation.</p>
@@ -301,7 +312,7 @@ function WebsiteScoreSummary({ scorecard }: { scorecard: WebsiteScorecard }) {
         </dl>
       </header>
       <small className="website-scorecard-meta">
-        The score summarises the findings for orientation. The verdict is based on the findings themselves.
+        The lead evaluation uses the opportunity score when enough checks are available.
       </small>
 
       <ul className="website-scorecard-categories">
