@@ -11,6 +11,8 @@ class ViewportCapture:
     height: int
     screenshot: bytes
     metrics: dict[str, float | int | bool | str | None]
+    # Page facts read by the website scoring rubric (text, links, forms, schema...).
+    facts: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -65,4 +67,6 @@ def capture_without_screenshots(capture: WebsiteCaptureResult) -> dict[str, Any]
     payload = asdict(capture)
     for viewport in payload["viewports"]:
         viewport.pop("screenshot", None)
+        # Rubric facts include page text; keep the stored capture attribute small.
+        viewport.pop("facts", None)
     return payload
