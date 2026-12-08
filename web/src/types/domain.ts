@@ -1672,3 +1672,9 @@ export type AdminSignalDefinitionInput = {
   config: Record<string, unknown>;
   reason: string;
 };
+export type BillingStatus = {
+  configured: boolean;
+  test_mode: boolean;
+  subscription_status: string | null;
+  cancel_at_period_end: boolean;
+};

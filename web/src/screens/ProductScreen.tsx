@@ -1,5 +1,6 @@
 import { CircleOff, Plus, Target, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { BILLING_PATH } from "../billing/plan";
 import { WorkspaceAIModelSettings } from "../components/WorkspaceAIModelSettings";
 import { WorkspaceDemoBuildSettings } from "../components/WorkspaceDemoBuildSettings";
 import { useToast } from "../shared-ui";
@@ -127,6 +128,7 @@ export function ProductScreen() {
         <div className="product-settings-shell">
           <WorkspaceAIModelSettings api={territoryApi} />
           <WorkspaceDemoBuildSettings api={territoryApi} />
+          <a className="landing-nav-button" href={BILLING_PATH}>Billing</a>
         </div>
         <section className="product-settings-empty">
           <h1>Business settings unavailable</h1>
@@ -141,6 +143,7 @@ export function ProductScreen() {
       <section className="product-settings-shell">
         <WorkspaceAIModelSettings api={territoryApi} />
         <WorkspaceDemoBuildSettings api={territoryApi} />
+        <a className="landing-nav-button" href={BILLING_PATH}>Billing</a>
         <form
           className="product-settings-form"
           onSubmit={(event) => {

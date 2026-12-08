@@ -8,6 +8,7 @@ import type {
   AdminSignalDefinition,
   AdminSignalDefinitionInput,
   ApiHealth,
+  BillingStatus,
   DiscoveryRun,
   DiscoveryRunCreateInput,
   DiscoveryRunSource,
@@ -498,6 +499,18 @@ export class ApiClient {
 
   getWorkspaceAIModels() {
     return this.request<import("../types/domain").WorkspaceAIModels>("/workspace/ai-models");
+  }
+
+  getBilling() {
+    return this.request<BillingStatus>("/workspace/billing");
+  }
+
+  createBillingCheckout() {
+    return this.request<{ url: string }>("/workspace/billing/checkout", { method: "POST" });
+  }
+
+  createBillingPortal() {
+    return this.request<{ url: string }>("/workspace/billing/portal", { method: "POST" });
   }
 
   saveWorkspaceAIModels(models: import("../types/domain").WorkspaceAIModels["models"]) {

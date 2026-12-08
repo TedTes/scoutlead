@@ -2,21 +2,25 @@ import { RedirectToSignIn, RedirectToSignUp, UserButton, useAuth, useUser } from
 import { useCallback, useEffect, useRef } from "react";
 import { AdminApp } from "../admin/AdminApp";
 import { App } from "../app/App";
+import { BillingScreen } from "../billing/BillingScreen";
+import { BILLING_PATH } from "../billing/plan";
 import { getClerkPublishableKey, isAuthDisabled } from "../config/env";
 import { AuthLoadingScreen } from "./AuthLoadingScreen";
 
 export default function AuthenticatedApp() {
   const publishableKey = isAuthDisabled() ? "" : getClerkPublishableKey();
   const adminRoute = isAdminRoute();
+  const billingRoute = window.location.pathname.replace(/\/$/, "") === BILLING_PATH;
 
   if (!publishableKey) {
+    if (billingRoute) return <BillingScreen />;
     return adminRoute ? <AdminApp /> : <App />;
   }
 
-  return <ClerkGate adminRoute={adminRoute} />;
+  return <ClerkGate adminRoute={adminRoute} billingRoute={billingRoute} />;
 }
 
-function ClerkGate({ adminRoute }: { adminRoute: boolean }) {
+function ClerkGate({ adminRoute, billingRoute }: { adminRoute: boolean; billingRoute: boolean }) {
   const { getToken, isLoaded, isSignedIn } = useAuth();
   const { user } = useUser();
   const getTokenRef = useRef(getToken);
@@ -30,7 +34,7 @@ function ClerkGate({ adminRoute }: { adminRoute: boolean }) {
   }
 
   if (!isSignedIn) {
-    const destination = adminRoute ? "/admin" : "/app";
+    const destination = billingRoute ? BILLING_PATH : adminRoute ? "/admin" : "/app";
     const redirectProps = {
       fallbackRedirectUrl: destination,
       forceRedirectUrl: destination,
@@ -45,6 +49,10 @@ function ClerkGate({ adminRoute }: { adminRoute: boolean }) {
   const approverLabel =
     user?.fullName || user?.primaryEmailAddress?.emailAddress || user?.username || undefined;
   const accountSlot = <UserButton appearance={{ elements: { avatarBox: "clerk-avatar-box" } }} />;
+
+  if (billingRoute) {
+    return <BillingScreen getAuthToken={getAuthToken} accountSlot={accountSlot} />;
+  }
 
   if (adminRoute) {
     return (

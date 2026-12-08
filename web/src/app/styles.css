@@ -3616,6 +3616,117 @@ a {
   max-width: 620px;
 }
 
+.landing-pricing {
+  align-items: center;
+  background: var(--panel);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 28px 64px;
+  justify-content: center;
+}
+
+.landing-pricing-copy {
+  flex: 0 1 320px;
+}
+
+.landing-pricing-copy p,
+.billing-copy {
+  color: var(--muted);
+  line-height: 1.5;
+  margin: 0;
+}
+
+.landing-pricing-card {
+  align-items: start;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  display: grid;
+  gap: 13px;
+  justify-items: start;
+  max-width: 100%;
+  padding: 24px;
+}
+
+.landing-pricing .landing-pricing-card {
+  flex: 0 1 330px;
+}
+
+.landing-pricing-card h2,
+.landing-pricing-card h3,
+.landing-pricing-card p {
+  margin: 0;
+}
+
+.landing-pricing-card h2,
+.landing-pricing-card h3 {
+  font-size: 16px;
+}
+
+.billing-price strong {
+  font-size: 38px;
+  letter-spacing: -0.04em;
+  line-height: 1;
+}
+
+.billing-price span {
+  color: var(--muted);
+}
+
+.landing-pricing-card .landing-nav-button,
+.billing-header a {
+  gap: 8px;
+}
+
+.billing-page {
+  background: var(--bg);
+  height: 100dvh;
+  overflow: auto;
+  padding: 20px clamp(16px, 4vw, 48px);
+}
+
+.billing-header {
+  align-items: center;
+  display: flex;
+  justify-content: space-between;
+}
+
+.billing-header a {
+  align-items: center;
+  color: var(--text);
+  display: inline-flex;
+  text-decoration: none;
+}
+
+.billing-header a:hover {
+  text-decoration: underline;
+}
+
+.billing-panel {
+  margin: 48px auto;
+  max-width: 480px;
+}
+
+.billing-panel h1 {
+  font-size: 26px;
+  margin: 0 0 16px;
+}
+
+.billing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.billing-actions:empty {
+  display: none;
+}
+
+.billing-actions button:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
 .landing-audience-section {
   background: var(--panel);
   padding-bottom: 68px;
@@ -18486,6 +18597,11 @@ button.bulk-recipient-select:hover {
 }
 
 @media (max-width: 480px) {
+  .landing-nav {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
   .landing-primary,
   .landing-secondary {
     width: 100%;
@@ -18493,6 +18609,11 @@ button.bulk-recipient-select:hover {
 
   .landing-nav-actions {
     flex: 0 0 auto;
+    gap: 2px;
+  }
+
+  .landing-nav-actions .landing-nav-button {
+    padding-inline: 8px;
   }
 
   .landing-proof-row {

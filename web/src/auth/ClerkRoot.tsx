@@ -33,6 +33,7 @@ import {
 } from "lucide-react";
 import { lazy, type ReactNode, Suspense, useEffect, useRef, useState } from "react";
 import worldMapTextureUrl from "../assets/world-map-equirectangular.svg";
+import { BILLING_PATH, BILLING_PRICE } from "../billing/plan";
 import { getApiBaseUrl, getClerkPublishableKey, isAuthDisabled } from "../config/env";
 import { AuthLoadingScreen } from "./AuthLoadingScreen";
 
@@ -193,6 +194,7 @@ function LandingPage({ authEnabled }: { authEnabled: boolean }) {
             </div>
           </div>
           <div className="landing-nav-actions">
+            <a href="#pricing" className="landing-nav-button landing-nav-signin">Pricing</a>
             <LandingSignInAction authEnabled={authEnabled} className="landing-nav-button landing-nav-signin">
               Sign in
             </LandingSignInAction>
@@ -232,6 +234,21 @@ function LandingPage({ authEnabled }: { authEnabled: boolean }) {
         <DataProvenanceSection />
 
         <OutreachSection />
+
+        <section id="pricing" className="landing-section landing-pricing" aria-labelledby="pricing-title">
+          <div className="landing-pricing-copy">
+            <h2 id="pricing-title">Pricing</h2>
+            <p>Support ScoutLead while we test subscriptions.</p>
+          </div>
+          <div className="landing-pricing-card">
+            <h3>Early access</h3>
+            <p className="billing-price"><strong>{BILLING_PRICE}</strong> <span>/ month</span></p>
+            <a className="landing-nav-button landing-nav-primary" href={`${BILLING_PATH}?signup=1`}>
+              Subscribe <ArrowRight size={16} aria-hidden="true" />
+            </a>
+            <p className="billing-copy">Renews monthly. Cancel anytime in Billing.</p>
+          </div>
+        </section>
 
         <FaqSection />
 
