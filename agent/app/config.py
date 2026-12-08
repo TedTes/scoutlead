@@ -44,6 +44,9 @@ class Settings(BaseSettings):
     clerk_jwt_issuer: str | None = None
     clerk_jwks_url: str | None = None
     admin_emails: str | list[str] = []
+    stripe_secret_key: str | None = None
+    stripe_price_id: str | None = None
+    billing_app_origin: str | None = None
 
     @property
     def admin_email_set(self) -> set[str]:

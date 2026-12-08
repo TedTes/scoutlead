@@ -11,6 +11,7 @@ from app.dependencies import create_app_services
 from admin.routes import router as admin_router
 from audience_runs.routes import router as audience_runs_router
 from auth.middleware import AuthMiddleware
+from billing.routes import router as billing_router
 from campaigns.routes import router as campaigns_router
 from db.session import create_database
 from discovery_runs.routes import router as discovery_runs_router
@@ -64,6 +65,7 @@ def create_app() -> FastAPI:
     app.include_router(products_router)
     app.include_router(admin_router)
     app.include_router(audience_runs_router)
+    app.include_router(billing_router)
     app.include_router(campaigns_router)
     app.include_router(discovery_runs_router)
     app.include_router(email_connections_router)

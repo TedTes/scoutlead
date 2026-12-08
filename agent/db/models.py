@@ -59,6 +59,17 @@ class WorkspaceModel(TimestampMixin, Base):
     )
 
 
+class WorkspaceBillingModel(Base):
+    __tablename__ = "workspace_billing"
+
+    workspace_id: Mapped[str] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="CASCADE"), primary_key=True
+    )
+    test_mode: Mapped[bool] = mapped_column(Boolean, primary_key=True)
+    stripe_customer_id: Mapped[str] = mapped_column(String(255), unique=True)
+    stripe_checkout_session_id: Mapped[str | None] = mapped_column(String(255))
+
+
 class AdminAuditEventModel(TimestampMixin, Base):
     __tablename__ = "admin_audit_events"
     __table_args__ = (

@@ -68,6 +68,12 @@ deployment steps.
 The web workflow uses `--path-as-root`, so the uploaded archive root is the `web` directory itself.
 For that reason the web service root directory is `/`, not `/web`.
 
+## Optional early access billing
+
+Create a fixed CA$1 monthly recurring price in Stripe and enable subscription cancellation in the default [Customer Portal settings](https://dashboard.stripe.com/settings/billing/portal). Start in a Stripe sandbox and test checkout and cancellation before configuring live mode.
+
+Set `STRIPE_SECRET_KEY`, `STRIPE_PRICE_ID`, and `BILLING_APP_ORIGIN` on the API service. Use the Stripe secret and price from the same mode, and set the origin to the frontend URL without a path, for example `https://scoutlead.io`. Keep the secret on the API service. The API's normal startup migration creates the workspace billing table.
+
 ## GitHub release environment
 
 Each GitHub environment that deploys to Railway needs these values:
