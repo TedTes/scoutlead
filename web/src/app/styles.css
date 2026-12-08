@@ -270,6 +270,7 @@
 }
 
 .outreach-workspace-tabs button {
+  flex: none;
   white-space: nowrap;
 }
 
@@ -387,7 +388,6 @@
 
 .outreach-input-evidence,
 .outreach-input-form,
-.generated-proposal-summary,
 .generated-channel-workspace {
   background: #fff;
   border: 1px solid #d9e0e6;
@@ -464,8 +464,7 @@
   padding: 18px 20px;
 }
 
-.outreach-input-evidence > span,
-.generated-proposal-summary span {
+.outreach-input-evidence > span {
   color: #8995a5;
   display: block;
   font-size: 10px;
@@ -485,60 +484,6 @@
   overflow: hidden;
 }
 
-.outreach-context-drawer {
-  border-bottom: 1px solid #e4e8ec;
-}
-
-.outreach-context-drawer > summary {
-  align-items: center;
-  cursor: pointer;
-  display: flex;
-  gap: 8px;
-  list-style: none;
-  padding: 14px 20px;
-}
-
-.outreach-context-drawer > summary::-webkit-details-marker {
-  display: none;
-}
-
-.outreach-context-drawer > summary::after {
-  color: #778391;
-  content: "+";
-  font-size: 17px;
-  margin-left: auto;
-}
-
-.outreach-context-drawer[open] > summary::after {
-  content: "−";
-}
-
-.outreach-context-drawer > summary span {
-  color: #37424d;
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.outreach-context-drawer > summary em {
-  color: #929dab;
-  font-size: 10px;
-  font-style: normal;
-}
-
-.outreach-context-drawer > div {
-  border-top: 1px solid #edf0f2;
-}
-
-.outreach-context-drawer label {
-  border-bottom: 1px solid #edf0f2;
-  display: block;
-  padding: 16px 20px;
-}
-
-.outreach-context-drawer label:last-child {
-  border-bottom: 0;
-}
-
 .outreach-input-form > label {
   border-bottom: 1px solid #e4e8ec;
   display: block;
@@ -546,7 +491,6 @@
 }
 
 .outreach-input-form > label > span,
-.outreach-context-drawer label > span,
 .generated-channel-editor label > span {
   color: #596575;
   display: block;
@@ -672,76 +616,8 @@
   padding: 10px 20px;
 }
 
-.generated-proposal-summary {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  overflow: hidden;
-}
-
-.generated-proposal-summary p {
-  border-right: 1px solid #e3e8ec;
-  color: #2d353d;
-  font-size: 13px;
-  line-height: 1.45;
-  margin: 0;
-  min-width: 0;
-  padding: 16px 18px;
-}
-
-.generated-proposal-summary p:last-child {
-  border-right: 0;
-}
-
-.generated-proposal-summary a {
-  color: #087e55;
-  overflow-wrap: anywhere;
-}
-
 .generated-channel-workspace {
   overflow: hidden;
-}
-
-.generated-channel-tabs {
-  align-items: center;
-  border-bottom: 1px solid #dfe5ea;
-  display: flex;
-  gap: 2px;
-  padding: 9px 12px 0;
-}
-
-.generated-channel-tabs button {
-  background: transparent;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  color: #707c8c;
-  font-size: 12px;
-  font-weight: 650;
-  padding: 9px 12px 10px;
-}
-
-.generated-channel-tabs button span,
-.generated-channel-tabs button small {
-  display: block;
-}
-
-.generated-channel-tabs button small {
-  color: #9aa4b2;
-  font-size: 9px;
-  font-weight: 500;
-  margin-top: 2px;
-}
-
-.generated-channel-tabs button.is-missing {
-  color: #8a95a3;
-}
-
-.generated-channel-tabs button.active {
-  border-bottom-color: #15965a;
-  color: #20262d;
-}
-
-.generated-channel-tabs .generated-edit-inputs {
-  margin-left: auto;
 }
 
 .generated-channel-editor {
@@ -844,19 +720,6 @@
     gap: 14px;
     overflow-x: auto;
     padding: 0 14px;
-  }
-
-  .generated-proposal-summary {
-    grid-template-columns: 1fr;
-  }
-
-  .generated-proposal-summary p {
-    border-bottom: 1px solid #e3e8ec;
-    border-right: 0;
-  }
-
-  .generated-channel-tabs {
-    overflow-x: auto;
   }
 }
 
@@ -14365,40 +14228,6 @@ button.bulk-recipient-select:hover {
   gap: 7px;
 }
 
-.outreach-context-actions {
-  align-items: center;
-  border-top: 1px solid var(--line);
-  display: flex;
-  gap: 12px;
-  justify-content: space-between;
-  padding: 12px 16px;
-}
-
-.outreach-context-actions > span {
-  color: var(--faint);
-  font-size: 11px;
-}
-
-.outreach-context-actions > button {
-  align-items: center;
-  background: var(--black);
-  border: 1px solid var(--black);
-  border-radius: 8px;
-  color: white;
-  display: inline-flex;
-  font-size: 12px;
-  font-weight: 650;
-  gap: 6px;
-  min-height: 34px;
-  padding: 7px 12px;
-}
-
-.outreach-context-actions > button:disabled {
-  background: var(--panel-muted);
-  border-color: var(--line);
-  color: var(--faint);
-}
-
 .outreach-header-actions > button,
 .outreach-header-actions > .outreach-google-profile {
   align-items: center;
@@ -14608,10 +14437,6 @@ button.bulk-recipient-select:hover {
   border-bottom: 0;
   flex: 1 1 auto;
   min-width: 0;
-}
-
-.contacted-channel-bar .outreach-workspace-tabs button {
-  flex: none;
 }
 
 .contacted-channel-more {
