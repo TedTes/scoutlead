@@ -30,6 +30,42 @@ const channelLabels: Record<LeadOutcomeChannel, string> = {
 const channels = ["email", "text", "instagram", "phone", "contact_form", "visit"] as const;
 type OutreachChannel = (typeof channels)[number];
 const isOutreachChannel = (channel: LeadOutcomeChannel): channel is OutreachChannel => channels.some((name) => name === channel);
+
+export function OutreachChannelTabs<Channel extends string>({ channels, label, selected, tabId, onSelect }: {
+  channels: readonly Channel[];
+  label: (channel: Channel) => string;
+  selected: Channel;
+  tabId: string;
+  onSelect: (channel: Channel) => void;
+}) {
+  return (
+    <div className="outreach-workspace-tabs" role="tablist" aria-label="Outreach channels">
+      {channels.map((channel, index) => (
+        <button type="button" role="tab" key={channel} id={`${tabId}-${channel}`}
+          className={channel === selected ? "active" : undefined}
+          aria-selected={channel === selected} aria-controls={`${tabId}-messages`}
+          tabIndex={channel === selected ? 0 : -1}
+          onClick={() => onSelect(channel)}
+          onKeyDown={(event) => {
+            const nextIndex = event.key === "ArrowRight" ? (index + 1) % channels.length
+              : event.key === "ArrowLeft" ? (index + channels.length - 1) % channels.length
+              : event.key === "Home" ? 0 : event.key === "End" ? channels.length - 1 : -1;
+            if (nextIndex === -1) return;
+            event.preventDefault();
+            const next = channels[nextIndex];
+            onSelect(next);
+            event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(
+              `[data-channel="${next}"]`,
+            )?.focus();
+          }}
+          data-channel={channel}>
+          {label(channel)}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 const touchResults = {
   message_sent: "Message sent", reached: "Reached", voicemail: "Left voicemail", no_answer: "No answer",
 };
@@ -313,30 +349,8 @@ export function ContactedOutreach({ api, lead, onChanged, demo, drafts, business
   return (
     <>
       <div className="contacted-channel-bar">
-        <div className="outreach-workspace-tabs" role="tablist" aria-label="Outreach channels">
-          {channels.map((name, index) => (
-            <button type="button" role="tab" key={name} id={`${tabId}-${name}`}
-              className={name === selectedChannel ? "active" : undefined}
-              aria-selected={name === selectedChannel} aria-controls={`${tabId}-messages`}
-              tabIndex={name === selectedChannel ? 0 : -1}
-              onClick={() => setActiveChannel(name)}
-              onKeyDown={(event) => {
-                const nextIndex = event.key === "ArrowRight" ? (index + 1) % channels.length
-                  : event.key === "ArrowLeft" ? (index + channels.length - 1) % channels.length
-                  : event.key === "Home" ? 0 : event.key === "End" ? channels.length - 1 : -1;
-                if (nextIndex === -1) return;
-                event.preventDefault();
-                const next = channels[nextIndex];
-                setActiveChannel(next);
-                event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(
-                  `[data-channel="${next}"]`,
-                )?.focus();
-              }}
-              data-channel={name}>
-              {channelLabels[name]}
-            </button>
-          ))}
-        </div>
+        <OutreachChannelTabs channels={channels} label={(name) => channelLabels[name]}
+          selected={selectedChannel} tabId={tabId} onSelect={setActiveChannel} />
         {data || businessJson || demo?.url || unassignedEvents.length ? (
           <details className="contacted-channel-more" ref={moreMenu}
             onBlur={(event) => {
