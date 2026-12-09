@@ -1,15 +1,14 @@
 from datetime import datetime, timedelta
 
 from sqlalchemy import exists, func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
+from business_attributes.eligibility import DEFAULT_MINIMUM_FACT_CONFIDENCE, eligible_fact_condition
 from business_index.eligibility import lead_eligible_business_conditions
-from db.models import BusinessModel, LeadEvaluationModel, QueueJobModel
-from leads.assessment import POLICY_VERSION
+from canonical.business_entity import GOOGLE_PLACES_SOURCES
+from db.models import BusinessAttributeModel, BusinessModel, LeadEvaluationModel, QueueJobModel
+from leads.assessment import MIN_GOOGLE_REVIEWS, POLICY_VERSION
 from shared.utils import utcnow
-
-
-REVIEWABLE_VERDICTS = ("qualified", "insufficient_evidence")
 
 
 def current_evaluation_conditions():
@@ -22,25 +21,43 @@ def current_evaluation_conditions():
     )
 
 
-def current_evaluation_exists(workspace_id: str, *, verdicts: tuple[str, ...] = ()):
+def current_google_reviews_meet_minimum(*, now: datetime | None = None):
+    reviews = aliased(BusinessAttributeModel, name="current_google_reviews")
+    return exists(
+        select(reviews.id).where(
+            reviews.business_id == BusinessModel.id,
+            reviews.attribute_key == "google_review_count",
+            reviews.source_provider.in_(GOOGLE_PLACES_SOURCES),
+            reviews.value_type == "number",
+            reviews.value_number >= MIN_GOOGLE_REVIEWS,
+            eligible_fact_condition(
+                reviews,
+                minimum_confidence=DEFAULT_MINIMUM_FACT_CONFIDENCE,
+                now=now,
+            ),
+        ).correlate(BusinessModel)
+    )
+
+
+def current_evaluation_exists(workspace_id: str, *, qualified_only: bool = False):
     statement = select(LeadEvaluationModel.business_id).where(
         LeadEvaluationModel.workspace_id == workspace_id,
         LeadEvaluationModel.business_id == BusinessModel.id,
         *current_evaluation_conditions(),
     )
-    if verdicts:
-        statement = statement.where(LeadEvaluationModel.verdict.in_(verdicts))
+    if qualified_only:
+        statement = statement.where(
+            LeadEvaluationModel.verdict == "qualified",
+            current_google_reviews_meet_minimum(),
+        )
     return exists(statement.correlate(BusinessModel))
 
 
 def reviewable_business_ids(workspace_id: str):
     return (
         select(BusinessModel.id)
-        .join(LeadEvaluationModel, LeadEvaluationModel.business_id == BusinessModel.id)
         .where(
-            LeadEvaluationModel.workspace_id == workspace_id,
-            LeadEvaluationModel.verdict.in_(REVIEWABLE_VERDICTS),
-            *current_evaluation_conditions(),
+            current_evaluation_exists(workspace_id, qualified_only=True),
             *lead_eligible_business_conditions(),
         )
         .correlate(None)

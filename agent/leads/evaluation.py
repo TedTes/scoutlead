@@ -14,7 +14,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ai_controls.service import AIControl
+from business_attributes.eligibility import DEFAULT_MINIMUM_FACT_CONFIDENCE, fact_is_eligible
 from business_attributes.repository import BusinessAttributeRepository, attribute_value
+from canonical.business_entity import GOOGLE_PLACES_SOURCES
 from db.models import BusinessAttributeModel, BusinessModel, LeadEvaluationModel, QueueJobModel, WorkspaceModel
 from job_queue.repository import QueueRepository
 from job_queue.schemas import JobStatus, JobType
@@ -342,6 +344,11 @@ def evaluate_lead(session: Session, ai: AIControl, job: QueueJobModel) -> None:
         for key in EVIDENCE_KEYS:
             row = rows.get(key)
             if row is None or not _current_evidence(row, now):
+                continue
+            if key == "google_review_count" and (
+                row.source_provider not in GOOGLE_PLACES_SOURCES
+                or not fact_is_eligible(row, minimum_confidence=DEFAULT_MINIMUM_FACT_CONFIDENCE, now=now)
+            ):
                 continue
             value = attribute_value(row)
             if value is None or not isinstance(value, (str, int, float, bool)):

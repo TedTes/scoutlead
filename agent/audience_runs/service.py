@@ -23,7 +23,7 @@ from db.models import (
     TerritoryModel,
 )
 from leads.disposition import apply_business_review_status, dismissed_business_ids
-from leads.evaluated import REVIEWABLE_VERDICTS, current_evaluation_exists, reviewable_business_ids
+from leads.evaluated import current_evaluation_exists, reviewable_business_ids
 from leads.repository import LeadRepository
 from leads.schemas import ContactPolicyStatus, LeadContactPolicyUpdate, LeadReviewStatus, LeadUpdate
 from shared.errors import ConflictError, NotFoundError
@@ -93,8 +93,7 @@ class AudienceRunService:
             # hydration must not expand that into an 8x candidate batch.
             limit=audience.match_requested_count,
             exclude_business_ids=dismissed,
-            evaluation_condition=current_evaluation_exists(audience.workspace_id, verdicts=REVIEWABLE_VERDICTS),
-            qualified_evaluation=current_evaluation_exists(audience.workspace_id, verdicts=("qualified",)),
+            evaluation_condition=current_evaluation_exists(audience.workspace_id, qualified_only=True),
         )
 
         existing = {

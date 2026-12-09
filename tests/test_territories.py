@@ -1726,16 +1726,7 @@ def test_audience_run_returns_new_results_then_reuses_previous_results() -> None
                 source_evidence_id=None,
             ),
         )
-        facts.upsert(
-            businesses[0].id,
-            BusinessAttributeValue(
-                key=BusinessAttributeKey.GOOGLE_REVIEW_COUNT,
-                value=37,
-                observed_at=utcnow(),
-                source_evidence_id=None,
-            ),
-            commit=True,
-        )
+        _store_google_reviews(session, businesses[0].id, 37)
         profile = TerritoryService(
             session,
             workspace_id="workspace:first",
@@ -1769,7 +1760,7 @@ def test_audience_run_returns_new_results_then_reuses_previous_results() -> None
         }
         assert {(lead.google_rating, lead.google_review_count) for lead in leads} == {
             (4.8, 37),
-            (None, None),
+            (None, 24),
         }
         first_page, next_cursor = service.latest_lead_page(
             profile.id,
@@ -3421,12 +3412,13 @@ def test_background_evaluation_gates_saved_searches_and_inbox() -> None:
             runs.process(runs.create(profile.id).id)
             assert runs.latest_lead_page(profile.id) == ([], None)
 
-        _store_google_reviews(session, candidate.id, 24)
         ai = SimpleNamespace(
             estimate=lambda *_args, **_kwargs: {"model": None, "estimated_micros": None},
         )
         inbox = WorkspaceLeadService(session, workspace_id=workspace)
         assert inbox.page().total == 0
+        assert enqueue_lead_evaluations(session, ai, daily_limit=1) == 0
+        _store_google_reviews(session, candidate.id, 24)
         assert enqueue_lead_evaluations(session, ai, daily_limit=1) == 1
         assert enqueue_lead_evaluations(session, ai, daily_limit=1) == 0
         queue = QueueRepository(session)
@@ -3467,7 +3459,7 @@ def test_background_evaluation_gates_saved_searches_and_inbox() -> None:
         assert [lead.business_id for lead in inbox.page(view="shortlisted").items] == [candidate.id]
 
 
-def test_incomplete_evaluation_appears_after_refresh_and_a_qualified_match_takes_priority() -> None:
+def test_incomplete_evaluations_and_expired_reviews_stay_out_of_leads() -> None:
     with _session_factory()() as session:
         workspace = "workspace:first"
         offer = _offer(session, workspace_id=workspace)
@@ -3487,13 +3479,10 @@ def test_incomplete_evaluation_appears_after_refresh_and_a_qualified_match_takes
 
         queue = QueueRepository(session)
         _store_test_evaluation(session, incomplete_id, workspace_id=workspace, verdict="insufficient_evidence")
-        assert enqueue_searches_with_new_evaluations(session) == 1
-        refresh = queue.claim_next()
-        assert refresh.type == JobType.AUDIENCE_RUN
-        runs.process(refresh.payload["audience_run_id"])
-        queue.complete(refresh.id)
-        assert [item.business_id for item in runs.latest_leads_for_audience(profile.id)] == [incomplete_id]
-        assert [item.business_id for item in inbox.page().items] == [incomplete_id]
+        assert enqueue_searches_with_new_evaluations(session) == 0
+        runs.process(profile.id)
+        assert runs.latest_leads_for_audience(profile.id) == []
+        assert inbox.page().total == 0
 
         _store_test_evaluation(session, qualified_id, workspace_id=workspace)
         assert enqueue_searches_with_new_evaluations(session) == 1
@@ -3501,8 +3490,13 @@ def test_incomplete_evaluation_appears_after_refresh_and_a_qualified_match_takes
         runs.process(refresh.payload["audience_run_id"])
         queue.complete(refresh.id)
         assert [item.business_id for item in runs.latest_leads_for_audience(profile.id)] == [qualified_id]
+        assert [item.business_id for item in inbox.page().items] == [qualified_id]
 
-        session.get(LeadEvaluationModel, (workspace, qualified_id)).verdict = "not_qualified"
+        count = session.scalar(select(BusinessAttributeModel).where(
+            BusinessAttributeModel.business_id == qualified_id,
+            BusinessAttributeModel.attribute_key == "google_review_count",
+        ))
+        count.expires_at = utcnow() - timedelta(seconds=1)
         session.commit()
         assert inbox.page().total == 0
         assert runs.latest_leads_for_audience(profile.id) == []
@@ -3677,7 +3671,7 @@ def test_evaluation_scores_review_history_without_changing_lead_workflow(
             assert source["source_url"] == "https://example.test/listing"
         workspace_leads = WorkspaceLeadService(session, workspace_id=workspace)
         delivered = workspace_leads.page(view="inbox").items
-        visible = expected_verdict in {"qualified", "insufficient_evidence"}
+        visible = expected_verdict == "qualified"
         assert [item.id for item in delivered] == ([lead.id] if visible else [])
         assert workspace_leads.counts().shortlisted == 0
         pending, _ = service.prepare(EvaluationScope(), ai)
@@ -4310,6 +4304,7 @@ def _store_google_reviews(session, business_id: str, count: int) -> None:
         BusinessAttributeValue(
             key="google_review_count", value=count, confidence=95, observed_at=utcnow(),
             source_provider="google_places", source_url="https://maps.google.com/",
+            evidence_hash="a" * 64,
         ),
         commit=True,
     )
@@ -4319,6 +4314,12 @@ def _store_test_evaluation(
     session, business_id: str, *, workspace_id: str, verdict="qualified", version=POLICY_VERSION,
 ):
     business = session.get(BusinessModel, business_id)
+    if verdict == "qualified" and version == POLICY_VERSION:
+        reviews = BusinessAttributeRepository(session).map_for_businesses(
+            [business_id]
+        ).get(business_id, {}).get("google_review_count")
+        if reviews is None:
+            _store_google_reviews(session, business_id, 24)
     now = utcnow()
     session.add(LeadEvaluationModel(
         workspace_id=workspace_id,
