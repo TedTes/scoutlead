@@ -32,7 +32,7 @@ import type { CSSProperties, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { ApiClient } from "../api/client";
 import { AudienceProfileScreen } from "./AudienceProfileScreen";
-import { LeadWebsiteAttributes } from "../components/LeadWebsiteAttributes";
+import { LeadWebsiteEvaluation } from "../components/LeadWebsiteEvaluation";
 import { AICostEstimate } from "../components/AICostEstimate";
 import { ContactedOutreach, OutreachChannelTabs, OutreachTouchForm, contactDate, followUpDue, outreachStages } from "../components/ContactedOutreach";
 import { searchIntentFromRun } from "../components/SearchIntentChips";
@@ -85,7 +85,7 @@ import {
 } from "../utils/contact-fields";
 import type { LeadWorkflowView } from "../types/navigation";
 
-type DrawerTab = "overview" | "attributes" | "evidence";
+type DrawerTab = "overview" | "evaluation" | "evidence";
 type ContactActivityTone = "done" | "pending" | "warning" | "blocked";
 type ContactActivityItem = {
   label: string;
@@ -1073,7 +1073,7 @@ export function ResultsScreen({
             api={territoryApi}
             audiences={territories.filter((territory) => territory.product_id === detailContact.product_id)}
             contact={detailContact}
-            showAttributes={workflowView === "inbox"}
+            showEvaluation={workflowView === "inbox"}
             dismissedView={workflowView === "dismissed"}
             persistent={desktopSplitView}
             message={selectedMessage}
@@ -3901,53 +3901,12 @@ function ContactCard({
   );
 }
 
-function BusinessAttributes({ contact }: { contact: DiscoveryResult }) {
-  const stored = getRawObjects(contact)
-    .map((source) => source.business_attributes)
-    .find(isRecord);
-  const attributes = Object.entries({
-    business_name: contact.company_name,
-    address: getAddress(contact),
-    website_url: contact.website_url,
-    phone: contact.contact_phone,
-    google_rating: getRating(contact),
-    google_review_count: getReviewCount(contact),
-    ...(stored || {}),
-  }).flatMap(([key, entry]) => {
-    if (key.startsWith("__source_payload__:")) return [];
-    const value = isRecord(entry) && "value" in entry ? entry.value : entry;
-    if (value == null || (typeof value === "string" && ["", "unknown"].includes(value.trim().toLowerCase()))) return [];
-    let text: string;
-    if (typeof value === "boolean") {
-      text = value ? "Yes" : "No";
-    } else if (Array.isArray(value)) {
-      text = value.map(rawValueToString).filter(Boolean).join(", ") || JSON.stringify(value);
-    } else if (typeof value === "object") {
-      text = rawValueToString(value) || JSON.stringify(value);
-    } else {
-      text = String(value);
-    }
-    return [{ key, text }];
-  }).sort((left, right) => left.key.localeCompare(right.key));
-
-  return (
-    <dl className="drawer-source-data drawer-business-attributes" aria-label="Stored business attributes">
-      {attributes.map(({ key, text }) => (
-        <div key={key}>
-          <dt>{profileValueLabel(key)}</dt>
-          <dd>{text}</dd>
-        </div>
-      ))}
-    </dl>
-  );
-}
-
 function ContactDrawer({
   api,
   audiences,
   contact,
   dismissedView = false,
-  showAttributes = false,
+  showEvaluation = false,
   gmailConnected,
   message,
   onClose,
@@ -3967,7 +3926,7 @@ function ContactDrawer({
   audiences: Territory[];
   contact: DiscoveryResult;
   dismissedView?: boolean;
-  showAttributes?: boolean;
+  showEvaluation?: boolean;
   gmailConnected: boolean;
   message: Message | undefined;
   onClose: () => void;
@@ -3997,7 +3956,7 @@ function ContactDrawer({
   const [draftBody, setDraftBody] = useState("");
   const [savingDraft, setSavingDraft] = useState(false);
   const [selectedTab, setActiveTab] = useState<DrawerTab>("overview");
-  const activeTab = selectedTab === (showAttributes ? "evidence" : "attributes") ? "overview" : selectedTab;
+  const activeTab = selectedTab === (showEvaluation ? "evidence" : "evaluation") ? "overview" : selectedTab;
   const [outreachOpen, setOutreachOpen] = useState(false);
   const [selectedOutcome, setSelectedOutcome] = useState<LeadOutcomeValue | "">("");
   const [savingOutcome, setSavingOutcome] = useState(false);
@@ -4353,23 +4312,23 @@ function ContactDrawer({
           </div>
         </header>
 
-            <nav className={`drawer-tabs${showAttributes ? " lead-detail-tabs" : ""}`} aria-label="Contact detail sections">
+            <nav className={`drawer-tabs${showEvaluation ? " lead-detail-tabs" : ""}`} aria-label="Contact detail sections">
               <button
                 aria-pressed={activeTab === "overview"}
                 className={activeTab === "overview" ? "active" : ""}
                 type="button"
                 onClick={() => setActiveTab("overview")}
               >
-                {showAttributes ? "Details" : "Overview"}
+                {showEvaluation ? "Details" : "Overview"}
               </button>
-              {showAttributes ? (
+              {showEvaluation ? (
                 <button
-                  aria-pressed={activeTab === "attributes"}
-                  className={activeTab === "attributes" ? "active" : ""}
+                  aria-pressed={activeTab === "evaluation"}
+                  className={activeTab === "evaluation" ? "active" : ""}
                   type="button"
-                  onClick={() => setActiveTab("attributes")}
+                  onClick={() => setActiveTab("evaluation")}
                 >
-                  Attributes
+                  Evaluation
                 </button>
               ) : (
                 <button
@@ -4428,37 +4387,32 @@ function ContactDrawer({
             ) : null}
 
             <div className="drawer-body">
-              {activeTab === "attributes" ? (
-                <>
-                  <LeadWebsiteAttributes
-                    key={contact.business_id || contact.id}
-                    api={api}
-                    contact={contact}
-                  />
-                  <BusinessAttributes contact={contact} />
-                </>
+              {activeTab === "evaluation" ? (
+                <LeadWebsiteEvaluation key={contact.business_id || contact.id} api={api} contact={contact} />
               ) : null}
               {activeTab === "overview" ? (
                 <>
-                  <section className="drawer-opportunity-panel">
-                    <div className="drawer-section-heading">
-                      <h3>Matched signals</h3>
-                    </div>
-                    {opportunity.services?.length ? <div className="drawer-matched-services">{opportunity.services.map((service) => <span key={service}>{service}</span>)}</div> : null}
-                    {opportunityReasons.length ? (
-                      <ul>
-                        {opportunityReasons.slice(0, 4).map((reason) => (
-                          <li key={reason}>{reason}</li>
-                        ))}
-                      </ul>
-                    ) : (
-                      <p>
-                        {opportunity.level === "unknown"
-                          ? "Signal checks are still pending for this business."
-                          : "No matching signal is available from the latest checks."}
-                      </p>
-                    )}
-                  </section>
+                  {!showEvaluation ? (
+                    <section className="drawer-opportunity-panel">
+                      <div className="drawer-section-heading">
+                        <h3>Matched signals</h3>
+                      </div>
+                      {opportunity.services?.length ? <div className="drawer-matched-services">{opportunity.services.map((service) => <span key={service}>{service}</span>)}</div> : null}
+                      {opportunityReasons.length ? (
+                        <ul>
+                          {opportunityReasons.slice(0, 4).map((reason) => (
+                            <li key={reason}>{reason}</li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p>
+                          {opportunity.level === "unknown"
+                            ? "Signal checks are still pending for this business."
+                            : "No matching signal is available from the latest checks."}
+                        </p>
+                      )}
+                    </section>
+                  ) : null}
 
                   <p className="drawer-summary">{drawerSummary}</p>
 

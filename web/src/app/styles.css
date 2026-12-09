@@ -11653,13 +11653,19 @@ body.is-resizing-navigation .rail {
   width: 40px;
 }
 
-.lead-website-attributes {
-  margin-bottom: 16px;
-}
-
-.lead-website-attributes h3 {
+.lead-website-evaluation h3 {
   font-size: 14px;
   margin: 0;
+}
+
+.lead-website-evaluation dd.is-failed {
+  color: var(--red);
+  font-weight: 600;
+}
+
+.lead-website-evaluation dd.is-partial {
+  color: var(--amber);
+  font-weight: 600;
 }
 
 .results-header-action[data-tooltip]::after {
