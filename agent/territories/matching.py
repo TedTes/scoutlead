@@ -14,7 +14,7 @@ from business_attributes.eligibility import (
 )
 from business_attributes.repository import attribute_value
 from business_attributes.source_payloads import SOURCE_PAYLOAD_PREFIX
-from business_index.eligibility import searchable_business_conditions
+from business_index.eligibility import lead_eligible_business_conditions
 from canonical.normalization import (
     email_from_raw,
     normalize_email,
@@ -130,7 +130,7 @@ class ProfileMatchService:
             )
             .where(BusinessNicheMembershipModel.niche_id.in_(niche_ids))
             .where(active_membership_condition())
-            .where(*searchable_business_conditions())
+            .where(*lead_eligible_business_conditions())
         )
         if condition is not None:
             statement = statement.where(condition)

@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import exists, func, select
 from sqlalchemy.orm import Session
 
-from business_index.eligibility import searchable_business_conditions
+from business_index.eligibility import lead_eligible_business_conditions
 from db.models import BusinessModel, LeadEvaluationModel, QueueJobModel
 from leads.assessment import POLICY_VERSION
 from shared.utils import utcnow
@@ -41,7 +41,7 @@ def reviewable_business_ids(workspace_id: str):
             LeadEvaluationModel.workspace_id == workspace_id,
             LeadEvaluationModel.verdict.in_(REVIEWABLE_VERDICTS),
             *current_evaluation_conditions(),
-            *searchable_business_conditions(),
+            *lead_eligible_business_conditions(),
         )
         .correlate(None)
     )

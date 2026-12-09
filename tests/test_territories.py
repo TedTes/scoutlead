@@ -920,6 +920,15 @@ def test_saved_city_search_recovers_legacy_keys_without_mixing_regions() -> None
                 first_seen_at=now,
                 last_seen_at=now,
             ))
+            CanonicalRepository(session).record_business_evidence(
+                business=business,
+                source="google_places",
+                raw={
+                    "id": f"places/{business.id}",
+                    "businessStatus": "OPERATIONAL",
+                    "websiteUri": business.website_url,
+                },
+            )
         session.commit()
         profile = TerritoryService(session, workspace_id="workspace:first").create_profile(
             ProfileCreate(
@@ -3353,7 +3362,10 @@ def test_workspace_lead_read_model_returns_counts_and_one_page() -> None:
         active = repository.create_from_seed(
             campaign.id,
             offer.id,
-            LeadSeedInput(company_name="Active Painting", geography="Toronto"),
+            LeadSeedInput(
+                company_name="Active Painting", geography="Toronto", source="google_places",
+                raw={"id": "places/active-painting", "businessStatus": "OPERATIONAL"},
+            ),
         )
         dismissed = repository.create_from_seed(
             campaign.id,
@@ -3496,6 +3508,64 @@ def test_incomplete_evaluation_appears_after_refresh_and_a_qualified_match_takes
         assert runs.latest_leads_for_audience(profile.id) == []
 
 
+def test_saved_results_and_inbox_require_current_google_operating_status() -> None:
+    with _session_factory()() as session:
+        workspace = "workspace:first"
+        offer = _offer(session, workspace_id=workspace)
+        _niche(session, slug="home_service_hvac", label="HVAC contractors")
+        _seed_hvac_businesses(session, evaluated_for=workspace)
+        profile = TerritoryService(session, workspace_id=workspace).create_profile(_profile_create(
+            session, product_id=offer.id, trades=["hvac"], customer_kind="residential",
+            market={"city": "Toronto", "radius_km": 25}, signals=[], exclude=[], limit=2,
+        ))
+        profile.batch_size = 2
+        runs = AudienceRunService(session, workspace_id=workspace)
+        runs.process(runs.create(profile.id).id)
+        inbox = WorkspaceLeadService(session, workspace_id=workspace)
+        assert inbox.page().total == runs.lead_count(profile.id) == 2
+
+        operational_facts = list(session.scalars(
+            select(BusinessAttributeModel)
+            .where(BusinessAttributeModel.attribute_key == "business_operational")
+            .order_by(BusinessAttributeModel.business_id)
+        ))
+        unverified, expired = operational_facts
+        unverified_business_id = unverified.business_id
+        session.delete(unverified)
+        expired.expires_at = utcnow() - timedelta(seconds=1)
+        session.commit()
+
+        assert inbox.page().total == 0
+        assert runs.latest_lead_page(profile.id) == ([], None)
+
+        BusinessAttributeRepository(session).upsert(
+            unverified_business_id,
+            BusinessAttributeValue(
+                key=BusinessAttributeKey.BUSINESS_OPERATIONAL,
+                value=True,
+                observed_at=utcnow(),
+                source_provider="openstreetmap",
+                evidence_hash="a" * 64,
+            ),
+            commit=True,
+        )
+        assert inbox.page().total == 0
+        assert runs.latest_lead_page(profile.id) == ([], None)
+        runs.process(profile.id)
+        assert runs.lead_count(profile.id) == 0
+
+        canonical = CanonicalRepository(session)
+        business = session.get(BusinessModel, unverified_business_id)
+        canonical.record_business_evidence(
+            business=business,
+            source="google_places",
+            raw={"id": f"places/{business.id}", "businessStatus": "OPERATIONAL"},
+        )
+        runs.process(profile.id)
+        assert [item.business_id for item in runs.latest_leads_for_audience(profile.id)] == [business.id]
+        assert [item.business_id for item in inbox.page().items] == [business.id]
+
+
 def test_evaluation_uses_the_workspace_inbox_and_reuses_existing_jobs() -> None:
     with _session_factory()() as session:
         workspace = "workspace:first"
@@ -3565,7 +3635,10 @@ def test_evaluation_scores_review_history_without_changing_lead_workflow(
             CampaignCreate(product_id=offer.id, name="Manual evaluations", max_leads=10)
         )
         lead = LeadRepository(session, workspace_id=workspace).create_from_seed(
-            campaign.id, offer.id, LeadSeedInput(company_name="North Painting", geography="Toronto"),
+            campaign.id, offer.id, LeadSeedInput(
+                company_name="North Painting", geography="Toronto", source="google_places",
+                raw={"id": "places/north-painting", "businessStatus": "OPERATIONAL"},
+            ),
         )
         if website_status is not None:
             BusinessAttributeRepository(session).upsert(
