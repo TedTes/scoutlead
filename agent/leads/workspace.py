@@ -20,7 +20,7 @@ from db.models import (
     TerritoryModel,
 )
 from leads.schemas import LeadRead, WorkspaceLeadCounts
-from leads.evaluated import qualified_business_ids
+from leads.evaluated import reviewable_business_ids
 from outcomes.follow_ups import OUTREACH_ZONE, REPLYABLE, display_stage
 from outcomes.policy import CONTACT_ATTEMPT_OUTCOMES
 from shared.utils import utcnow
@@ -146,11 +146,11 @@ class WorkspaceLeadService:
 
     def _visible_candidates(self) -> list[_Candidate]:
         canonical = self._canonical_candidates()
-        qualified = set(self.session.scalars(qualified_business_ids(self.workspace_id)))
+        reviewable = set(self.session.scalars(reviewable_business_ids(self.workspace_id)))
         return [
             item for item in canonical
             if not self._matches_view(item, "inbox") or (
-                item.key.startswith("business:") and item.key.removeprefix("business:") in qualified
+                item.key.startswith("business:") and item.key.removeprefix("business:") in reviewable
             )
         ]
 

@@ -3455,6 +3455,47 @@ def test_background_evaluation_gates_saved_searches_and_inbox() -> None:
         assert [lead.business_id for lead in inbox.page(view="shortlisted").items] == [candidate.id]
 
 
+def test_incomplete_evaluation_appears_after_refresh_and_a_qualified_match_takes_priority() -> None:
+    with _session_factory()() as session:
+        workspace = "workspace:first"
+        offer = _offer(session, workspace_id=workspace)
+        _niche(session, slug="home_service_hvac", label="HVAC contractors")
+        _seed_hvac_businesses(session)
+        incomplete, qualified = list(session.scalars(select(BusinessModel).order_by(BusinessModel.display_name)))
+        incomplete_id, qualified_id = incomplete.id, qualified.id
+        profile = TerritoryService(session, workspace_id=workspace).create_profile(_profile_create(
+            session, product_id=offer.id, trades=["hvac"], customer_kind="residential",
+            market={"city": "Toronto", "radius_km": 25}, signals=[], exclude=[], limit=1,
+        ))
+        profile.batch_size = 1
+        runs = AudienceRunService(session, workspace_id=workspace)
+        runs.process(runs.create(profile.id).id)
+        inbox = WorkspaceLeadService(session, workspace_id=workspace)
+        assert inbox.page().total == 0
+
+        queue = QueueRepository(session)
+        _store_test_evaluation(session, incomplete_id, workspace_id=workspace, verdict="insufficient_evidence")
+        assert enqueue_searches_with_new_evaluations(session) == 1
+        refresh = queue.claim_next()
+        assert refresh.type == JobType.AUDIENCE_RUN
+        runs.process(refresh.payload["audience_run_id"])
+        queue.complete(refresh.id)
+        assert [item.business_id for item in runs.latest_leads_for_audience(profile.id)] == [incomplete_id]
+        assert [item.business_id for item in inbox.page().items] == [incomplete_id]
+
+        _store_test_evaluation(session, qualified_id, workspace_id=workspace)
+        assert enqueue_searches_with_new_evaluations(session) == 1
+        refresh = queue.claim_next()
+        runs.process(refresh.payload["audience_run_id"])
+        queue.complete(refresh.id)
+        assert [item.business_id for item in runs.latest_leads_for_audience(profile.id)] == [qualified_id]
+
+        session.get(LeadEvaluationModel, (workspace, qualified_id)).verdict = "not_qualified"
+        session.commit()
+        assert inbox.page().total == 0
+        assert runs.latest_leads_for_audience(profile.id) == []
+
+
 def test_evaluation_uses_the_workspace_inbox_and_reuses_existing_jobs() -> None:
     with _session_factory()() as session:
         workspace = "workspace:first"
@@ -3563,7 +3604,8 @@ def test_evaluation_scores_review_history_without_changing_lead_workflow(
             assert source["source_url"] == "https://example.test/listing"
         workspace_leads = WorkspaceLeadService(session, workspace_id=workspace)
         delivered = workspace_leads.page(view="inbox").items
-        assert [item.id for item in delivered] == ([lead.id] if expected_verdict == "qualified" else [])
+        visible = expected_verdict in {"qualified", "insufficient_evidence"}
+        assert [item.id for item in delivered] == ([lead.id] if visible else [])
         assert workspace_leads.counts().shortlisted == 0
         pending, _ = service.prepare(EvaluationScope(), ai)
         assert pending["pending"] == (1 if expected_verdict == "insufficient_evidence" else 0)

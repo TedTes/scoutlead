@@ -82,11 +82,13 @@ class ProfileMatchService:
         limit: int,
         exclude_business_ids: set[str] | None = None,
         evaluation_condition=None,
+        qualified_evaluation=None,
     ) -> list[dict[str, Any]]:
         if not niche_ids or limit <= 0:
             return []
         statement, cutoff, signal_specs = self._ranked_candidates(
             profile, niche_ids, limit, exclude_business_ids, evaluation_condition,
+            qualified_evaluation=qualified_evaluation,
         )
         ranked = self.session.execute(statement).mappings().all()
         business_ids = [str(item["id"]) for item in ranked]
@@ -116,7 +118,9 @@ class ProfileMatchService:
         )
         return list(self.session.scalars(statement))
 
-    def _ranked_candidates(self, profile, niche_ids, limit, exclude_business_ids, condition):
+    def _ranked_candidates(
+        self, profile, niche_ids, limit, exclude_business_ids, condition, *, qualified_evaluation=None,
+    ):
         cutoff = utcnow() - timedelta(days=profile.evidence_max_age_days)
         statement = (
             select(BusinessModel.id)
@@ -280,6 +284,10 @@ class ProfileMatchService:
             statement = statement.where(BusinessModel.market_key == profile.market_key)
 
         order = []
+        if qualified_evaluation is not None:
+            qualification_order = qualified_evaluation.label("qualified_evaluation")
+            statement = statement.add_columns(qualification_order)
+            order.append(qualification_order.desc())
         if missing_website:
             absent_first = case((or_(*missing_website), 0), else_=1)
             statement = statement.add_columns(absent_first.label("website_order"))

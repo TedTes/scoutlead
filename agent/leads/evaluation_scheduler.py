@@ -9,7 +9,7 @@ from db.models import (
 from job_queue.repository import QueueRepository
 from job_queue.schemas import JobStatus, JobType
 from job_queue.service import QueueService
-from leads.evaluated import current_evaluation_exists
+from leads.evaluated import REVIEWABLE_VERDICTS, current_evaluation_exists
 from leads.evaluation import LeadEvaluationService
 from outcomes.follow_ups import OUTREACH_ZONE
 from shared.errors import ConfigurationError, ConflictError
@@ -123,7 +123,7 @@ def enqueue_searches_with_new_evaluations(session) -> int:
             LeadEvaluationModel.updated_at > TerritoryModel.match_started_at,
             BusinessNicheMembershipModel.niche_id == TerritoryModel.niche_id,
             or_(
-                LeadEvaluationModel.verdict == "qualified",
+                LeadEvaluationModel.verdict.in_(REVIEWABLE_VERDICTS),
                 exists(select(AudienceResultModel.id).where(
                     AudienceResultModel.audience_id == TerritoryModel.id,
                     AudienceResultModel.business_id == LeadEvaluationModel.business_id,

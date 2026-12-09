@@ -9,6 +9,9 @@ from leads.assessment import POLICY_VERSION
 from shared.utils import utcnow
 
 
+REVIEWABLE_VERDICTS = ("qualified", "insufficient_evidence")
+
+
 def current_evaluation_conditions():
     return (
         LeadEvaluationModel.rubric_version == POLICY_VERSION,
@@ -19,24 +22,24 @@ def current_evaluation_conditions():
     )
 
 
-def current_evaluation_exists(workspace_id: str, *, qualified_only: bool = False):
+def current_evaluation_exists(workspace_id: str, *, verdicts: tuple[str, ...] = ()):
     statement = select(LeadEvaluationModel.business_id).where(
         LeadEvaluationModel.workspace_id == workspace_id,
         LeadEvaluationModel.business_id == BusinessModel.id,
         *current_evaluation_conditions(),
     )
-    if qualified_only:
-        statement = statement.where(LeadEvaluationModel.verdict == "qualified")
+    if verdicts:
+        statement = statement.where(LeadEvaluationModel.verdict.in_(verdicts))
     return exists(statement.correlate(BusinessModel))
 
 
-def qualified_business_ids(workspace_id: str):
+def reviewable_business_ids(workspace_id: str):
     return (
         select(BusinessModel.id)
         .join(LeadEvaluationModel, LeadEvaluationModel.business_id == BusinessModel.id)
         .where(
             LeadEvaluationModel.workspace_id == workspace_id,
-            LeadEvaluationModel.verdict == "qualified",
+            LeadEvaluationModel.verdict.in_(REVIEWABLE_VERDICTS),
             *current_evaluation_conditions(),
             *searchable_business_conditions(),
         )
