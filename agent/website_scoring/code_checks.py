@@ -188,7 +188,10 @@ def check_t1(data: CodeCheckInput) -> dict[str, Any]:
     if rating and count:
         return check_result("pass", f"Homepage shows {_quote(text, rating, 30)} and {_quote(text, count, 30)}", source="code")
     if rating:
-        return check_result("partial", f"Homepage shows a rating without a count: {_quote(text, rating, 30)}", source="code")
+        return check_result(
+            "partial", f"Homepage shows a rating without a count: {_quote(text, rating, 30)}",
+            source="code", observation="Rating shown, review count missing",
+        )
     # Ratings often render inside widgets or images; let the model look at the screenshot.
     return unknown("No rating found in homepage text; may be inside a widget or image.")
 
@@ -207,11 +210,12 @@ def check_t2(data: CodeCheckInput) -> dict[str, Any]:
     google = data.google_review_count
     gap = (google - shown) / google if google else 0
     evidence = f"Site shows {shown} reviews ({_quote(text, match, 25)}); Google has {google}."
+    observation = f"{shown:,} on website · {google:,} on Google"
     if gap <= 0.10:
-        return check_result("pass", evidence, source="code")
+        return check_result("pass", evidence, source="code", observation=observation)
     if gap <= 0.50:
-        return check_result("partial", evidence, source="code")
-    return check_result("fail", evidence, source="code")
+        return check_result("partial", evidence, source="code", observation=observation)
+    return check_result("fail", evidence, source="code", observation=observation)
 
 
 def check_t5(data: CodeCheckInput) -> dict[str, Any]:
@@ -221,7 +225,10 @@ def check_t5(data: CodeCheckInput) -> dict[str, Any]:
         return check_result("pass", _quote(text, match, 30), source="code")
     licensed = re.search(r"\blicen[cs]ed\b", text, re.I)
     if licensed:
-        return check_result("partial", f"Says licensed without a number: {_quote(text, licensed, 40)}", source="code")
+        return check_result(
+            "partial", f"Says licensed without a number: {_quote(text, licensed, 40)}",
+            source="code", observation="Licensed stated, number missing",
+        )
     return unknown("No licence wording in homepage or contact page text.")
 
 
@@ -243,11 +250,17 @@ def check_c1(data: CodeCheckInput) -> dict[str, Any]:
     if data.mobile.get("tel_in_first_screen"):
         return check_result("pass", f"Tap-to-call link in the first mobile screen ({links[0] if links else 'tel:'}).", source="code")
     if links:
-        return check_result("partial", f"Tap-to-call link exists ({links[0]}) but is below the first mobile screen.", source="code")
+        return check_result(
+            "partial", f"Tap-to-call link exists ({links[0]}) but is below the first mobile screen.",
+            source="code", observation="Below the first screen",
+        )
     phone = re.search(r"\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}", str(data.mobile.get("text_excerpt") or ""))
     if phone:
-        return check_result("partial", f"Phone {phone.group(0)} is shown but not tappable.", source="code")
-    return check_result("fail", "No phone number found on the mobile homepage.", source="code")
+        return check_result(
+            "partial", f"Phone {phone.group(0)} is shown but not tappable.",
+            source="code", observation="Plain-text number",
+        )
+    return check_result("fail", "No phone number found on the mobile homepage.", source="code", observation="Missing")
 
 
 def check_c2(data: CodeCheckInput) -> dict[str, Any]:
@@ -273,9 +286,15 @@ def check_c2(data: CodeCheckInput) -> dict[str, Any]:
         return unknown(failure)
     contact = _contact(data)
     if contact:
-        return check_result("partial", f"Contact page ({contact.get('url')}) loaded but shows no quote form.", source="code")
+        return check_result(
+            "partial", f"Contact page ({contact.get('url')}) loaded but shows no quote form.",
+            source="code", observation="Contact page only",
+        )
     if int(data.desktop.get("mailto_count") or 0):
-        return check_result("partial", "Only an email link on the homepage; no contact page link found.", source="code")
+        return check_result(
+            "partial", "Only an email link on the homepage; no contact page link found.",
+            source="code", observation="Email link only",
+        )
     return unknown("No visible form and no contact or quote page link found to inspect.")
 
 
@@ -286,10 +305,16 @@ def check_c3(data: CodeCheckInput) -> dict[str, Any]:
         return check_result("pass", f"First-screen buttons: desktop '{desktop[0]}', mobile '{mobile[0]}'.", source="code")
     if desktop or mobile:
         which, label = ("desktop", desktop[0]) if desktop else ("mobile", mobile[0])
-        return check_result("partial", f"First-screen button only on {which}: '{label}'.", source="code")
+        return check_result(
+            "partial", f"First-screen button only on {which}: '{label}'.",
+            source="code", observation=f"{which.capitalize()} only",
+        )
     nav = (data.desktop.get("cta_first_screen_nav") or []) + (data.mobile.get("cta_first_screen_nav") or [])
     if nav:
-        return check_result("partial", f"Only a header/nav action in the first screen: '{nav[0]}'.", source="code")
+        return check_result(
+            "partial", f"Only a header/nav action in the first screen: '{nav[0]}'.",
+            source="code", observation="Navigation only",
+        )
     # Image buttons and unusual markup are missed by text matching; let the model check the screenshot.
     return unknown("No action button detected in first-screen text.")
 
@@ -300,7 +325,7 @@ def check_c5(data: CodeCheckInput) -> dict[str, Any]:
     pinned = data.mobile.get("pinned_contact") or []
     if pinned:
         return check_result("pass", f"Pinned mobile action: '{pinned[0]}'.", source="code")
-    return check_result("fail", "No call or quote button stays pinned on mobile.", source="code")
+    return check_result("fail", "No call or quote button stays pinned on mobile.", source="code", observation="Missing")
 
 
 def check_c6(data: CodeCheckInput) -> dict[str, Any]:
@@ -311,13 +336,16 @@ def check_c6(data: CodeCheckInput) -> dict[str, Any]:
                 kind = "photo upload" if form.get("has_file") else "service options"
                 return check_result("pass", f"Form on the {where} has {kind}.", source="code")
         where, _ = forms[0]
-        return check_result("partial", f"Form on the {where} only has free-text fields.", source="code")
+        return check_result(
+            "partial", f"Form on the {where} only has free-text fields.",
+            source="code", observation="Free text only",
+        )
     if _frames(data):
         return unknown("Form is embedded from another service; its fields can't be read.")
     if _hidden_forms(data) or _contact_failure(data) or not _contact(data):
         return unknown("No visible quote form could be inspected.")
     if not _forms(data):
-        return check_result("fail", "No form on the homepage or the contact page.", source="code")
+        return check_result("fail", "No form on the homepage or the contact page.", source="code", observation="No form")
     return unknown("Forms found are not quote or contact forms.")
 
 
@@ -335,7 +363,10 @@ def check_k1(data: CodeCheckInput) -> dict[str, Any]:
         return check_result("pass", f"H1: '{heading[:120]}'", source="code")
     if trade or has_city:
         missing = "city" if trade else "trade"
-        return check_result("partial", f"H1 has no {missing}: '{heading[:120]}'", source="code")
+        return check_result(
+            "partial", f"H1 has no {missing}: '{heading[:120]}'",
+            source="code", observation=f"{missing.capitalize()} missing",
+        )
     return unknown(f"H1 '{heading[:80]}' names neither; the hero headline may be elsewhere.")
 
 
@@ -344,12 +375,13 @@ def check_k2(data: CodeCheckInput) -> dict[str, Any]:
     if not text:
         return unknown("No homepage text captured.")
     words = int(data.desktop_metrics.get("word_count") or 0) or len(text.split())
-    evidence = f"Homepage has about {words:,} words."
+    observation = f"{words:,} words"
+    evidence = f"Homepage has about {observation}."
     if 300 <= words <= 2500:
-        return check_result("pass", evidence, source="code")
+        return check_result("pass", evidence, source="code", observation=observation)
     if 150 <= words < 300 or 2500 < words <= 4000:
-        return check_result("partial", evidence, source="code")
-    return check_result("fail", evidence, source="code")
+        return check_result("partial", evidence, source="code", observation=observation)
+    return check_result("fail", evidence, source="code", observation=observation)
 
 
 def check_k5(data: CodeCheckInput) -> dict[str, Any]:
@@ -357,7 +389,10 @@ def check_k5(data: CodeCheckInput) -> dict[str, Any]:
     for pattern in PLACEHOLDER_PATTERNS:
         match = re.search(pattern, text, re.I)
         if match:
-            return check_result("fail", f"Placeholder text: {_quote(text, match, 30)}", source="code")
+            return check_result(
+                "fail", f"Placeholder text: {_quote(text, match, 30)}",
+                source="code", observation=f"Placeholder text: {match.group(0)}",
+            )
     return unknown("No placeholder text found; typos need a read-through.")
 
 
@@ -373,8 +408,8 @@ def check_f1(data: CodeCheckInput) -> dict[str, Any]:
     year = max(years)
     evidence = f"Footer shows © {year} (copyright year only; not proof of the last redesign)."
     if year >= data.current_year - 1:
-        return check_result("pass", evidence, source="code")
-    return check_result("fail", evidence, source="code")
+        return check_result("pass", evidence, source="code", observation=f"© {year}")
+    return check_result("fail", evidence, source="code", observation=f"© {year}")
 
 
 def check_f2(_data: CodeCheckInput) -> dict[str, Any]:
@@ -387,10 +422,11 @@ def check_m1(data: CodeCheckInput) -> dict[str, Any]:
     overflow = data.mobile_metrics.get("horizontal_overflow_px")
     if not isinstance(overflow, (int, float)):
         return unknown("Mobile layout metrics unavailable.")
-    evidence = f"{int(overflow)} px sideways overflow at phone width."
+    observation = f"{int(overflow)} px sideways overflow"
+    evidence = f"{observation} at phone width."
     if overflow <= 0:
-        return check_result("pass", evidence, source="code")
-    return check_result("partial" if overflow <= 20 else "fail", evidence, source="code")
+        return check_result("pass", evidence, source="code", observation=observation)
+    return check_result("partial" if overflow <= 20 else "fail", evidence, source="code", observation=observation)
 
 
 def check_m3(data: CodeCheckInput) -> dict[str, Any]:
@@ -399,8 +435,8 @@ def check_m3(data: CodeCheckInput) -> dict[str, Any]:
         return unknown("PageSpeed score not available.")
     evidence = f"PageSpeed performance {round(score)}."
     if score >= 70:
-        return check_result("pass", evidence, source="code")
-    return check_result("partial" if score >= 50 else "fail", evidence, source="code")
+        return check_result("pass", evidence, source="code", observation=f"{round(score)}/100")
+    return check_result("partial" if score >= 50 else "fail", evidence, source="code", observation=f"{round(score)}/100")
 
 
 def check_m4(data: CodeCheckInput) -> dict[str, Any]:
@@ -409,18 +445,19 @@ def check_m4(data: CodeCheckInput) -> dict[str, Any]:
         return unknown("Mobile text size unavailable.")
     evidence = f"Body text is {size:g}px on mobile."
     if size >= 16:
-        return check_result("pass", evidence, source="code")
-    return check_result("partial" if size >= 14 else "fail", evidence, source="code")
+        return check_result("pass", evidence, source="code", observation=f"{size:g} px")
+    return check_result("partial" if size >= 14 else "fail", evidence, source="code", observation=f"{size:g} px")
 
 
 def check_m5(data: CodeCheckInput) -> dict[str, Any]:
     ratio = data.mobile_metrics.get("small_tap_target_ratio")
     if not isinstance(ratio, (int, float)):
         return unknown("Mobile tap-target metrics unavailable.")
+    observation = f"{round(ratio * 100)}% under 44 px"
     evidence = f"{round(ratio * 100)}% of mobile buttons/links are under 44px."
     if ratio <= 0.10:
-        return check_result("pass", evidence, source="code")
-    return check_result("partial" if ratio <= 0.25 else "fail", evidence, source="code")
+        return check_result("pass", evidence, source="code", observation=observation)
+    return check_result("partial" if ratio <= 0.25 else "fail", evidence, source="code", observation=observation)
 
 
 # ---------------------------------------------------------------- technical
@@ -430,12 +467,12 @@ def check_s1(data: CodeCheckInput) -> dict[str, Any]:
     if not final:
         return unknown("Final URL unavailable.")
     if not final.startswith("https://"):
-        return check_result("fail", f"Site loads over plain HTTP ({data.final_url}).", source="code")
+        return check_result("fail", f"Site loads over plain HTTP ({data.final_url}).", source="code", observation="HTTP only")
     requested = (data.requested_url or "").lower()
     if requested.startswith("http://") or data.http_redirects_to_https:
         return check_result("pass", "HTTPS works and http:// redirects to it.", source="code")
     if data.http_redirects_to_https is False:
-        return check_result("partial", "HTTPS works, but http:// does not redirect to it.", source="code")
+        return check_result("partial", "HTTPS works, but http:// does not redirect to it.", source="code", observation="No HTTP redirect")
     return unknown("HTTPS works; the http:// redirect could not be checked.")
 
 
@@ -450,7 +487,10 @@ def check_s2(data: CodeCheckInput) -> dict[str, Any]:
         return unknown("No phone number found on the site.")
     if phone not in tel_digits | page_digits:
         shown = next(iter(tel_digits or page_digits))
-        return check_result("fail", f"Site phone {shown} differs from the listing phone {phone}.", source="code")
+        return check_result(
+            "fail", f"Site phone {shown} differs from the listing phone {phone}.",
+            source="code", observation="Phone number differs",
+        )
     name = (data.business_name or "").lower()
     name_core = re.sub(r"\b(inc|ltd|llc|corp|co|limited|the)\b\.?", "", name).strip(" .,&")
     name_ok = bool(name_core) and name_core in text.lower()
@@ -459,7 +499,10 @@ def check_s2(data: CodeCheckInput) -> dict[str, Any]:
     if name_ok and address_ok:
         return check_result("pass", "Name, street address and phone on the site match the listing.", source="code")
     missing = ", ".join(part for part, ok in (("name", name_ok), ("address", address_ok)) if not ok)
-    return check_result("partial", f"Phone matches the listing; {missing} not found matching on the site.", source="code")
+    return check_result(
+        "partial", f"Phone matches the listing; {missing} not found matching on the site.",
+        source="code", observation=f"Phone matches · {missing} unconfirmed",
+    )
 
 
 def check_s3(data: CodeCheckInput) -> dict[str, Any]:
@@ -471,8 +514,8 @@ def check_s3(data: CodeCheckInput) -> dict[str, Any]:
     if local:
         return check_result("pass", f"Schema type: {local[0]}.", source="code")
     if any(value.lower() == "organization" for value in types):
-        return check_result("partial", "Only generic Organization schema.", source="code")
-    return check_result("fail", "No LocalBusiness schema found.", source="code")
+        return check_result("partial", "Only generic Organization schema.", source="code", observation="Organization only")
+    return check_result("fail", "No LocalBusiness schema found.", source="code", observation="Missing")
 
 
 def check_s4(data: CodeCheckInput) -> dict[str, Any]:
@@ -485,9 +528,11 @@ def check_s4(data: CodeCheckInput) -> dict[str, Any]:
     evidence = f"Title: '{title[:90] or 'none'}'; meta description {'present' if meta else 'missing'}."
     if title_ok and meta:
         return check_result("pass", evidence, source="code")
+    title_finding = "Title includes trade and city" if title_ok else "Title lacks trade or city"
+    observation = f"{title_finding} · Meta description {'present' if meta else 'missing'}"
     if title_ok or meta:
-        return check_result("partial", evidence, source="code")
-    return check_result("fail", evidence, source="code")
+        return check_result("partial", evidence, source="code", observation=observation)
+    return check_result("fail", evidence, source="code", observation=observation)
 
 
 CODE_CHECKS = {

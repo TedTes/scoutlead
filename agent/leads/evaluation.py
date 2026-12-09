@@ -431,8 +431,12 @@ def evaluate_lead(session: Session, ai: AIControl, job: QueueJobModel) -> None:
 
 FINDINGS_SYSTEM_PROMPT = (
     "Fill only the website attributes the supplied material supports. For each supported "
-    "website_checks entry, return its id, a value of pass, partial or fail using that check's rules, "
-    "a short evidence quote or visual observation, and the inspected source. "
+    "website_checks entry, return its id, an observation, the scoring value, a short evidence quote "
+    "or visual observation, and the inspected source. The observation is the concise attribute "
+    "value, such as '2 named testimonials', 'First name only', 'Desktop only', or 'Missing'. "
+    "Use measured counts or units when available, and a short factual phrase otherwise. "
+    "Use 'Missing' only for a feature confirmed absent in the inspected material. "
+    "Set the scoring value to pass, partial or fail using the supplied check rules. "
     "Omit any check the material cannot settle. A failed capture or an unseen part of the site "
     "does not establish that a feature is absent. Screenshots show only the first screen; use "
     "page_text and image_hints for photos, reviews and services. Return only structured checks. "

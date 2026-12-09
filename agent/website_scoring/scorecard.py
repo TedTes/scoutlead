@@ -31,6 +31,7 @@ def check_result(
     evidence: str | None,
     *,
     source: str,
+    observation: str | None = None,
     reason: str | None = None,
     inspected: str | None = None,
 ) -> dict[str, Any]:
@@ -41,7 +42,10 @@ def check_result(
         return unknown("No evidence given.", source=source, inspected=inspected)
     if normalized == "unknown":
         return unknown((reason or "").strip()[:200] or "Not determined.", source=source, inspected=inspected)
-    return {"value": normalized, "evidence": text, "source": source, "reason": None, "inspected": inspected}
+    return {
+        "value": normalized, "evidence": text, "source": source, "reason": None,
+        "inspected": inspected, "observation": (observation or "").strip()[:100] or None,
+    }
 
 
 def unknown(reason: str, *, source: str = "code", inspected: str | None = None) -> dict[str, Any]:
@@ -81,6 +85,7 @@ def build_scorecard(
             "points": check.points,
             "rule": {"pass": check.pass_rule, "partial": check.partial_rule, "fail": check.fail_rule},
             "value": row.get("value", "unknown"),
+            "observation": row.get("observation"),
             "evidence": row.get("evidence"),
             "source": row.get("source", "code"),
             "reason": row.get("reason"),

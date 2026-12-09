@@ -142,6 +142,7 @@ def test_code_checks_read_captured_facts_with_evidence() -> None:
     values = {key: row["value"] for key, row in results.items()}
     assert values["T1"] == "pass"
     assert values["T2"] == "fail" and "154" in results["T2"]["evidence"]
+    assert results["T2"]["observation"] == "10 on website · 154 on Google"
     assert values["T5"] == "pass" and values["T6"] == "pass"
     assert values["C1"] == "pass"
     assert values["C2"] == "pass"
@@ -150,6 +151,7 @@ def test_code_checks_read_captured_facts_with_evidence() -> None:
     assert values["C6"] == "partial"
     assert values["K1"] == "pass"
     assert values["K2"] == "pass"
+    assert results["K2"]["observation"] == "520 words"
     assert values["F1"] == "fail" and "2024" in results["F1"]["evidence"]
     assert results["C2"]["inspected"] == "Homepage and linked contact page forms"
     assert values["F2"] == "unknown"
@@ -176,9 +178,10 @@ def test_model_only_fills_checks_it_was_asked_for() -> None:
     merged = merge_results(
         code,
         [
-            ModelCheck(id="T8", value="fail", evidence="Hero photo is an iStock image."),
+            ModelCheck(id="T8", value="fail", observation="0 project photos",
+                       evidence="Hero photo is an iStock image."),
             ModelCheck(id="C2", value="fail", evidence="Model must not override code."),
-            ModelCheck(id="T3", value="pass", evidence=""),
+            ModelCheck(id="T3", value="pass", observation="Same business", evidence=""),
         ],
         requested_ids=requested,
         model_available=True,
@@ -187,6 +190,9 @@ def test_model_only_fills_checks_it_was_asked_for() -> None:
     assert merged["C2"]["value"] == "pass" and merged["C2"]["source"] == "code"
     assert merged["T3"]["value"] == "unknown"  # no evidence
     assert merged["T4"]["value"] == "unknown"  # not answered
+    rows = {row["id"]: row for row in build_scorecard(merged)["checks"]}
+    assert rows["T8"]["observation"] == "0 project photos"
+    assert rows["T3"]["observation"] is None
 
 
 def _page_with_forms(home_forms: list, contact_page: dict | None = None) -> CodeCheckInput:

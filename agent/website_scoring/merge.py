@@ -18,6 +18,7 @@ from website_scoring.scorecard import check_result, unknown
 class ModelCheck(BaseModel):
     id: str
     value: Literal["pass", "partial", "fail", "unknown"]
+    observation: str = ""
     evidence: str = ""
     # What the model looked at: "desktop screenshot", "homepage text", "contact page text"...
     inspected: str = ""
@@ -26,6 +27,14 @@ class ModelCheck(BaseModel):
     @classmethod
     def _normalize_id(cls, value: Any) -> str:
         return str(value or "").strip().upper()[:4]
+
+    @field_validator("observation", mode="before")
+    @classmethod
+    def _trim_observation(cls, value: Any) -> str:
+        observation = " ".join(str(value or "").split())[:100]
+        if observation.casefold() in {"pass", "partial", "fail", "unknown", "weak"}:
+            return ""
+        return observation
 
     @field_validator("evidence", mode="before")
     @classmethod
@@ -85,6 +94,7 @@ def merge_results(
         if answer is not None:
             results[check.id] = check_result(
                 answer.value, answer.evidence, source="llm",
+                observation=answer.observation,
                 reason=answer.evidence or "The model could not tell from the screenshots and page text.",
                 inspected=answer.inspected or "First-screen screenshots and page text",
             )
