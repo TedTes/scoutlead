@@ -32,15 +32,7 @@ import type { CSSProperties, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { ApiClient } from "../api/client";
 import { AudienceProfileScreen } from "./AudienceProfileScreen";
-import {
-  evaluationKey,
-  LeadEvaluationAttributes,
-  LeadEvaluationBadge,
-  LeadEvaluationDetail,
-  useLeadEvaluations,
-  type CheckOverrideHandler,
-  type RejudgeHandlers,
-} from "../components/LeadEvaluation";
+import { LeadWebsiteAttributes } from "../components/LeadWebsiteAttributes";
 import { AICostEstimate } from "../components/AICostEstimate";
 import { ContactedOutreach, OutreachChannelTabs, OutreachTouchForm, contactDate, followUpDue, outreachStages } from "../components/ContactedOutreach";
 import { searchIntentFromRun } from "../components/SearchIntentChips";
@@ -58,7 +50,6 @@ import type {
   GeneratedOutreach,
   LeadContactPolicyInput,
   LeadDemo,
-  LeadEvaluation,
   LeadOutcomeChannel,
   LeadReviewStatus,
   LeadUpdateInput,
@@ -94,7 +85,7 @@ import {
 } from "../utils/contact-fields";
 import type { LeadWorkflowView } from "../types/navigation";
 
-type DrawerTab = "evaluation" | "overview" | "attributes" | "evidence";
+type DrawerTab = "overview" | "attributes" | "evidence";
 type ContactActivityTone = "done" | "pending" | "warning" | "blocked";
 type ContactActivityItem = {
   label: string;
@@ -221,7 +212,6 @@ export function ResultsScreen({
   const [sendingWebhook, setSendingWebhook] = useState(false);
   const [refreshingBatch, setRefreshingBatch] = useState(false);
   const [bulkReview, setBulkReview] = useState<BulkReview | null>(null);
-  const [evaluationRevision, setEvaluationRevision] = useState(0);
   const [generatingBulkDrafts, setGeneratingBulkDrafts] = useState(false);
   const [bulkSelectedContactIds, setBulkSelectedContactIds] = useState<string[]>([]);
   const [bulkLeadAction, setBulkLeadAction] = useState<BulkLeadAction | "">("");
@@ -315,11 +305,6 @@ export function ResultsScreen({
     ? contacts.find((contact) => contact.id === selectedContactId)
     : undefined;
   const detailContact = selectedContact;
-  const evaluations = useLeadEvaluations(
-    territoryApi,
-    workflowView === "inbox" && !leadListPending ? visibleContacts.map(evaluationKey) : [],
-    evaluationRevision,
-  );
   const detailAudienceResultId = detailContact
     ? detailContact.audience_result_id
       || (detailContact.id.startsWith("audience_result_") ? detailContact.id : null)
@@ -920,7 +905,6 @@ export function ResultsScreen({
                     : undefined}
                   contact={contact}
                   contactedView={workflowView === "contacted"}
-                  evaluation={workflowView === "inbox" ? evaluations[evaluationKey(contact)] : undefined}
                   showEvidenceLine={workflowView !== "inbox"}
                   key={contact.id}
                   selectionChecked={bulkSelectedContactIds.includes(contact.id)}
@@ -1089,21 +1073,7 @@ export function ResultsScreen({
             api={territoryApi}
             audiences={territories.filter((territory) => territory.product_id === detailContact.product_id)}
             contact={detailContact}
-            evaluationEnabled={workflowView === "inbox"}
-            evaluation={workflowView === "inbox" ? evaluations[evaluationKey(detailContact)] : undefined}
-            onOverrideCheck={workflowView === "inbox" ? async (checkId, value, evidence) => {
-              await territoryApi.overrideLeadEvaluationCheck({
-                key: evaluationKey(detailContact), check_id: checkId, value, evidence,
-              });
-              setEvaluationRevision((current) => current + 1);
-            } : undefined}
-            rejudge={workflowView === "inbox" ? {
-              estimate: () => territoryApi.estimateLeadEvaluationRejudge(evaluationKey(detailContact)),
-              start: async (confirmation) => {
-                await territoryApi.startLeadEvaluationRejudge(evaluationKey(detailContact), confirmation);
-                setEvaluationRevision((current) => current + 1);
-              },
-            } : undefined}
+            showAttributes={workflowView === "inbox"}
             dismissedView={workflowView === "dismissed"}
             persistent={desktopSplitView}
             message={selectedMessage}
@@ -3813,7 +3783,6 @@ function ContactCard({
   audienceLabel,
   contact,
   contactedView,
-  evaluation,
   onOpen,
   onToggleSelection,
   onToggleShortlist,
@@ -3825,7 +3794,6 @@ function ContactCard({
   audienceLabel?: string;
   contact: DiscoveryResult;
   contactedView?: boolean;
-  evaluation?: LeadEvaluation;
   onOpen: () => void;
   onToggleSelection: () => void;
   onToggleShortlist: () => void;
@@ -3882,7 +3850,6 @@ function ContactCard({
             <span className="contact-title-line">
               <strong>{contact.company_name}</strong>
             </span>
-            {evaluation ? <LeadEvaluationBadge evaluation={evaluation} /> : null}
             {contactedView ? <ContactedRowStatus contact={contact} /> : null}
             {evidenceLine ? (
               <span className={needsVerification ? "contact-evidence-line is-unverified" : "contact-evidence-line"}>
@@ -3949,7 +3916,7 @@ function BusinessAttributes({ contact }: { contact: DiscoveryResult }) {
   }).flatMap(([key, entry]) => {
     if (key.startsWith("__source_payload__:")) return [];
     const value = isRecord(entry) && "value" in entry ? entry.value : entry;
-    if (value == null || value === "") return [];
+    if (value == null || (typeof value === "string" && ["", "unknown"].includes(value.trim().toLowerCase()))) return [];
     let text: string;
     if (typeof value === "boolean") {
       text = value ? "Yes" : "No";
@@ -3980,8 +3947,7 @@ function ContactDrawer({
   audiences,
   contact,
   dismissedView = false,
-  evaluation,
-  evaluationEnabled = false,
+  showAttributes = false,
   gmailConnected,
   message,
   onClose,
@@ -3991,9 +3957,7 @@ function ContactDrawer({
   onQualifyLead,
   onMarkMessageReplied,
   onGenerateApproach,
-  onOverrideCheck,
   onRecordOutcome,
-  rejudge,
   onSendMessage,
   onUpdateContactPolicy,
   onUpdateLead,
@@ -4003,8 +3967,7 @@ function ContactDrawer({
   audiences: Territory[];
   contact: DiscoveryResult;
   dismissedView?: boolean;
-  evaluation?: LeadEvaluation;
-  evaluationEnabled?: boolean;
+  showAttributes?: boolean;
   gmailConnected: boolean;
   message: Message | undefined;
   onClose: () => void;
@@ -4014,9 +3977,7 @@ function ContactDrawer({
   onQualifyLead?: (leadId: string) => Promise<void>;
   onMarkMessageReplied: (messageId: string, body?: string) => Promise<void>;
   onGenerateApproach?: (leadId: string) => Promise<void>;
-  onOverrideCheck?: CheckOverrideHandler;
   onRecordOutcome?: (leadId: string, outcome: LeadOutcomeValue) => Promise<void>;
-  rejudge?: RejudgeHandlers;
   onSendMessage: (messageId: string) => Promise<void>;
   onUpdateContactPolicy: (leadId: string, update: LeadContactPolicyInput) => Promise<void>;
   onUpdateLead: (leadId: string, update: LeadUpdateInput) => Promise<void>;
@@ -4035,12 +3996,8 @@ function ContactDrawer({
   const [draftSubject, setDraftSubject] = useState("");
   const [draftBody, setDraftBody] = useState("");
   const [savingDraft, setSavingDraft] = useState(false);
-  const [selectedTab, setActiveTab] = useState<DrawerTab | null>(null);
-  // A lead keeps its Evaluation tab while corrected findings are being re-reviewed.
-  const showEvaluationTab = evaluationEnabled && Boolean(evaluation?.review?.verdict);
-  const activeTab = selectedTab === "evaluation" && !showEvaluationTab
-    ? "overview"
-    : selectedTab || (showEvaluationTab ? "evaluation" : "overview");
+  const [selectedTab, setActiveTab] = useState<DrawerTab>("overview");
+  const activeTab = selectedTab === (showAttributes ? "evidence" : "attributes") ? "overview" : selectedTab;
   const [outreachOpen, setOutreachOpen] = useState(false);
   const [selectedOutcome, setSelectedOutcome] = useState<LeadOutcomeValue | "">("");
   const [savingOutcome, setSavingOutcome] = useState(false);
@@ -4109,7 +4066,7 @@ function ContactDrawer({
   }, [message?.id, message?.subject, message?.body]);
 
   useEffect(() => {
-    setActiveTab(null);
+    setActiveTab("overview");
     setOutreachOpen(false);
     setSelectedOutcome("");
   }, [contact.id]);
@@ -4396,26 +4353,16 @@ function ContactDrawer({
           </div>
         </header>
 
-            <nav className={`drawer-tabs${evaluationEnabled ? " lead-detail-tabs" : ""}`} aria-label="Contact detail sections">
-              {showEvaluationTab ? (
-                <button
-                  aria-pressed={activeTab === "evaluation"}
-                  className={activeTab === "evaluation" ? "active" : ""}
-                  type="button"
-                  onClick={() => setActiveTab("evaluation")}
-                >
-                  Evaluation
-                </button>
-              ) : null}
+            <nav className={`drawer-tabs${showAttributes ? " lead-detail-tabs" : ""}`} aria-label="Contact detail sections">
               <button
                 aria-pressed={activeTab === "overview"}
                 className={activeTab === "overview" ? "active" : ""}
                 type="button"
                 onClick={() => setActiveTab("overview")}
               >
-                {evaluationEnabled ? "Business details" : "Overview"}
+                {showAttributes ? "Details" : "Overview"}
               </button>
-              {evaluationEnabled ? (
+              {showAttributes ? (
                 <button
                   aria-pressed={activeTab === "attributes"}
                   className={activeTab === "attributes" ? "active" : ""}
@@ -4481,21 +4428,14 @@ function ContactDrawer({
             ) : null}
 
             <div className="drawer-body">
-              {activeTab === "evaluation" ? (
-                <LeadEvaluationDetail evaluation={evaluation} onShowAttributes={() => setActiveTab("attributes")} rejudge={rejudge} />
-              ) : null}
               {activeTab === "attributes" ? (
                 <>
-                  <LeadEvaluationAttributes
+                  <LeadWebsiteAttributes
+                    key={contact.business_id || contact.id}
                     api={api}
-                    websiteUrl={contact.website_url}
-                    evaluation={evaluation}
-                    onOverrideCheck={onOverrideCheck}
+                    contact={contact}
                   />
-                  <details className="website-scorecard-category lead-stored-attributes">
-                    <summary>Stored business data</summary>
-                    <BusinessAttributes contact={contact} />
-                  </details>
+                  <BusinessAttributes contact={contact} />
                 </>
               ) : null}
               {activeTab === "overview" ? (

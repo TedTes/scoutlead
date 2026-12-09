@@ -309,15 +309,6 @@ export type VettingReview = {
 
 export type WebsiteCheckValue = "pass" | "partial" | "fail" | "unknown";
 
-export type WebsiteEvaluationRubric = {
-  rubric_version: string;
-  categories: {
-    key: string;
-    label: string;
-    checks: { id: string; label: string; pass_rule: string }[];
-  }[];
-};
-
 export type WebsiteCheck = {
   id: string;
   category: string;
@@ -330,13 +321,6 @@ export type WebsiteCheck = {
   reason: string | null;
   inspected: string | null;
   override?: { value: WebsiteCheckValue; evidence: string | null; by: string | null; at: string };
-};
-
-export type RejudgeEstimate = {
-  model: string | null;
-  label: string | null;
-  estimated_micros: number;
-  confirmation: string;
 };
 
 export type WebsiteScorecard = {

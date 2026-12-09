@@ -370,36 +370,6 @@ export class ApiClient {
     );
   }
 
-  getWebsiteEvaluationRubric() {
-    return this.request<import("../types/domain").WebsiteEvaluationRubric>("/leads/evaluations/rubric");
-  }
-
-  overrideLeadEvaluationCheck(input: {
-    key: string;
-    check_id: string;
-    value: import("../types/domain").WebsiteCheckValue | null;
-    evidence?: string | null;
-  }) {
-    return this.request<import("../types/domain").LeadEvaluation>("/leads/evaluations/check-override", {
-      method: "POST",
-      body: input,
-    });
-  }
-
-  estimateLeadEvaluationRejudge(key: string) {
-    return this.request<import("../types/domain").RejudgeEstimate>("/leads/evaluations/rejudge/estimate", {
-      method: "POST",
-      body: { key },
-    });
-  }
-
-  startLeadEvaluationRejudge(key: string, confirmation: string) {
-    return this.request<import("../types/domain").LeadEvaluation>("/leads/evaluations/rejudge", {
-      method: "POST",
-      body: { key, confirmation },
-    });
-  }
-
   getLeadEvaluationStatus(keys: string[]) {
     return this.request<Record<string, import("../types/domain").LeadEvaluation>>("/leads/evaluations/status", {
       method: "POST",
