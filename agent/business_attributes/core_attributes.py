@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from business_attributes.repository import BusinessAttributeRepository, BusinessAttributeValue, attribute_value
-from business_attributes.operational import assess_business_operational
+from business_attributes.operational import OPERATIONAL_KEY, assess_business_operational
 from canonical.normalization import external_id_from_raw, first_raw_text, nested_raw
 from canonical.website_evidence import assess_website_ownership
 from db.models import (
@@ -58,11 +58,7 @@ def sync_observed_business_attributes(
     operational = assess_business_operational(
         session,
         business=business,
-        observation=observation,
     )
-    if operational is not None:
-        values["business_operational"] = operational.value
-
     # Presence is only asserted when a Google provider observation exists. The
     # absence of such an observation is unknown, not false.
     if observation.source in {"google_places", "google_places_seed"}:
@@ -114,30 +110,27 @@ def sync_observed_business_attributes(
     defined_keys = set(
         session.scalars(
             select(BusinessAttributeDefinitionModel.key).where(
-                BusinessAttributeDefinitionModel.key.in_(values.keys()),
+                BusinessAttributeDefinitionModel.key.in_([*values, OPERATIONAL_KEY]),
                 BusinessAttributeDefinitionModel.status.in_(("active", "derived")),
             )
         )
     )
     written = 0
+    if operational is not None and operational.key in defined_keys:
+        repository.upsert(business.id, operational, track_change=track_changes)
+        written += 1
     confidence = _source_confidence(observation.source)
     for key, value in values.items():
         if key not in defined_keys or value is None or value == "":
             continue
-        fact_confidence = operational.confidence if key == "business_operational" and operational else confidence
-        source_evidence_id = (
-            operational.source_evidence_id
-            if key == "business_operational" and operational
-            else observation.id
-        )
-        model = repository.upsert(
+        repository.upsert(
             business.id,
             BusinessAttributeValue(
                 key=key,
                 value=value,
                 observed_at=observation.observed_at,
-                source_evidence_id=source_evidence_id,
-                confidence=fact_confidence,
+                source_evidence_id=observation.id,
+                confidence=confidence,
             ),
             track_change=track_changes,
         )

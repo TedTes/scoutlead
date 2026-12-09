@@ -13,9 +13,10 @@ from db.models import (
     BusinessAttributeModel,
 )
 from business_attributes.attribute_scoring import score_attribute
-from business_attributes.freshness import attribute_expires_at
+from business_attributes.freshness import attribute_expires_at, fact_is_current
 from business_attributes.source_payloads import SOURCE_PAYLOAD_PREFIX
-from shared.utils import new_id
+from canonical.business_entity import GOOGLE_PLACES_SOURCES
+from shared.utils import new_id, utcnow
 
 
 class BusinessAttributeKey(StrEnum):
@@ -75,17 +76,32 @@ class BusinessAttributeRepository:
     ) -> tuple[BusinessAttributeModel, bool]:
         attribute_key = _fact_key(fact.key)
         expires_at = fact.expires_at or attribute_expires_at(attribute_key, fact.observed_at)
-        existing = self.session.scalar(
-            select(BusinessAttributeModel).where(
-                BusinessAttributeModel.business_id == business_id,
-                BusinessAttributeModel.attribute_key == attribute_key,
-            )
+        lookup = select(BusinessAttributeModel).where(
+            BusinessAttributeModel.business_id == business_id,
+            BusinessAttributeModel.attribute_key == attribute_key,
         )
-        if (
-            existing is not None
-            and _aware(existing.observed_at) > _aware(fact.observed_at)
-        ):
-            return existing, False
+        if attribute_key == BusinessAttributeKey.BUSINESS_OPERATIONAL:
+            lookup = lookup.with_for_update().execution_options(populate_existing=True)
+        existing = self.session.scalar(lookup)
+        authoritative_status = (
+            attribute_key == BusinessAttributeKey.BUSINESS_OPERATIONAL
+            and fact.source_provider in GOOGLE_PLACES_SOURCES
+        )
+        if existing is not None:
+            existing_authoritative = (
+                attribute_key == BusinessAttributeKey.BUSINESS_OPERATIONAL
+                and existing.source_provider in GOOGLE_PLACES_SOURCES
+            )
+            if (
+                existing_authoritative
+                and not authoritative_status
+                and fact_is_current(expires_at=existing.expires_at, now=utcnow())
+            ):
+                return existing, False
+            if _aware(existing.observed_at) > _aware(fact.observed_at) and (
+                not authoritative_status or existing_authoritative
+            ):
+                return existing, False
         previous_value = attribute_value(existing)
         value_changed = existing is None or previous_value != fact.value
         value_type, value_text, value_number, value_boolean, value_json = _typed_value(
@@ -163,13 +179,13 @@ class BusinessAttributeRepository:
             existing.expires_at = expires_at
             if source_provider is not None:
                 existing.source_provider = source_provider
-            if source_external_id is not None:
+            if source_external_id is not None or authoritative_status:
                 existing.source_external_id = source_external_id
-            if source_query_signature is not None:
+            if source_query_signature is not None or authoritative_status:
                 existing.source_query_signature = source_query_signature
-            if evidence_hash is not None:
+            if evidence_hash is not None or authoritative_status:
                 existing.evidence_hash = evidence_hash
-            if source_url is not None:
+            if source_url is not None or authoritative_status:
                 existing.source_url = source_url
             # Clear payloads copied by the former evidence-inheritance path as
             # soon as an attribute is refreshed.

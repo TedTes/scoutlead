@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
+from business_attributes.operational import explicit_operating_fact
 from business_attributes.repository import (
     BusinessAttributeKey,
     BusinessAttributeRepository,
@@ -111,10 +112,13 @@ def _resolve_facts(
     )
     if website is not None:
         facts[website.key.value] = website
-    for resolver in (_google_rating_fact, _google_review_count_fact, _operational_fact):
+    for resolver in (_google_rating_fact, _google_review_count_fact):
         fact = resolver(observations)
         if fact is not None:
             facts[fact.key.value] = fact
+    operational = explicit_operating_fact(observations, now=utcnow())
+    if operational is not None:
+        facts[operational.key] = operational
     return facts
 
 
@@ -329,30 +333,6 @@ def _number_fact(
             source_evidence_id=observation.id,
             confidence=95,
             expires_at=attribute_expires_at(key.value, observation.observed_at),
-        )
-    return None
-
-
-def _operational_fact(
-    observations: list[BusinessAttributeModel],
-) -> BusinessAttributeValue | None:
-    for observation in observations:
-        value = _first_value(observation.raw_payload or {}, {"businessStatus"})
-        if value is None:
-            continue
-        normalized = str(value).strip().upper()
-        if normalized not in {"OPERATIONAL", "CLOSED_PERMANENTLY", "CLOSED_TEMPORARILY"}:
-            continue
-        return BusinessAttributeValue(
-            key=BusinessAttributeKey.BUSINESS_OPERATIONAL,
-            value=normalized == "OPERATIONAL",
-            observed_at=observation.observed_at,
-            source_evidence_id=observation.id,
-            confidence=100,
-            expires_at=attribute_expires_at(
-                BusinessAttributeKey.BUSINESS_OPERATIONAL.value,
-                observation.observed_at,
-            ),
         )
     return None
 

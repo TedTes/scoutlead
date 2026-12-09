@@ -5,6 +5,8 @@ from typing import Any
 
 from canonical.normalization import nested_raw
 
+GOOGLE_PLACES_SOURCES = frozenset({"google_places", "google_places_seed"})
+
 
 GOOGLE_NON_BUSINESS_TYPES = frozenset(
     {
@@ -51,7 +53,7 @@ def assess_provider_business_entity(
 ) -> BusinessEntityAssessment:
     raw = nested_raw(payload)
     provider = str(source or raw.get("provider_id") or raw.get("source") or "").lower()
-    if provider in {"google_places", "google_places_seed"}:
+    if provider in GOOGLE_PLACES_SOURCES:
         primary_type = str(
             raw.get("primaryType") or raw.get("primaryTypeDisplayName") or ""
         ).strip()

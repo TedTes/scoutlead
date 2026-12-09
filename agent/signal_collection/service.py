@@ -9,6 +9,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from business_attributes.operational import OPERATIONAL_KEY, assess_business_operational
 from business_attributes.repository import BusinessAttributeRepository, BusinessAttributeValue
 from business_attributes.source_payloads import SOURCE_PAYLOAD_PREFIX
 from business_attributes.core_attributes import sync_observed_business_attributes
@@ -105,6 +106,16 @@ class SignalCollectionService:
         self.session.commit()
         summary = {"requested": len(business_ids), "observed": 0, "claimed": 0, "unknown": 0}
         for business in businesses:
+            if definition.key == OPERATIONAL_KEY:
+                fact = assess_business_operational(self.session, business=business)
+                if fact is None:
+                    summary["unknown"] += 1
+                else:
+                    BusinessAttributeRepository(self.session).upsert(business.id, fact)
+                    summary["observed"] += 1
+                    summary["claimed"] += 1
+                self.session.commit()
+                continue
             observation = self._observation(definition, business)
             if observation is None:
                 summary["unknown"] += 1
@@ -432,7 +443,6 @@ def _extract_value(definition: SignalDefinitionModel, payload: dict[str, Any]) -
         ),
         "review_recency_days": lambda: _review_recency_days(payload),
         "google_business_profile_present": lambda: True,
-        "business_operational": lambda: _operational_value(payload),
         "domain_age_days": lambda: _payload_path(payload, "domain_rdap.age_days"),
         "mobile_viewport": lambda: enrichment.get("has_mobile_viewport"),
         "primary_cta": lambda: enrichment.get("has_primary_cta"),
@@ -617,16 +627,6 @@ def _rdap_registration_date(payload: Any) -> datetime | None:
         except ValueError:
             return None
         return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
-    return None
-
-
-def _operational_value(payload: dict[str, Any]) -> bool | None:
-    value = _first_value(payload, {"businessStatus"})
-    normalized = str(value or "").strip().upper()
-    if normalized == "OPERATIONAL":
-        return True
-    if normalized == "CLOSED_PERMANENTLY":
-        return False
     return None
 
 

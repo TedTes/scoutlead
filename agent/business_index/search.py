@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from business_attributes.repository import BusinessAttributeRepository, attribute_value
 from business_attributes.source_payloads import SOURCE_PAYLOAD_PREFIX
 from business_attributes.service import reconcile_business_attributes
+from business_index.eligibility import searchable_business_conditions
 from business_index.schemas import (
     BusinessIndexSearch,
     FactOperator,
@@ -88,6 +89,12 @@ class BusinessIndexSearchService:
         # database-only and makes the canonical record and observations queryable.
         for business_id in businesses:
             reconcile_business_attributes(self.session, business_id)
+        searchable_ids = set(self.session.scalars(
+            select(BusinessModel.id).where(
+                BusinessModel.id.in_(businesses),
+                *searchable_business_conditions(),
+            )
+        ))
         facts_by_business = BusinessAttributeRepository(self.session).map_for_businesses(
             business_ids
         )
@@ -129,13 +136,13 @@ class BusinessIndexSearchService:
         unresolved: list[tuple[tuple, dict]] = []
         for membership in memberships:
             business = businesses.get(membership.business_id)
-            if business is None:
+            if business is None or business.id not in searchable_ids:
                 decisions.append(
                     _decision(
                         membership.business_id,
                         None,
                         "rejected",
-                        "Business is missing or is not active.",
+                        "Business is missing, inactive, or reported closed.",
                     )
                 )
                 continue

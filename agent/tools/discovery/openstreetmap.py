@@ -198,7 +198,6 @@ def result_from_osm_element(
             "phone": phone or None,
             "address": address,
             **coordinates,
-            "businessStatus": "OPERATIONAL",
             "website_url": website,
             "query": f"{category} in {location}",
             "tags": tags,

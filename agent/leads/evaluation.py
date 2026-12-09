@@ -380,11 +380,11 @@ def evaluate_lead(session: Session, ai: AIControl, job: QueueJobModel) -> None:
             "trade": business.category_key,
             "city": city_value if isinstance(city_value, str) and city_value else business.geography,
         })
-        for key in ("status", "is_directory", "is_chain", "is_franchise"):
+        for key in ("is_directory", "is_chain", "is_franchise"):
             value = getattr(business, key)
             if value is not None:
-                evidence[f"business_{key}" if key == "status" else key] = {
-                    "key": f"business_{key}" if key == "status" else key,
+                evidence[key] = {
+                    "key": key,
                     "value": value, "provider": "business record",
                     "source_url": None, "observed_at": business.updated_at.isoformat(),
                 }

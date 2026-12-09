@@ -24,6 +24,7 @@ from canonical.website_enrichment import (
     enrich_business_pool,
 )
 from business_attributes.source_payloads import SOURCE_PAYLOAD_PREFIX
+from business_index.eligibility import searchable_business_conditions
 from db.models import (
     BusinessModel,
     CampaignModel,
@@ -219,7 +220,10 @@ class BusinessOpportunityAuditor:
         unique_ids = list(dict.fromkeys(business_ids))
         businesses = list(
             self.session.scalars(
-                select(BusinessModel).where(BusinessModel.id.in_(unique_ids))
+                select(BusinessModel).where(
+                    BusinessModel.id.in_(unique_ids),
+                    *searchable_business_conditions(),
+                )
             )
         )
         observations: dict[str, list[dict]] = defaultdict(list)
@@ -343,9 +347,6 @@ class BusinessOpportunityAuditor:
                     continue
                 business.website_url = None
                 business.domain = None
-            status = _raw_text(raw_sources, "businessStatus")
-            if status and status != "OPERATIONAL":
-                continue
             if not phone and not source_url:
                 continue
             confirmation = self._confirm_website(
@@ -756,6 +757,7 @@ class BusinessOpportunityAuditor:
             "website_url": result.url,
             "verification_scope": "entity",
             "verification_target_business_id": business.id,
+            "fetched_at": utcnow().isoformat(),
         }
         return canonical.record_business_evidence(
             business=business,

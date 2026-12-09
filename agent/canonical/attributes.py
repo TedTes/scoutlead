@@ -93,10 +93,6 @@ def apply_business_attributes(business, attributes: BusinessAttributes) -> None:
         business.customer_kind = attributes.customer_kind
     elif not getattr(business, "customer_kind", None):
         business.customer_kind = "unknown"
-    if attributes.operational is False:
-        business.status = "closed"
-    elif attributes.operational is True and business.status == "closed":
-        business.status = "active"
 
 
 def _coordinates(payloads: list[dict[str, Any]]) -> tuple[float | None, float | None]:

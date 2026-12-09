@@ -1,16 +1,18 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from canonical.business_entity import assess_provider_business_entity
+from business_attributes.freshness import FACT_TTL_DAYS, attribute_expires_at, fact_is_current
+from business_attributes.repository import BusinessAttributeKey, BusinessAttributeValue
 from business_attributes.source_payloads import SOURCE_PAYLOAD_PREFIX
+from canonical.business_entity import GOOGLE_PLACES_SOURCES, assess_provider_business_entity
 from canonical.normalization import first_raw_text, nested_raw
 from canonical.website_evidence import assess_website_ownership
 from db.models import BusinessModel, ContactModel, BusinessAttributeModel
+from seeding.batches import observation_is_quarantined
 from shared.utils import utcnow
 
 
@@ -26,59 +28,65 @@ LISTING_SOURCES = frozenset(
 )
 
 
-@dataclass(frozen=True)
-class OperationalAssessment:
-    value: bool
-    confidence: int
-    reason: str
-    source_evidence_id: str
+OPERATIONAL_KEY = BusinessAttributeKey.BUSINESS_OPERATIONAL
+OSM_SOURCES = frozenset({"openstreetmap", "openstreetmap_seed"})
+
+
+def explicit_operating_fact(
+    observations: list[BusinessAttributeModel], *, now: datetime,
+) -> BusinessAttributeValue | None:
+    """Resolve explicit statuses from newest-first, canonical business evidence."""
+    fallback = None
+    for observation in observations:
+        source = observation.source
+        if not source or source in OSM_SOURCES:
+            continue
+        expires_at = attribute_expires_at(OPERATIONAL_KEY, observation.observed_at)
+        if not fact_is_current(expires_at=expires_at, now=now):
+            continue
+        payload = observation.raw_payload
+        status = _explicit_status(payload)
+        if status is None:
+            continue
+        is_google = source in GOOGLE_PLACES_SOURCES
+        if is_google:
+            target_id = nested_raw(payload).get("verification_target_business_id")
+            if target_id and target_id != observation.business_id:
+                continue
+            entity = assess_provider_business_entity(
+                source=source,
+                payload={"id": observation.external_id, **payload},
+            )
+            if entity.is_business is not True:
+                continue
+        fact = BusinessAttributeValue(
+            key=OPERATIONAL_KEY,
+            value=status == "operational",
+            observed_at=observation.observed_at,
+            expires_at=expires_at,
+            source_provider=source,
+            source_evidence_id=observation.id,
+            confidence=100 if is_google or status != "operational" else 95,
+        )
+        if is_google:
+            return fact
+        if fallback is None:
+            fallback = fact
+    return fallback
 
 
 def assess_business_operational(
     session: Session,
     *,
     business: BusinessModel,
-    observation: BusinessAttributeModel,
-) -> OperationalAssessment | None:
-    """Resolve current operation without requiring a Google Business Profile.
+) -> BusinessAttributeValue | None:
+    """Use a current provider status or two independent supporting signals."""
 
-    Explicit provider status wins. Temporary closure and missing status remain
-    unknown. Without an explicit status, two independent support families are
-    required so a single stale directory or reachable domain cannot qualify a
-    business by itself.
-    """
-
-    entity = assess_provider_business_entity(
-        source=observation.source,
-        payload={**(observation.raw_payload or {}), "id": observation.external_id},
-    )
-    if (
-        observation.source
-        in {"google_places", "google_places_seed", "openstreetmap", "openstreetmap_seed"}
-        and entity.is_business is not True
-    ):
-        return None
-    explicit = _explicit_status(observation.raw_payload or {})
-    if explicit == "operational":
-        return OperationalAssessment(
-            True,
-            100 if observation.source in {"google_places", "google_places_seed"} else 95,
-            f"{observation.source} explicitly reports the business as operational.",
-            observation.id,
-        )
-    if explicit == "permanently_closed":
-        return OperationalAssessment(
-            False,
-            100,
-            f"{observation.source} explicitly reports the business as permanently closed.",
-            observation.id,
-        )
-    if explicit == "temporarily_closed":
-        return None
-
-    cutoff = utcnow() - timedelta(days=90)
-    observations = list(
-        session.scalars(
+    now = utcnow()
+    cutoff = now - timedelta(days=FACT_TTL_DAYS[OPERATIONAL_KEY])
+    observations = [
+        candidate
+        for candidate in session.scalars(
             select(BusinessAttributeModel)
             .where(
                 BusinessAttributeModel.business_id == business.id,
@@ -87,22 +95,28 @@ def assess_business_operational(
             )
             .order_by(BusinessAttributeModel.observed_at.desc())
         )
-    )
+        if not observation_is_quarantined(session, candidate)
+    ]
+    explicit = explicit_operating_fact(observations, now=now)
+    if explicit is not None:
+        return explicit
     families: set[str] = set()
-    supporting_observation = observation
-
-    ownership = next(
+    website = next(
         (
-            assess_website_ownership(
-                source=candidate.source or "",
-                payload=candidate.raw_payload or {},
-                business_name=business.display_name,
-                business_phone=business.phone,
-            )
+            candidate
             for candidate in observations
             if candidate.source == "company_website_signal"
         ),
         None,
+    )
+    ownership = (
+        assess_website_ownership(
+            source=website.source,
+            payload=website.raw_payload,
+            business_name=business.display_name,
+            business_phone=business.phone,
+        )
+        if website is not None else None
     )
     if ownership is not None and ownership.status == "passed" and business.website_url and any(
         candidate.source == "company_website_signal"
@@ -127,22 +141,30 @@ def assess_business_operational(
             candidate
             for candidate in observations
             if candidate.source in LISTING_SOURCES and candidate.external_id
+            and (
+                candidate.source not in OSM_SOURCES
+                or assess_provider_business_entity(
+                    source=candidate.source,
+                    payload={**candidate.raw_payload, "id": candidate.external_id},
+                ).is_business is True
+            )
         ),
         None,
     )
     if listing is not None:
         families.add("current_provider_listing")
-        supporting_observation = listing
 
     if len(families) < 2:
         return None
-    return OperationalAssessment(
-        True,
-        85,
-        "Two independent sources support current operation: "
-        + ", ".join(sorted(families))
-        + ".",
-        supporting_observation.id,
+    supporting_observation = listing or website
+    assert supporting_observation is not None
+    return BusinessAttributeValue(
+        key=OPERATIONAL_KEY,
+        value=True,
+        observed_at=supporting_observation.observed_at,
+        source_evidence_id=supporting_observation.id,
+        source_provider=supporting_observation.source,
+        confidence=85,
     )
 
 
