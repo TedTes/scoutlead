@@ -3,7 +3,7 @@ from importlib import import_module
 
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from business_attributes.operational import assess_business_operational
@@ -199,3 +199,51 @@ def test_migration_restores_cached_closure_and_invalidates_assumed_osm_status(mo
         assert session.scalars(
             select(BusinessModel.id).where(*searchable_business_conditions())
         ).all() == [ids[1]]
+
+
+def test_migration_writes_cached_statuses_in_batches(monkeypatch) -> None:
+    engine = create_engine("sqlite:///:memory:")
+    create_database(engine)
+    migration = import_module("db.migrations.versions.20261209_0106_google_operating_status")
+    rows = migration.BATCH_SIZE * 2 + 1
+    now = utcnow()
+    with engine.begin() as bind:
+        bind.execute(BusinessModel.__table__.insert(), [
+            {
+                "id": f"business-{i}",
+                "display_name": f"Painter {i}",
+                "normalized_name": f"painter {i}",
+                "status": "active",
+                "first_seen_at": now,
+                "last_seen_at": now,
+            }
+            for i in range(rows)
+        ])
+        bind.execute(BusinessAttributeModel.__table__.insert(), [
+            {
+                "id": f"source-{i}",
+                "business_id": f"business-{i}",
+                "attribute_key": source_payload_attribute_key("google_places"),
+                "value_type": "text",
+                "source_provider": "google_places",
+                "source_external_id": f"place-{i}",
+                "evidence": {"businessStatus": "CLOSED_PERMANENTLY"},
+                "observed_at": now,
+            }
+            for i in range(rows)
+        ])
+        writes = []
+
+        def count_backfill_writes(conn, cursor, statement, parameters, context, executemany):
+            if statement.startswith("INSERT INTO business_attributes"):
+                writes.append(statement)
+
+        event.listen(bind, "before_cursor_execute", count_backfill_writes)
+        monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(bind)))
+        migration.upgrade()
+
+        assert len(writes) == 3
+        assert bind.scalar(select(func.count()).where(
+            BusinessAttributeModel.attribute_key == "business_operational",
+            BusinessAttributeModel.value_boolean.is_(False),
+        )) == rows
