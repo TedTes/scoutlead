@@ -486,7 +486,7 @@ export class ApiClient {
   saveWorkspaceAIModels(models: import("../types/domain").WorkspaceAIModels["models"]) {
     return this.request<import("../types/domain").WorkspaceAIModels>("/workspace/ai-models", {
       method: "PUT",
-      body: JSON.stringify({ models }),
+      body: { models },
     });
   }
 
