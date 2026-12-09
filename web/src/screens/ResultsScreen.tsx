@@ -3955,8 +3955,11 @@ function ContactDrawer({
   const [draftSubject, setDraftSubject] = useState("");
   const [draftBody, setDraftBody] = useState("");
   const [savingDraft, setSavingDraft] = useState(false);
-  const [selectedTab, setActiveTab] = useState<DrawerTab>("overview");
-  const activeTab = selectedTab === (showEvaluation ? "evidence" : "evaluation") ? "overview" : selectedTab;
+  const defaultTab = showEvaluation ? "evaluation" : "overview";
+  const [selectedTab, setActiveTab] = useState<DrawerTab | null>(null);
+  const activeTab = selectedTab === (showEvaluation ? "evidence" : "evaluation")
+    ? defaultTab
+    : selectedTab ?? defaultTab;
   const [outreachOpen, setOutreachOpen] = useState(false);
   const [selectedOutcome, setSelectedOutcome] = useState<LeadOutcomeValue | "">("");
   const [savingOutcome, setSavingOutcome] = useState(false);
@@ -4025,7 +4028,7 @@ function ContactDrawer({
   }, [message?.id, message?.subject, message?.body]);
 
   useEffect(() => {
-    setActiveTab("overview");
+    setActiveTab(null);
     setOutreachOpen(false);
     setSelectedOutcome("");
   }, [contact.id]);
@@ -4313,14 +4316,6 @@ function ContactDrawer({
         </header>
 
             <nav className={`drawer-tabs${showEvaluation ? " lead-detail-tabs" : ""}`} aria-label="Contact detail sections">
-              <button
-                aria-pressed={activeTab === "overview"}
-                className={activeTab === "overview" ? "active" : ""}
-                type="button"
-                onClick={() => setActiveTab("overview")}
-              >
-                {showEvaluation ? "Details" : "Overview"}
-              </button>
               {showEvaluation ? (
                 <button
                   aria-pressed={activeTab === "evaluation"}
@@ -4330,7 +4325,16 @@ function ContactDrawer({
                 >
                   Evaluation
                 </button>
-              ) : (
+              ) : null}
+              <button
+                aria-pressed={activeTab === "overview"}
+                className={activeTab === "overview" ? "active" : ""}
+                type="button"
+                onClick={() => setActiveTab("overview")}
+              >
+                {showEvaluation ? "Details" : "Overview"}
+              </button>
+              {!showEvaluation ? (
                 <button
                   aria-pressed={activeTab === "evidence"}
                   className={activeTab === "evidence" ? "active" : ""}
@@ -4340,7 +4344,7 @@ function ContactDrawer({
                   Evidence
                   <span>{evidenceCount}</span>
                 </button>
-              )}
+              ) : null}
             </nav>
 
             {activeTab === "overview" || activeTab === "evidence" ? (

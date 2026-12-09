@@ -79,17 +79,14 @@ export function LeadWebsiteEvaluation({ api, contact }: {
       {!inProgress && noWebsite && <p>No website found.</p>}
       {!inProgress && !noWebsite && !checksCompleted && <p>No completed website checks.</p>}
       {findings.length > 0 && (
-        <section className="lead-website-evaluation" aria-labelledby="website-findings-title">
-          <h3 id="website-findings-title">Findings</h3>
-          <dl className="drawer-source-data drawer-business-attributes">
-            {findings.map(({ id, label, observation }) => (
-              <div key={id}>
-                <dt>{label}</dt>
-                <dd>{observation}</dd>
-              </div>
-            ))}
-          </dl>
-        </section>
+        <dl className="drawer-source-data drawer-business-attributes" aria-label="Website evaluation">
+          {findings.map(({ id, label, observation }) => (
+            <div key={id}>
+              <dt>{label}</dt>
+              <dd>{observation}</dd>
+            </div>
+          ))}
+        </dl>
       )}
       {!inProgress && checksCompleted && !issues.length && <p>Completed website checks found no issues.</p>}
     </>

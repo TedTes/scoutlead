@@ -11653,11 +11653,6 @@ body.is-resizing-navigation .rail {
   width: 40px;
 }
 
-.lead-website-evaluation h3 {
-  font-size: 14px;
-  margin: 0;
-}
-
 .results-header-action[data-tooltip]::after {
   background: var(--black);
   border-radius: 6px;
