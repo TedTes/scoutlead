@@ -11658,16 +11658,6 @@ body.is-resizing-navigation .rail {
   margin: 0;
 }
 
-.lead-website-evaluation dd.is-failed {
-  color: var(--red);
-  font-weight: 600;
-}
-
-.lead-website-evaluation dd.is-partial {
-  color: var(--amber);
-  font-weight: 600;
-}
-
 .results-header-action[data-tooltip]::after {
   background: var(--black);
   border-radius: 6px;

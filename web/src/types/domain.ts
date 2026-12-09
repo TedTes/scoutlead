@@ -316,6 +316,7 @@ export type WebsiteCheck = {
   points: number;
   rule: { pass: string; partial: string | null; fail: string };
   value: WebsiteCheckValue;
+  observation?: string | null;
   evidence: string | null;
   source: "code" | "llm";
   reason: string | null;
