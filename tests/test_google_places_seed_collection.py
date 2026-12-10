@@ -24,7 +24,7 @@ class FakePlacesResponse:
         return self.payload
 
 
-def test_google_places_seed_collector_paginates_and_dedupes(monkeypatch) -> None:
+def test_google_places_seed_collector_paginates_and_dedupes(monkeypatch, places_budget) -> None:
     calls = []
     responses = [
         FakePlacesResponse(
@@ -72,10 +72,10 @@ def test_google_places_seed_collector_paginates_and_dedupes(monkeypatch) -> None
         calls.append({"url": url, "headers": headers, "json": json})
         return responses.pop(0)
 
-    monkeypatch.setattr("seeding.google_places.httpx.post", fake_post)
+    monkeypatch.setattr("tools.google_places_budget.httpx.post", fake_post)
 
     collector = GooglePlacesSeedCollector(
-        api_key="test-key",
+        api_key="test-key", request_budget=places_budget,
         endpoint="https://places.example/searchText",
         page_delay_seconds=0,
     )
@@ -104,7 +104,7 @@ def test_google_places_seed_collector_paginates_and_dedupes(monkeypatch) -> None
     assert "nextPageToken" in calls[0]["headers"]["X-Goog-FieldMask"]
 
 
-def test_google_places_seed_collector_honors_existing_rows(monkeypatch) -> None:
+def test_google_places_seed_collector_honors_existing_rows(monkeypatch, places_budget) -> None:
     existing = GooglePlacesSeedQuery(
         text_query="house painters Toronto ON",
         seed_market="Toronto/GTA",
@@ -137,9 +137,9 @@ def test_google_places_seed_collector_honors_existing_rows(monkeypatch) -> None:
             }
         )
 
-    monkeypatch.setattr("seeding.google_places.httpx.post", fake_post)
+    monkeypatch.setattr("tools.google_places_budget.httpx.post", fake_post)
 
-    result = GooglePlacesSeedCollector(api_key="test-key", page_delay_seconds=0).collect(
+    result = GooglePlacesSeedCollector(api_key="test-key", request_budget=places_budget, page_delay_seconds=0).collect(
         [existing],
         target_count=10,
         existing=[seed],
@@ -148,7 +148,7 @@ def test_google_places_seed_collector_honors_existing_rows(monkeypatch) -> None:
     assert [row.external_id for row in result.rows] == ["place_1", "place_2"]
 
 
-def test_google_places_seed_dedupes_distinct_place_ids_by_phone(monkeypatch) -> None:
+def test_google_places_seed_dedupes_distinct_place_ids_by_phone(monkeypatch, places_budget) -> None:
     def fake_post(url, *, timeout, headers, json):
         del url, timeout, headers, json
         return FakePlacesResponse(
@@ -172,8 +172,8 @@ def test_google_places_seed_dedupes_distinct_place_ids_by_phone(monkeypatch) -> 
             }
         )
 
-    monkeypatch.setattr("seeding.google_places.httpx.post", fake_post)
-    result = GooglePlacesSeedCollector(api_key="test-key").collect(
+    monkeypatch.setattr("tools.google_places_budget.httpx.post", fake_post)
+    result = GooglePlacesSeedCollector(api_key="test-key", request_budget=places_budget).collect(
         [GooglePlacesSeedQuery(text_query="painters Toronto", seed_market="Toronto")],
         target_count=10,
     )
@@ -343,7 +343,7 @@ def test_named_google_places_seed_rejects_a_different_business() -> None:
     assert seed_from_place(perfect_painter, query=picture_query) is None
 
 
-def test_google_places_exact_queries_can_limit_each_query_to_one_result(monkeypatch) -> None:
+def test_google_places_exact_queries_can_limit_each_query_to_one_result(monkeypatch, places_budget) -> None:
     def fake_post(url, *, timeout, headers, json):
         del url, timeout, headers, json
         return FakePlacesResponse(
@@ -363,8 +363,8 @@ def test_google_places_exact_queries_can_limit_each_query_to_one_result(monkeypa
             }
         )
 
-    monkeypatch.setattr("seeding.google_places.httpx.post", fake_post)
-    result = GooglePlacesSeedCollector(api_key="test-key").collect(
+    monkeypatch.setattr("tools.google_places_budget.httpx.post", fake_post)
+    result = GooglePlacesSeedCollector(api_key="test-key", request_budget=places_budget).collect(
         [GooglePlacesSeedQuery(text_query="Exact Painter", seed_market="Toronto")],
         target_count=10,
         max_results_per_query=1,

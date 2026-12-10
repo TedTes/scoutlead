@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import and_, case, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -173,6 +173,17 @@ class QueueRepository:
         self.session.commit()
         self.session.refresh(job)
         return job
+
+    def defer(self, job_id: str, *, run_after: datetime, reason: str) -> None:
+        job = self._get(job_id)
+        if job.status != JobStatus.RUNNING.value:
+            raise ConflictError("only running jobs can be deferred", {"job_id": job_id})
+        job.status = JobStatus.QUEUED.value
+        job.attempts = max(0, job.attempts - 1)
+        job.run_after = run_after
+        job.locked_at = None
+        job.last_error = reason
+        self.session.commit()
 
     def fail(
         self,

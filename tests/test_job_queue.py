@@ -16,6 +16,25 @@ def _session_factory():
     return sessionmaker(bind=engine, expire_on_commit=False)
 
 
+def test_quota_deferral_waits_until_reset_without_spending_a_retry(monkeypatch) -> None:
+    now = utcnow()
+    monkeypatch.setattr("job_queue.repository.utcnow", lambda: now)
+    with _session_factory()() as session:
+        queue = QueueRepository(session)
+        job = queue.enqueue(JobType.SOURCE_FETCH, {}, max_attempts=1)
+        assert queue.claim_next().id == job.id
+        reset_at = now + timedelta(days=10)
+
+        queue.defer(job.id, run_after=reset_at, reason="Monthly limit reached")
+
+        assert queue.claim_next() is None
+        assert job.status == JobStatus.QUEUED.value
+        assert job.attempts == 0
+        now = reset_at
+        assert queue.claim_next().id == job.id
+        assert job.attempts == 1
+
+
 def test_recover_stale_running_requeues_interrupted_job() -> None:
     session_factory = _session_factory()
     with session_factory() as session:

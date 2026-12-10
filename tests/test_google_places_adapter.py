@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import pytest
+
 from campaign_sources.schemas import (
     CampaignSourceRead,
     CampaignSourceSlot,
     CampaignSourceMode,
 )
 from tools.discovery.google_places import GooglePlacesDiscoveryAdapter
+from tools.google_places_budget import GooglePlacesRequestBudget
 
 
 class FakeResponse:
@@ -31,14 +34,14 @@ class FakeResponse:
         }
 
 
-def test_google_places_adapter_maps_places_to_search_results(monkeypatch) -> None:
+def test_google_places_adapter_maps_places_to_search_results(monkeypatch, places_budget) -> None:
     calls = []
 
     def fake_post(url, *, timeout, headers, json):
         calls.append({"url": url, "timeout": timeout, "headers": headers, "json": json})
         return FakeResponse()
 
-    monkeypatch.setattr("tools.discovery.google_places.httpx.post", fake_post)
+    monkeypatch.setattr("tools.google_places_budget.httpx.post", fake_post)
 
     source = CampaignSourceRead(
         id="campaign_source_1",
@@ -53,7 +56,7 @@ def test_google_places_adapter_maps_places_to_search_results(monkeypatch) -> Non
         created_at="2026-08-20T00:00:00Z",
         updated_at="2026-08-20T00:00:00Z",
     )
-    result = GooglePlacesDiscoveryAdapter(api_key="test-key").run(
+    result = GooglePlacesDiscoveryAdapter(api_key="test-key", request_budget=places_budget).run(
         source,
         {
             "product": {
@@ -104,16 +107,16 @@ def test_google_places_adapter_maps_places_to_search_results(monkeypatch) -> Non
     assert "reviews: 42" in result.data[0]["snippet"]
 
 
-def test_google_places_adapter_supports_exact_business_lookup(monkeypatch) -> None:
+def test_google_places_adapter_supports_exact_business_lookup(monkeypatch, places_budget) -> None:
     calls = []
 
     def fake_post(url, *, timeout, headers, json):
         calls.append({"url": url, "timeout": timeout, "headers": headers, "json": json})
         return FakeResponse()
 
-    monkeypatch.setattr("tools.discovery.google_places.httpx.post", fake_post)
+    monkeypatch.setattr("tools.google_places_budget.httpx.post", fake_post)
 
-    results = GooglePlacesDiscoveryAdapter(api_key="test-key").lookup(
+    results = GooglePlacesDiscoveryAdapter(api_key="test-key", request_budget=places_budget).lookup(
         "Cedar & Sons Painting 1 Main St Austin TX",
         limit=5,
     )
@@ -128,7 +131,7 @@ def test_google_places_adapter_supports_exact_business_lookup(monkeypatch) -> No
 
 
 def test_google_places_adapter_rejects_intersections_and_transit_entities(
-    monkeypatch,
+    monkeypatch, places_budget,
 ) -> None:
     class NonBusinessResponse:
         def raise_for_status(self) -> None:
@@ -155,11 +158,11 @@ def test_google_places_adapter_rejects_intersections_and_transit_entities(
             }
 
     monkeypatch.setattr(
-        "tools.discovery.google_places.httpx.post",
+        "tools.google_places_budget.httpx.post",
         lambda *args, **kwargs: NonBusinessResponse(),
     )
 
-    results = GooglePlacesDiscoveryAdapter(api_key="test-key").lookup(
+    results = GooglePlacesDiscoveryAdapter(api_key="test-key", request_budget=places_budget).lookup(
         "painters in Scarborough ON",
         limit=5,
     )
@@ -167,7 +170,10 @@ def test_google_places_adapter_rejects_intersections_and_transit_entities(
     assert [result.title for result in results] == ["Independent Painting Co."]
 
 
-def test_google_places_adapter_paginates_up_to_source_limit(monkeypatch) -> None:
+@pytest.mark.parametrize("monthly_limit, expected_places", [(1, 20), (2, 25)])
+def test_google_places_adapter_paginates_up_to_source_limit(
+    monkeypatch, places_budget, monthly_limit, expected_places,
+) -> None:
     calls = []
 
     class PageResponse:
@@ -199,7 +205,7 @@ def test_google_places_adapter_paginates_up_to_source_limit(monkeypatch) -> None
             )
         return PageResponse({"places": [place(index) for index in range(20, 25)]})
 
-    monkeypatch.setattr("tools.discovery.google_places.httpx.post", fake_post)
+    monkeypatch.setattr("tools.google_places_budget.httpx.post", fake_post)
     source = CampaignSourceRead(
         id="campaign_source_1",
         campaign_id="campaign_1",
@@ -214,7 +220,8 @@ def test_google_places_adapter_paginates_up_to_source_limit(monkeypatch) -> None
         updated_at="2026-08-20T00:00:00Z",
     )
 
-    result = GooglePlacesDiscoveryAdapter(api_key="test-key").run(
+    budget = GooglePlacesRequestBudget(places_budget.engine, limit=monthly_limit)
+    result = GooglePlacesDiscoveryAdapter(api_key="test-key", request_budget=budget).run(
         source,
         {
             "product": _product_context(),
@@ -222,14 +229,18 @@ def test_google_places_adapter_paginates_up_to_source_limit(monkeypatch) -> None
         },
     )
 
-    assert len(result.data) == 25
+    assert len(result.data) == expected_places
     assert calls[0]["pageSize"] == 20
-    assert calls[1]["pageSize"] == 5
-    assert calls[1]["pageToken"] == "page-2"
+    assert len(calls) == monthly_limit
+    if monthly_limit == 1:
+        assert result.raw["monthly_limit_resets_at"]
+    else:
+        assert calls[1]["pageSize"] == 5
+        assert calls[1]["pageToken"] == "page-2"
 
 
 def test_google_places_adapter_keeps_reachable_active_businesses_without_websites(
-    monkeypatch,
+    monkeypatch, places_budget,
 ) -> None:
     calls = []
 
@@ -272,7 +283,7 @@ def test_google_places_adapter_keeps_reachable_active_businesses_without_website
         calls.append(json)
         return NeighborhoodResponse(json["textQuery"])
 
-    monkeypatch.setattr("tools.discovery.google_places.httpx.post", fake_post)
+    monkeypatch.setattr("tools.google_places_budget.httpx.post", fake_post)
     source = CampaignSourceRead(
         id="campaign_source_1",
         campaign_id="campaign_1",
@@ -294,7 +305,7 @@ def test_google_places_adapter_keeps_reachable_active_businesses_without_website
         updated_at="2026-08-20T00:00:00Z",
     )
 
-    result = GooglePlacesDiscoveryAdapter(api_key="test-key").run(
+    result = GooglePlacesDiscoveryAdapter(api_key="test-key", request_budget=places_budget).run(
         source,
         {
             "product": _product_context(),
@@ -335,7 +346,7 @@ def test_missing_or_unavailable_policy_keeps_sites_for_availability_audit() -> N
 
 
 def test_missing_or_unavailable_policy_paginates_past_prominent_websites(
-    monkeypatch,
+    monkeypatch, places_budget,
 ) -> None:
     calls = []
 
@@ -372,7 +383,7 @@ def test_missing_or_unavailable_policy_paginates_past_prominent_websites(
             )
         return PageResponse({"places": [place(3, website=False)]})
 
-    monkeypatch.setattr("tools.discovery.google_places.httpx.post", fake_post)
+    monkeypatch.setattr("tools.google_places_budget.httpx.post", fake_post)
     source = CampaignSourceRead(
         id="campaign_source_1",
         campaign_id="campaign_1",
@@ -392,7 +403,7 @@ def test_missing_or_unavailable_policy_paginates_past_prominent_websites(
     campaign = _campaign_context(max_leads=2)
     campaign["source_inputs"] = {"requested_result_count": 1}
 
-    result = GooglePlacesDiscoveryAdapter(api_key="test-key").run(
+    result = GooglePlacesDiscoveryAdapter(api_key="test-key", request_budget=places_budget).run(
         source,
         {"product": _product_context(), "campaign": campaign},
     )
@@ -424,14 +435,14 @@ def test_google_places_deduplicates_distinct_place_ids_with_same_name_and_phone(
     )
 
 
-def test_google_places_adapter_does_not_append_broad_geography(monkeypatch) -> None:
+def test_google_places_adapter_does_not_append_broad_geography(monkeypatch, places_budget) -> None:
     calls = []
 
     def fake_post(url, *, timeout, headers, json):
         calls.append(json)
         return FakeResponse()
 
-    monkeypatch.setattr("tools.discovery.google_places.httpx.post", fake_post)
+    monkeypatch.setattr("tools.google_places_budget.httpx.post", fake_post)
 
     source = CampaignSourceRead(
         id="campaign_source_1",
@@ -446,7 +457,7 @@ def test_google_places_adapter_does_not_append_broad_geography(monkeypatch) -> N
         created_at="2026-08-20T00:00:00Z",
         updated_at="2026-08-20T00:00:00Z",
     )
-    GooglePlacesDiscoveryAdapter(api_key="test-key").run(
+    GooglePlacesDiscoveryAdapter(api_key="test-key", request_budget=places_budget).run(
         source,
         {
             "product": {

@@ -34,6 +34,7 @@ from db.models import (
 )
 from shared.utils import normalize_url, utcnow
 from tools.discovery.google_places import GooglePlacesDiscoveryAdapter
+from tools.google_places_budget import GooglePlacesMonthlyLimitReached
 from tools.search import SearchResult, SearchTool
 from tools.verify import EmailVerificationTool
 
@@ -649,6 +650,8 @@ class BusinessOpportunityAuditor:
                             checks=checks,
                         )
                     negative_supported = True
+            except GooglePlacesMonthlyLimitReached:
+                raise
             except Exception as exc:
                 failure = f"google_places: {exc}"
                 failures.append(failure)

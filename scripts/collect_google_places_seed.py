@@ -27,6 +27,7 @@ if str(AGENT_ROOT) not in sys.path:
 from pydantic import ValidationError  # noqa: E402
 
 from app.config import get_settings  # noqa: E402
+from db.session import Database  # noqa: E402
 from seeding.google_places import (  # noqa: E402
     GooglePlacesSeedCollector,
     GooglePlacesSeedQuery,
@@ -36,18 +37,24 @@ from seeding.google_places import (  # noqa: E402
     seed_identity_keys,
 )
 from seeding.schemas import BusinessSeedInput  # noqa: E402
+from tools.google_places_budget import GooglePlacesRequestBudget  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
-    api_key = args.api_key or os.environ.get("GOOGLE_PLACES_API_KEY") or get_settings().google_places_api_key
+    settings = get_settings()
+    api_key = args.api_key or os.environ.get("GOOGLE_PLACES_API_KEY") or settings.google_places_api_key
     if not api_key:
         raise SystemExit("GOOGLE_PLACES_API_KEY is required to collect Google Places seed data")
 
     existing = read_existing_seeds(args.output) if args.merge_existing else []
     queries = build_queries(args)
+    budget_db = Database(settings.google_places_budget_database_url or settings.database_url)
     collector = GooglePlacesSeedCollector(
         api_key=api_key,
+        request_budget=GooglePlacesRequestBudget(
+            budget_db.engine, limit=settings.google_places_monthly_request_limit,
+        ),
         endpoint=args.endpoint,
         timeout_seconds=args.timeout_seconds,
         page_delay_seconds=args.page_delay_seconds,
@@ -69,7 +76,9 @@ def main(argv: list[str] | None = None) -> None:
     print(f"New rows collected: {added}")
     print(f"Queries attempted: {collection.queries_attempted}")
     print(f"Google Places requests: {collection.requests_made}")
-    if len(collection.rows) < args.target_count:
+    if collection.monthly_limit_resets_at is not None:
+        print(f"Google Places monthly limit reached. Usage resets at {collection.monthly_limit_resets_at.isoformat()}.")
+    elif len(collection.rows) < args.target_count:
         print(
             "Target not reached. Increase --max-requests, broaden --city/--query, "
             "or review API/rate-limit responses."

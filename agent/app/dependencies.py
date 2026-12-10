@@ -24,6 +24,7 @@ from db.session import Database
 from products.repository import DEFAULT_WORKSPACE_ID
 from tools.browser import DirectHttpBrowserTool
 from tools.email import EmailTool
+from tools.google_places_budget import GooglePlacesRequestBudget
 from tools.search import SearchTool
 from territories.geocoding import MarketGeocoder
 
@@ -44,6 +45,7 @@ class AppServices:
     browser: DirectHttpBrowserTool
     email: EmailTool
     market_geocoder: MarketGeocoder
+    google_places_budget: GooglePlacesRequestBudget
 
 
 def create_app_services(settings: Settings) -> AppServices:
@@ -98,9 +100,17 @@ def create_app_services(settings: Settings) -> AppServices:
             dimension=settings.embedding_dimension,
         )
 
+    db = Database(settings.database_url)
+    budget_db = (
+        Database(settings.google_places_budget_database_url)
+        if settings.google_places_budget_database_url else db
+    )
+    google_places_budget = GooglePlacesRequestBudget(
+        budget_db.engine, limit=settings.google_places_monthly_request_limit,
+    )
     return AppServices(
         settings=settings,
-        db=Database(settings.database_url),
+        db=db,
         llm=llm,
         embedding=embedding,
         search=SearchTool(
@@ -134,9 +144,11 @@ def create_app_services(settings: Settings) -> AppServices:
         market_geocoder=MarketGeocoder(
             google_places_api_key=settings.google_places_api_key,
             google_places_endpoint=settings.google_places_api_endpoint,
+            google_places_budget=google_places_budget,
             openstreetmap_enabled=settings.openstreetmap_enabled,
             timeout_seconds=settings.request_timeout_seconds,
         ),
+        google_places_budget=google_places_budget,
     )
 
 

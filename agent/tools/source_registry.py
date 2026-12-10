@@ -9,6 +9,7 @@ from tools.base import ToolResult
 from tools.discovery.apify_actor import ApifyActorDiscoveryAdapter
 from tools.discovery.google_places import GooglePlacesDiscoveryAdapter
 from tools.discovery.openstreetmap import OpenStreetMapDiscoveryAdapter
+from tools.google_places_budget import GooglePlacesRequestBudget
 from tools.search import SearchTool
 from tools.source_adapters import ConfiguredSearchAdapter, SeedAdapter, SourceAdapter
 
@@ -20,6 +21,7 @@ class SourceAdapterRegistry:
         search_tool: SearchTool,
         google_places_api_key: str | None = None,
         google_places_api_endpoint: str | None = None,
+        google_places_budget: GooglePlacesRequestBudget | None = None,
         apify_api_token: str | None = None,
         apify_api_base_url: str | None = None,
         apify_source_provider_id: str = "apify_actor",
@@ -60,9 +62,15 @@ class SourceAdapterRegistry:
             if provider.adapter_kind == "configured_search":
                 adapters.append(ConfiguredSearchAdapter(search_tool))
             elif provider.adapter_kind == "google_places":
+                api_key = config.get("api_key") or google_places_api_key
+                if google_places_budget is None:
+                    if api_key:
+                        raise ConfigurationError("Google Places requires a shared request budget.")
+                    continue
                 adapters.append(
                     GooglePlacesDiscoveryAdapter(
-                        api_key=config.get("api_key") or google_places_api_key,
+                        api_key=api_key,
+                        request_budget=google_places_budget,
                         endpoint=config.get("endpoint") or google_places_api_endpoint,
                         timeout_seconds=timeout_seconds,
                     )

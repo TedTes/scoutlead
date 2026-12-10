@@ -3,8 +3,6 @@ from __future__ import annotations
 import math
 from typing import Any
 
-import httpx
-
 from campaign_sources.schemas import CampaignSourceRead
 from campaigns.schemas import CampaignRead
 from canonical.business_entity import google_place_is_business_profile
@@ -12,6 +10,7 @@ from canonical.normalization import normalize_business_name, normalize_phone
 from products.schemas import ProductRead
 from shared.errors import ConfigurationError
 from tools.base import ToolResult, ToolSlot, measured_tool_result
+from tools.google_places_budget import GooglePlacesMonthlyLimitReached, GooglePlacesRequestBudget
 from tools.search import SearchResult
 
 
@@ -42,10 +41,12 @@ class GooglePlacesDiscoveryAdapter:
         self,
         *,
         api_key: str | None,
+        request_budget: GooglePlacesRequestBudget,
         endpoint: str | None = None,
         timeout_seconds: float = 20.0,
     ) -> None:
         self.api_key = api_key
+        self.request_budget = request_budget
         self.endpoint = endpoint or DEFAULT_GOOGLE_PLACES_ENDPOINT
         self.timeout_seconds = timeout_seconds
 
@@ -69,7 +70,7 @@ class GooglePlacesDiscoveryAdapter:
         normalized_query = " ".join(query.split())
         if not normalized_query:
             return []
-        response = httpx.post(
+        response = self.request_budget.post(
             self.endpoint,
             timeout=self.timeout_seconds,
             headers={
@@ -134,6 +135,14 @@ class GooglePlacesDiscoveryAdapter:
         if region_code:
             request_body["regionCode"] = str(region_code)
 
+        raw = {
+            "campaign_source_id": source.id,
+            "provider_id": source.provider_id,
+            "input": source.input,
+            "config": source.config,
+            "request": {**request_body, "queries": queries},
+        }
+
         def action() -> list[dict[str, Any]]:
             places: list[tuple[dict[str, Any], str]] = []
             seen_place_keys: set[str] = set()
@@ -151,7 +160,7 @@ class GooglePlacesDiscoveryAdapter:
                 page_body["pageSize"] = size
                 if page_token:
                     page_body["pageToken"] = page_token
-                response = httpx.post(
+                response = self.request_budget.post(
                     self.endpoint,
                     timeout=self.timeout_seconds,
                     headers={
@@ -178,39 +187,44 @@ class GooglePlacesDiscoveryAdapter:
                 token = payload.get("nextPageToken")
                 return str(token) if token else None
 
-            for search_query in queries:
-                token = fetch_page(search_query, size=page_size)
-                pages_loaded[search_query] = 1
-                if token:
-                    continuations.append((search_query, token))
+            try:
+                for search_query in queries:
+                    token = fetch_page(search_query, size=page_size)
+                    pages_loaded[search_query] = 1
+                    if token:
+                        continuations.append((search_query, token))
 
-            seen_tokens: set[tuple[str, str]] = set()
-            while continuations and self._needs_more_places(
-                places=places,
-                website_policy=website_policy,
-                limit=limit,
-                missing_website_target=missing_website_target,
-            ):
-                search_query, token = continuations.pop(0)
-                token_key = (search_query, token)
-                if (
-                    token_key in seen_tokens
-                    or pages_loaded.get(search_query, 0) >= MAX_TEXT_SEARCH_PAGES_PER_QUERY
+                seen_tokens: set[tuple[str, str]] = set()
+                while continuations and self._needs_more_places(
+                    places=places,
+                    website_policy=website_policy,
+                    limit=limit,
+                    missing_website_target=missing_website_target,
                 ):
-                    continue
-                seen_tokens.add(token_key)
-                next_token = fetch_page(
-                    search_query,
-                    size=(
-                        20
-                        if website_policy in {"missing_or_unavailable", "weak_or_missing"}
-                        else min(20, max(1, limit - len(places)))
-                    ),
-                    page_token=token,
-                )
-                pages_loaded[search_query] = pages_loaded.get(search_query, 0) + 1
-                if next_token:
-                    continuations.append((search_query, next_token))
+                    search_query, token = continuations.pop(0)
+                    token_key = (search_query, token)
+                    if (
+                        token_key in seen_tokens
+                        or pages_loaded.get(search_query, 0) >= MAX_TEXT_SEARCH_PAGES_PER_QUERY
+                    ):
+                        continue
+                    seen_tokens.add(token_key)
+                    next_token = fetch_page(
+                        search_query,
+                        size=(
+                            20
+                            if website_policy in {"missing_or_unavailable", "weak_or_missing"}
+                            else min(20, max(1, limit - len(places)))
+                        ),
+                        page_token=token,
+                    )
+                    pages_loaded[search_query] = pages_loaded.get(search_query, 0) + 1
+                    if next_token:
+                        continuations.append((search_query, next_token))
+            except GooglePlacesMonthlyLimitReached as exc:
+                if not pages_loaded:
+                    raise
+                raw["monthly_limit_resets_at"] = exc.reset_at.isoformat()
             if website_policy in {"missing_or_unavailable", "weak_or_missing"}:
                 places.sort(key=self._opportunity_priority)
             return [
@@ -227,13 +241,7 @@ class GooglePlacesDiscoveryAdapter:
             slot=ToolSlot.DISCOVERY,
             confidence=90,
             source_urls=[],
-            raw={
-                "campaign_source_id": source.id,
-                "provider_id": source.provider_id,
-                "input": source.input,
-                "config": source.config,
-                "request": {**request_body, "queries": queries},
-            },
+            raw=raw,
             action=action,
         )
 

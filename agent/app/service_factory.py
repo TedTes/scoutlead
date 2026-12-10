@@ -50,7 +50,7 @@ def campaign_service(
             session=session,
             verifier=_verification_tool(services),
             search=services.search,
-            google_places=_google_places_verifier(settings),
+            google_places=_google_places_verifier(services),
             timeout_seconds=settings.request_timeout_seconds,
             browser_render_endpoint=settings.browser_render_endpoint,
             browser_render_api_key=settings.browser_render_api_key,
@@ -81,13 +81,14 @@ def business_index_refresh_service(
             search_tool=services.search,
             timeout_seconds=settings.request_timeout_seconds,
             provider_registry=provider_registry,
+            google_places_budget=services.google_places_budget,
         ),
         campaigns=campaign_service(session=session, services=services, workspace_id=None),
         auditor=BusinessOpportunityAuditor(
             session=session,
             verifier=_verification_tool(services),
             search=services.search,
-            google_places=_google_places_verifier(settings),
+            google_places=_google_places_verifier(services),
             timeout_seconds=settings.request_timeout_seconds,
             browser_render_endpoint=settings.browser_render_endpoint,
             browser_render_api_key=settings.browser_render_api_key,
@@ -126,11 +127,13 @@ def _verification_tool(services: AppServices) -> EmailVerificationTool:
     )
 
 
-def _google_places_verifier(settings) -> GooglePlacesDiscoveryAdapter | None:
+def _google_places_verifier(services: AppServices) -> GooglePlacesDiscoveryAdapter | None:
+    settings = services.settings
     if not settings.google_places_api_key:
         return None
     return GooglePlacesDiscoveryAdapter(
         api_key=settings.google_places_api_key,
+        request_budget=services.google_places_budget,
         endpoint=settings.google_places_api_endpoint,
         timeout_seconds=settings.request_timeout_seconds,
     )

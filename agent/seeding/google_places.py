@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from difflib import SequenceMatcher
 import time
 from typing import Any, Iterable
-
-import httpx
 
 from canonical.business_entity import google_place_is_business_profile
 from canonical.normalization import normalize_business_name, normalize_domain, normalize_phone
@@ -14,6 +13,7 @@ from shared.geospatial import haversine_distance_km
 from shared.utils import normalize_text, normalize_url
 from source_providers.registry import SourceProviderRegistry
 from tools.discovery.google_places import DEFAULT_GOOGLE_PLACES_ENDPOINT
+from tools.google_places_budget import GooglePlacesMonthlyLimitReached, GooglePlacesRequestBudget
 
 
 GOOGLE_PLACES_SEED_FIELD_MASK = ",".join(
@@ -155,6 +155,7 @@ class GooglePlacesSeedCollection:
     rows: list[BusinessSeedInput]
     requests_made: int
     queries_attempted: int
+    monthly_limit_resets_at: datetime | None = None
 
 
 class GooglePlacesSeedCollector:
@@ -162,11 +163,13 @@ class GooglePlacesSeedCollector:
         self,
         *,
         api_key: str,
+        request_budget: GooglePlacesRequestBudget,
         endpoint: str | None = None,
         timeout_seconds: float = 20.0,
         page_delay_seconds: float = 0.5,
     ) -> None:
         self.api_key = api_key
+        self.request_budget = request_budget
         self.endpoint = endpoint or DEFAULT_GOOGLE_PLACES_ENDPOINT
         self.timeout_seconds = timeout_seconds
         self.page_delay_seconds = max(0.0, page_delay_seconds)
@@ -209,16 +212,24 @@ class GooglePlacesSeedCollector:
                 if max_requests is not None and requests_made >= max_requests:
                     break
                 payload = _request_payload(query, page_token=page_token)
-                response = httpx.post(
-                    self.endpoint,
-                    timeout=self.timeout_seconds,
-                    headers={
-                        "Content-Type": "application/json",
-                        "X-Goog-Api-Key": self.api_key,
-                        "X-Goog-FieldMask": GOOGLE_PLACES_SEED_FIELD_MASK,
-                    },
-                    json=payload,
-                )
+                try:
+                    response = self.request_budget.post(
+                        self.endpoint,
+                        timeout=self.timeout_seconds,
+                        headers={
+                            "Content-Type": "application/json",
+                            "X-Goog-Api-Key": self.api_key,
+                            "X-Goog-FieldMask": GOOGLE_PLACES_SEED_FIELD_MASK,
+                        },
+                        json=payload,
+                    )
+                except GooglePlacesMonthlyLimitReached as exc:
+                    return GooglePlacesSeedCollection(
+                        rows=rows[:target_count],
+                        requests_made=requests_made,
+                        queries_attempted=queries_attempted,
+                        monthly_limit_resets_at=exc.reset_at,
+                    )
                 requests_made += 1
                 pages_loaded += 1
                 response.raise_for_status()

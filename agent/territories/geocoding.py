@@ -8,9 +8,10 @@ import httpx
 from shared.geospatial import coordinates_are_valid
 from shared.utils import normalize_text
 from territories.markets import market_center
+from tools.discovery.google_places import DEFAULT_GOOGLE_PLACES_ENDPOINT
+from tools.google_places_budget import GooglePlacesMonthlyLimitReached, GooglePlacesRequestBudget
 
 
-DEFAULT_GOOGLE_PLACES_ENDPOINT = "https://places.googleapis.com/v1/places:searchText"
 DEFAULT_NOMINATIM_ENDPOINT = "https://nominatim.openstreetmap.org/search"
 
 logger = logging.getLogger(__name__)
@@ -34,11 +35,13 @@ class MarketGeocoder:
         *,
         google_places_api_key: str | None = None,
         google_places_endpoint: str | None = None,
+        google_places_budget: GooglePlacesRequestBudget | None = None,
         openstreetmap_enabled: bool = True,
         nominatim_endpoint: str | None = None,
         timeout_seconds: float = 20.0,
     ) -> None:
         self.google_places_api_key = google_places_api_key
+        self.google_places_budget = google_places_budget
         self.google_places_endpoint = (
             google_places_endpoint or DEFAULT_GOOGLE_PLACES_ENDPOINT
         )
@@ -97,8 +100,10 @@ class MarketGeocoder:
         return results[0] if results else None
 
     def _search_google(self, query: str, *, limit: int) -> list[GeocodedMarket]:
+        if self.google_places_budget is None:
+            return []
         try:
-            response = httpx.post(
+            response = self.google_places_budget.post(
                 self.google_places_endpoint,
                 headers={
                     "Content-Type": "application/json",
@@ -139,6 +144,8 @@ class MarketGeocoder:
                     country_code,
                 ))
             return results
+        except GooglePlacesMonthlyLimitReached:
+            return []
         except (httpx.HTTPError, TypeError, ValueError) as exc:
             logger.warning("Google market geocoding failed for %r: %s", query, exc)
             return []
