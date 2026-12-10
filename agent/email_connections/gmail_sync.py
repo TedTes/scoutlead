@@ -153,7 +153,8 @@ def _read(message: dict) -> dict:
     headers = {h["name"].lower(): h["value"] for h in payload.get("headers", [])}
     sender = next((value.lower() for _, value in getaddresses([headers.get("from", "")]) if value), "")
     recipients = sorted({value.lower() for _, value in getaddresses([headers.get("to", "")]) if value})
-    sent = "SENT" in message.get("labelIds", [])
+    labels = message.get("labelIds", [])
+    sent = "SENT" in labels
     body, demo = _body_and_demo(payload, message.get("snippet", "")[:20000], sent=sent)
     automatic = headers.get("auto-submitted", "no").lower() != "no" or headers.get("precedence", "").lower() in {"bulk", "junk", "auto_reply"}
     parts = list(_parts(payload))
@@ -175,7 +176,7 @@ def _read(message: dict) -> dict:
         "occurred_at": datetime.fromtimestamp(int(message["internalDate"]) / 1000, timezone.utc),
         "sender": sender, "recipients": recipients, "subject": headers.get("subject", "")[:500],
         "body": body, "demo_url": demo, "touch_token": touch_token(demo),
-        "sent": sent, "automatic": automatic, "bounce": bounce,
+        "sent": sent, "draft": "DRAFT" in labels, "automatic": automatic, "bounce": bounce,
         "rfc_message_id": next(iter(RFC_MESSAGE_ID.findall(headers.get("message-id", ""))), None),
         "references": RFC_MESSAGE_ID.findall(reference_text), "bounced_recipient": bounced_recipient,
     }
@@ -188,7 +189,7 @@ def _workspace_leads(session, workspace):
     )
 
 
-def _match(session, workspace, data):
+def _match(session, workspace, mailbox, data):
     eligible = _workspace_leads(session, workspace)
     provider_leads = select(MessageModel.lead_id).where(MessageModel.provider_message_id.in_([data["id"], f"gmail:{data['id']}"]))
     outcome_fields = (
@@ -222,6 +223,17 @@ def _match(session, workspace, data):
             return matches
     if not data["sent"] or len(data["recipients"]) != 1:
         return []
+    if data["thread_id"]:
+        draft = MessageModel.generation_context["gmail_draft"]
+        linked = select(MessageModel.lead_id).where(
+            MessageModel.channel == "outreach_package",
+            draft["thread_id"].as_string() == data["thread_id"],
+            draft["mailbox"].as_string() == mailbox,
+            draft["recipient"].as_string() == data["recipients"][0],
+        )
+        matches = session.scalars(eligible.where(LeadModel.id.in_(linked))).all()
+        if matches:
+            return matches
     return session.scalars(eligible.where(
         func.lower(LeadModel.contact_email).in_(data["recipients"]),
         LeadModel.created_at <= data["occurred_at"],
@@ -296,9 +308,9 @@ def _store(session, snapshot, lead, data, *, backfill=False):
 
 
 def _apply(session, snapshot, data, pending, *, backfill=False):
-    if data["sent"] and not data["recipients"]:
+    if data.get("draft") or (data["sent"] and not data["recipients"]):
         return False
-    matches = _match(session, snapshot["workspace"], data)
+    matches = _match(session, snapshot["workspace"], snapshot["email"], data)
     if len(matches) == 1:
         _store(session, snapshot, matches[0], data, backfill=backfill)
         pending.pop(data["id"], None)

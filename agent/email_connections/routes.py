@@ -8,6 +8,7 @@ from app.dependencies import AppServices, CurrentAuth, DbSession, get_services
 from email_connections.service import GmailAuthorizationUrl, GmailConnectionStatus, GmailOAuthService
 from email_connections.gmail_sync import enqueue_mailbox, link_mailbox_message
 from email_connections.repository import EmailConnectionRepository
+from email_connections.schemas import EmailProvider
 from products.repository import ProductRepository
 from shared.errors import NotFoundError, SoutleadError
 
@@ -21,12 +22,16 @@ def _service(
     return GmailOAuthService(session=session, settings=services.settings)
 
 
-def _scoped_service(session: DbSession, services: AppServices, auth: CurrentAuth) -> GmailOAuthService:
+def _scoped_service(
+    session: DbSession, services: AppServices, auth: CurrentAuth,
+    provider: EmailProvider = EmailProvider.GMAIL,
+) -> GmailOAuthService:
     return GmailOAuthService(
         session=session,
         settings=services.settings,
         workspace_id=auth.workspace_id,
         email_sending_available=services.email.is_configured,
+        provider=provider,
     )
 
 
@@ -56,6 +61,22 @@ def gmail_connect(
 ):
     ProductRepository(session, workspace_id=auth.workspace_id).get(product_id)
     return _scoped_service(session, services, auth).authorization_url(product_id)
+
+
+@router.post("/products/{product_id}/email/gmail/draft-connection", response_model=GmailAuthorizationUrl)
+def gmail_drafts_connect(
+    product_id: str, session: DbSession, auth: CurrentAuth,
+    services: Annotated[AppServices, Depends(get_services)],
+):
+    return _scoped_service(session, services, auth, EmailProvider.GMAIL_DRAFTS).authorization_url(product_id)
+
+
+@router.delete("/products/{product_id}/email/gmail/draft-connection", response_model=GmailConnectionStatus)
+def gmail_drafts_disconnect(
+    product_id: str, session: DbSession, auth: CurrentAuth,
+    services: Annotated[AppServices, Depends(get_services)],
+):
+    return _scoped_service(session, services, auth, EmailProvider.GMAIL_DRAFTS).disconnect(product_id)
 
 
 @router.post("/products/{product_id}/email/gmail/sync", status_code=202)
@@ -127,6 +148,26 @@ def gmail_callback(
     state: str | None = Query(default=None),
     error: str | None = Query(default=None),
 ):
+    return _finish_gmail_callback(service, code, state, error)
+
+
+@router.get("/email/gmail/drafts/callback", response_class=HTMLResponse)
+def gmail_drafts_callback(
+    session: DbSession,
+    services: Annotated[AppServices, Depends(get_services)],
+    code: str | None = Query(default=None),
+    state: str | None = Query(default=None),
+    error: str | None = Query(default=None),
+):
+    service = GmailOAuthService(
+        session=session, settings=services.settings, provider=EmailProvider.GMAIL_DRAFTS,
+    )
+    return _finish_gmail_callback(service, code, state, error)
+
+
+def _finish_gmail_callback(
+    service: GmailOAuthService, code: str | None, state: str | None, error: str | None,
+) -> HTMLResponse:
     if error:
         return HTMLResponse(
             _callback_html(False, f"Gmail connection failed: {error}"),
@@ -138,10 +179,8 @@ def gmail_callback(
         connection = service.complete_oauth(code=code, state=state)
     except SoutleadError as exc:
         return HTMLResponse(_callback_html(False, exc.message), status_code=exc.status_code)
-    return HTMLResponse(
-        _callback_html(True, f"Gmail connected for {connection.email_address}."),
-        status_code=200,
-    )
+    label = "Gmail drafts" if service.is_draft_connection else "Gmail"
+    return HTMLResponse(_callback_html(True, f"{label} connected for {connection.email_address}."))
 
 
 def _callback_html(success: bool, message: str) -> str:

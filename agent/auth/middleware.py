@@ -9,7 +9,7 @@ from auth.clerk import AuthConfigurationError, AuthError, ClerkTokenVerifier
 from auth.context import AuthContext
 
 
-EXEMPT_PATHS = {"/health", "/openapi.json", "/email/gmail/callback"}
+EXEMPT_PATHS = {"/health", "/openapi.json", "/email/gmail/callback", "/email/gmail/drafts/callback"}
 EXEMPT_PREFIXES = ("/docs", "/redoc", "/u/", "/sms/webhooks/")
 
 

@@ -3,6 +3,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, status
 
 from app.dependencies import AIControls, AppServices, CurrentAuth, CurrentWorkspaceId, DbSession, get_services
+from email_connections.gmail_drafts import GmailSavedDraft, create_gmail_draft
 from outreach_packages.schemas import (
     OutreachAnalyticsRead,
     OutreachEventCreate,
@@ -180,6 +181,14 @@ def prepare_message(
     services: Services,
 ):
     return _service(session, auth.workspace_id, services).prepare_message(package_id)
+
+
+@router.post("/{package_id}/gmail-draft", response_model=GmailSavedDraft)
+def save_gmail_draft(
+    package_id: str, session: DbSession, workspace_id: CurrentWorkspaceId, services: Services,
+):
+    package, lead, draft = _service(session, workspace_id, services).gmail_draft_source(package_id)
+    return create_gmail_draft(session, services.settings, workspace_id, package, lead, draft)
 
 
 @router.get("/analytics/summary", response_model=OutreachAnalyticsRead)

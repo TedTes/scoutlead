@@ -25,6 +25,7 @@ export function IntegrationsScreen() {
   const [connectingGmail, setConnectingGmail] = useState(false);
   const [syncingGmail, setSyncingGmail] = useState(false);
   const [disconnectingGmail, setDisconnectingGmail] = useState(false);
+  const [disconnectingGmailDrafts, setDisconnectingGmailDrafts] = useState(false);
   const [webhookUrl, setWebhookUrl] = useState("");
   const [webhookEnabled, setWebhookEnabled] = useState(false);
   const [editingWebhook, setEditingWebhook] = useState(false);
@@ -41,6 +42,7 @@ export function IntegrationsScreen() {
   const gmailConnected = Boolean(gmailConnectionStatus?.connected);
   const gmailSyncEnabled = Boolean(gmailConnectionStatus?.sync_enabled);
   const gmailEmail = gmailConnectionStatus?.email_address || "Connected account";
+  const gmailDrafts = gmailConnectionStatus?.drafts;
   const webhookActive = Boolean(selectedProduct?.webhook_enabled && selectedProduct.webhook_url);
   const webhookUrlValid = !webhookUrl.trim() || /^https?:\/\//i.test(webhookUrl.trim());
 
@@ -119,24 +121,30 @@ export function IntegrationsScreen() {
   }, [senderContact, senderLegalName, senderLoaded, senderMailingAddress, showToast, territoryApi]);
 
   useEffect(() => {
+    const refresh = () => void refreshGmailConnection(selectedProductId);
     const handleGmailMessage = (event: MessageEvent) => {
       if (event.data?.type === "scoutlead:gmail:connected" || event.data?.type === "scoutlead:gmail:failed") {
-        void refreshGmailConnection(selectedProductId);
+        refresh();
       }
     };
     window.addEventListener("message", handleGmailMessage);
-    return () => window.removeEventListener("message", handleGmailMessage);
+    window.addEventListener("focus", refresh);
+    return () => {
+      window.removeEventListener("message", handleGmailMessage);
+      window.removeEventListener("focus", refresh);
+    };
   }, [refreshGmailConnection, selectedProductId]);
 
-  const connectGmail = async () => {
+  const connectGmail = async (drafts = false) => {
     if (!selectedProduct || connectingGmail) return;
     setConnectingGmail(true);
     try {
-      const response = await territoryApi.getGmailAuthorizationUrl(selectedProduct.id);
+      const response = drafts ? await territoryApi.connectGmailDrafts(selectedProduct.id)
+        : await territoryApi.getGmailAuthorizationUrl(selectedProduct.id);
       if (!response?.authorization_url) return;
       const popup = window.open(
         response.authorization_url,
-        "scoutlead-gmail-connect",
+        drafts ? "scoutlead-gmail-drafts-connect" : "scoutlead-gmail-connect",
         "popup,width=520,height=720",
       );
       if (!popup) window.location.href = response.authorization_url;
@@ -149,6 +157,23 @@ export function IntegrationsScreen() {
       });
     } finally {
       setConnectingGmail(false);
+    }
+  };
+
+  const disconnectDrafts = async () => {
+    if (!selectedProduct || disconnectingGmailDrafts) return;
+    setDisconnectingGmailDrafts(true);
+    try {
+      await territoryApi.disconnectGmailDrafts(selectedProduct.id);
+      await refreshGmailConnection(selectedProduct.id);
+    } catch (error) {
+      showToast({
+        title: "Could not disconnect Gmail drafts",
+        message: error instanceof Error ? error.message : String(error),
+        tone: "red",
+      });
+    } finally {
+      setDisconnectingGmailDrafts(false);
     }
   };
 
@@ -388,6 +413,30 @@ export function IntegrationsScreen() {
         ) : null}
 
         <IntegrationRow
+          active={Boolean(gmailDrafts?.connected && gmailDrafts.configured && !gmailDrafts.error)}
+          logo="G"
+          logoTone="gmail"
+          title="Gmail drafts"
+          status={!gmailDrafts?.configured ? "Unavailable" : gmailDrafts.error ? "Reconnect" : gmailDrafts.connected ? "Connected" : "Off"}
+          statusTone={gmailDrafts?.connected && gmailDrafts.configured && !gmailDrafts.error ? "on" : "off"}
+          description={gmailDrafts?.error || (gmailDrafts?.connected
+            ? `Save to Gmail Drafts in ${gmailDrafts.email_address}. Review and send in Gmail.`
+            : "Save generated outreach in Gmail Drafts for manual review and sending.")}
+          action={<>
+            {gmailDrafts?.configured && (!gmailDrafts.connected || gmailDrafts.error) ? (
+              <button className="integration-button primary" type="button"
+                disabled={connectingGmail || disconnectingGmailDrafts} onClick={() => void connectGmail(true)}>
+                <PlugZap size={14} />{gmailDrafts.connected ? "Reconnect" : "Connect"}
+              </button>
+            ) : null}
+            {gmailDrafts?.connected ? (
+              <button className="integration-button" type="button" disabled={connectingGmail || disconnectingGmailDrafts}
+                onClick={() => void disconnectDrafts()}>Disconnect</button>
+            ) : null}
+          </>}
+        />
+
+        <IntegrationRow
           logo="R"
           logoTone="resend"
           title="Resend"
@@ -442,7 +491,7 @@ export function IntegrationsScreen() {
                 <button className="integration-button" type="button" onClick={() => setEditingWebhook(true)}>
                   Configure
                 </button>
-              )}
+        )}
               <button
                 aria-label={webhookActive ? "Disable webhook" : "Enable webhook"}
                 aria-pressed={webhookActive}

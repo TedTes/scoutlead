@@ -574,7 +574,8 @@
 }
 
 .outreach-input-actions button,
-.generated-channel-footer button {
+.generated-channel-footer button,
+.generated-channel-footer a {
   align-items: center;
   background: #20262d;
   border: 1px solid #20262d;
@@ -672,6 +673,15 @@
 
 .generated-channel-footer {
   border-top: 1px solid #e3e8ec;
+  flex-wrap: wrap;
+}
+
+.generated-channel-footer a {
+  text-decoration: none;
+}
+
+.gmail-draft-recipient {
+  margin: 0;
 }
 
 .generated-channel-footer > span {

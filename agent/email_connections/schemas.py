@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, computed_field
 
 class EmailProvider(StrEnum):
     GMAIL = "gmail"
+    GMAIL_DRAFTS = "gmail_drafts"
 
 
 class EmailConnectionRead(BaseModel):

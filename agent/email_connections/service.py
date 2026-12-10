@@ -22,10 +22,19 @@ from shared.errors import ConfigurationError, ValidationError
 
 GMAIL_OAUTH_SCOPES = ("openid", "email", SYNC_SCOPE)
 GMAIL_GRANTED_SCOPES = {*GMAIL_OAUTH_SCOPES, "https://www.googleapis.com/auth/userinfo.email"}
+DRAFT_SCOPE = "https://www.googleapis.com/auth/gmail.drafts.create"
+DRAFT_GRANTED_SCOPES = {"openid", "email", DRAFT_SCOPE, "https://www.googleapis.com/auth/userinfo.email"}
 
 
 class GmailAuthorizationUrl(BaseModel):
     authorization_url: str
+
+
+class GmailDraftConnectionStatus(BaseModel):
+    configured: bool
+    connected: bool = False
+    email_address: str | None = None
+    error: str | None = None
 
 
 class GmailConnectionStatus(BaseModel):
@@ -42,6 +51,7 @@ class GmailConnectionStatus(BaseModel):
     last_synced_at: str | None = None
     sync_error: str | None = None
     unmatched_messages: list[dict] = Field(default_factory=list)
+    drafts: GmailDraftConnectionStatus
 
 
 class GmailOAuthService:
@@ -52,6 +62,7 @@ class GmailOAuthService:
         settings: Settings,
         workspace_id: str | None = None,
         email_sending_available: bool = False,
+        provider: EmailProvider = EmailProvider.GMAIL,
     ) -> None:
         self.session = session
         self.settings = settings
@@ -59,16 +70,30 @@ class GmailOAuthService:
         self.email_sending_available = email_sending_available
         self.connections = EmailConnectionRepository(session)
         self.products = ProductRepository(session, workspace_id=workspace_id)
+        self.provider = provider
+        self.is_draft_connection = provider == EmailProvider.GMAIL_DRAFTS
+        if self.is_draft_connection:
+            self.client_id = settings.google_gmail_drafts_client_id
+            self.client_secret = settings.google_gmail_drafts_client_secret
+            self.redirect_uri = settings.google_gmail_drafts_redirect_uri
+        else:
+            self.client_id = settings.google_oauth_client_id
+            self.client_secret = settings.google_oauth_client_secret
+            self.redirect_uri = settings.google_oauth_redirect_uri
+        self.required_scope = DRAFT_SCOPE if self.is_draft_connection else SYNC_SCOPE
+        self.allowed_scopes = DRAFT_GRANTED_SCOPES if self.is_draft_connection else GMAIL_GRANTED_SCOPES
 
     def status(self, product_id: str) -> GmailConnectionStatus:
         workspace_id = self._workspace_id_for_product(product_id)
         connection = self.connections.get_active_for_workspace(workspace_id, EmailProvider.GMAIL)
+        drafts = self._draft_status(workspace_id, connection.email_address if connection else None)
         if connection is None:
             return GmailConnectionStatus(
                 product_id=product_id,
                 workspace_id=workspace_id,
                 connected=False,
                 email_sending_available=self.email_sending_available,
+                drafts=drafts,
             )
         return GmailConnectionStatus(
             product_id=product_id,
@@ -83,30 +108,62 @@ class GmailOAuthService:
             last_synced_at=(connection.sync_state or {}).get("last_synced_at"),
             sync_error=(connection.sync_state or {}).get("error"),
             unmatched_messages=(connection.sync_state or {}).get("pending", []),
+            drafts=drafts,
+        )
+
+    def _draft_status(self, workspace_id: str, sync_email: str | None) -> GmailDraftConnectionStatus:
+        configured = GmailOAuthService(
+            session=self.session, settings=self.settings, provider=EmailProvider.GMAIL_DRAFTS,
+        ).configured
+        draft = self.connections.get_active_for_workspace(workspace_id, EmailProvider.GMAIL_DRAFTS)
+        if not draft:
+            return GmailDraftConnectionStatus(configured=configured)
+        error = draft.last_error
+        if sync_email and sync_email.casefold() != draft.email_address.casefold():
+            error = "Reconnect Gmail drafts using the same account as activity sync."
+        return GmailDraftConnectionStatus(
+            configured=configured, connected=True, email_address=draft.email_address, error=error,
+        )
+
+    @property
+    def configured(self) -> bool:
+        return bool(
+            self.client_id and self.client_secret and self.redirect_uri
+            and self.settings.google_token_encryption_key
+            and (not self.is_draft_connection or self.client_id != self.settings.google_oauth_client_id)
         )
 
     def authorization_url(self, product_id: str) -> GmailAuthorizationUrl:
         workspace_id = self._workspace_id_for_product(product_id)
         self._assert_oauth_configured()
         state = self._encode_state(
-            {"product_id": product_id, "workspace_id": workspace_id, "issued_at": int(time.time())}
+            {
+                "product_id": product_id, "workspace_id": workspace_id,
+                "issued_at": int(time.time()), "provider": self.provider.value,
+            }
         )
         params = {
-            "client_id": self.settings.google_oauth_client_id,
-            "redirect_uri": self.settings.google_oauth_redirect_uri,
+            "client_id": self.client_id,
+            "redirect_uri": self.redirect_uri,
             "response_type": "code",
-            "scope": " ".join(GMAIL_OAUTH_SCOPES),
+            "scope": " ".join(("openid", "email", self.required_scope)),
             "state": state,
             "access_type": "offline",
             "include_granted_scopes": "false",
             "prompt": "consent",
         }
+        if self.is_draft_connection:
+            sync = self.connections.get_active_for_workspace(workspace_id)
+            if sync:
+                params["login_hint"] = sync.email_address
         return GmailAuthorizationUrl(
             authorization_url=f"{self.settings.google_oauth_auth_url}?{urlencode(params)}"
         )
 
     def complete_oauth(self, *, code: str, state: str) -> EmailConnectionRead:
         payload = self._decode_state(state)
+        if payload.get("provider", EmailProvider.GMAIL.value) != self.provider.value:
+            raise ValidationError("Gmail OAuth state is invalid for this connection")
         product_id = str(payload.get("product_id") or "")
         workspace_id = str(payload.get("workspace_id") or "")
         if not product_id:
@@ -119,9 +176,13 @@ class GmailOAuthService:
 
         token_payload = self._exchange_code(code)
         scopes = str(token_payload.get("scope") or "").split()
-        if SYNC_SCOPE not in scopes:
+        if self.required_scope not in scopes:
+            if self.is_draft_connection:
+                raise ValidationError("Gmail draft creation was not granted. Connect Gmail drafts again.")
             raise ValidationError("Gmail read access was not granted. Connect again to enable activity sync.")
-        if not set(scopes).issubset(GMAIL_GRANTED_SCOPES):
+        if not set(scopes).issubset(self.allowed_scopes):
+            if self.is_draft_connection:
+                raise ValidationError("Google returned additional permissions. Reconnect with draft creation access.")
             raise ValidationError(
                 "Google returned additional permissions. Remove ScoutLead from your Google Account "
                 "connections, then reconnect for read-only sync."
@@ -135,21 +196,21 @@ class GmailOAuthService:
                 "Google did not return an email address for this Gmail connection",
                 {"user_message": "Reconnect Gmail and grant the email identity permission."},
             )
+        if self.is_draft_connection:
+            sync = self.connections.get_active_for_workspace(workspace_id)
+            if sync and sync.email_address.casefold() != email_address.casefold():
+                raise ValidationError("Choose the same Gmail account used for ScoutLead activity sync.")
 
         refresh_token = str(token_payload.get("refresh_token") or "")
         if not refresh_token:
-            existing = self.connections.get_active_for_workspace(workspace_id, EmailProvider.GMAIL)
+            existing = self.connections.get_active_for_workspace(workspace_id, self.provider)
             if (existing is None or not existing.encrypted_refresh_token
                     or existing.email_address.casefold() != email_address.casefold()
-                    or SYNC_SCOPE not in existing.scopes
-                    or not set(existing.scopes).issubset(GMAIL_GRANTED_SCOPES)):
+                    or self.required_scope not in existing.scopes
+                    or not set(existing.scopes).issubset(self.allowed_scopes)):
                 raise ConfigurationError(
                     "Google did not return a Gmail refresh token",
-                    {
-                        "user_message": (
-                        "Reconnect Gmail and approve offline access so ScoutLead can sync activity."
-                        )
-                    },
+                    {"user_message": "Reconnect Gmail and approve offline access."},
                 )
             refresh_token = TokenCipher(self.settings.google_token_encryption_key).decrypt(
                 existing.encrypted_refresh_token
@@ -160,7 +221,7 @@ class GmailOAuthService:
         )
         connection = self.connections.upsert(
             workspace_id=workspace_id,
-            provider=EmailProvider.GMAIL,
+            provider=self.provider,
             email_address=email_address,
             encrypted_refresh_token=encrypted_refresh_token,
             scopes=scopes,
@@ -169,9 +230,9 @@ class GmailOAuthService:
 
     def disconnect(self, product_id: str) -> GmailConnectionStatus:
         workspace_id = self._workspace_id_for_product(product_id)
-        connection = self.connections.get_for_workspace(workspace_id, EmailProvider.GMAIL)
+        connection = self.connections.get_for_workspace(workspace_id, self.provider)
         if connection is not None and connection.disconnected_at is None:
-            self.connections.disconnect(workspace_id=workspace_id, provider=EmailProvider.GMAIL)
+            self.connections.disconnect(workspace_id=workspace_id, provider=self.provider)
         return self.status(product_id)
 
     def _workspace_id_for_product(self, product_id: str) -> str:
@@ -182,6 +243,10 @@ class GmailOAuthService:
         return workspace_id
 
     def _assert_oauth_configured(self) -> None:
+        if self.configured:
+            return
+        if self.is_draft_connection:
+            raise ConfigurationError("Gmail draft creation is not configured.")
         missing = [
             key
             for key, value in {
@@ -192,14 +257,13 @@ class GmailOAuthService:
             }.items()
             if not value
         ]
-        if missing:
-            raise ConfigurationError(
-                "Gmail OAuth is not configured",
-                {
-                    "missing": missing,
-                    "user_message": "Configure Gmail OAuth before connecting an inbox.",
-                },
-            )
+        raise ConfigurationError(
+            "Gmail OAuth is not configured",
+            {
+                "missing": missing,
+                "user_message": "Configure Gmail OAuth before connecting an inbox.",
+            },
+        )
 
     def _exchange_code(self, code: str) -> dict[str, Any]:
         response = httpx.post(
@@ -207,9 +271,9 @@ class GmailOAuthService:
             headers={"accept": "application/json"},
             data={
                 "code": code,
-                "client_id": self.settings.google_oauth_client_id,
-                "client_secret": self.settings.google_oauth_client_secret,
-                "redirect_uri": self.settings.google_oauth_redirect_uri,
+                "client_id": self.client_id,
+                "client_secret": self.client_secret,
+                "redirect_uri": self.redirect_uri,
                 "grant_type": "authorization_code",
             },
             timeout=self.settings.request_timeout_seconds,

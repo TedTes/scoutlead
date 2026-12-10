@@ -44,6 +44,7 @@ import type {
   SourceProvider,
   GmailAuthorizationUrl,
   GmailConnectionStatus,
+  GmailSavedDraft,
   WebhookDelivery,
   Territory,
   TerritoryMetrics,
@@ -297,6 +298,14 @@ export class ApiClient {
 
   getGmailAuthorizationUrl(productId: string) {
     return this.request<GmailAuthorizationUrl>(`/products/${productId}/email/gmail/connect`);
+  }
+
+  connectGmailDrafts(productId: string) {
+    return this.request<GmailAuthorizationUrl>(`/products/${productId}/email/gmail/draft-connection`, { method: "POST" });
+  }
+
+  disconnectGmailDrafts(productId: string) {
+    return this.request<GmailConnectionStatus>(`/products/${productId}/email/gmail/draft-connection`, { method: "DELETE" });
   }
 
   syncGmail(productId: string) {
@@ -592,6 +601,10 @@ export class ApiClient {
       method: "PATCH",
       body: { content },
     });
+  }
+
+  saveGmailDraft(packageId: string) {
+    return this.request<GmailSavedDraft>(`/outreach-packages/${packageId}/gmail-draft`, { method: "POST" });
   }
 
   markOutreachSent(id: string, channel: import("../types/domain").OutreachDraftChannel) {

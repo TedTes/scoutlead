@@ -709,6 +709,21 @@ class OutreachPackageService:
         )
         return MessageRead.model_validate(message)
 
+    def gmail_draft_source(self, package_id: str) -> tuple[MessageModel, LeadModel, EmailDraft]:
+        package = self._owned(package_id, write=True)
+        result, _, _, _, _ = self._context(package.audience_result_id)
+        lead = self._shortlisted_lead(result)
+        if not lead or lead.id != package.lead_id or lead.last_contacted_at:
+            raise WorkflowBoundaryError("Open a shortlisted business to save its Gmail draft.")
+        content = OutreachPackageContent.model_validate(package.content)
+        if content.evidence_fingerprint != _evidence_fingerprint(result):
+            raise WorkflowBoundaryError("The business evidence changed. Refresh the email draft before saving it.")
+        generated = content.generated_outreach
+        email = generated.channels.email if generated else None
+        if not email or not email.subject.strip() or not email.body.strip():
+            raise WorkflowBoundaryError("Generate an email with a subject and message first.")
+        return package, lead, EmailDraft(subject=email.subject, body=email.body)
+
     def _package_for_result(self, result_id: str) -> MessageModel | None:
         statement = (
             select(MessageModel)

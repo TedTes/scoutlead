@@ -105,6 +105,7 @@ type BulkReview = {
   allMatching: boolean;
   contacts: DiscoveryResult[] | null;
   error?: string;
+  initialChannel?: OutreachDraftChannel;
 };
 const bulkOutreachDefaultSubject = "Quick question for {{business_name}}";
 const bulkOutreachDefaultBody = `Hello {{recipient_name}},
@@ -1040,6 +1041,9 @@ export function ResultsScreen({
             onDirtyChange={setOutreachDraftDirty}
             onGetPackage={() => detailAudienceResultId ? territoryApi.getOutreachPackage(detailAudienceResultId) : Promise.resolve(null)}
             onGeneratePackage={(input) => territoryApi.generateOutreachPackage(detailAudienceResultId!, input)}
+            onGenerateEmail={() => setBulkReview({
+              action: "drafts", allMatching: false, contacts: [detailContact], initialChannel: "email",
+            })}
             onMarkedContacted={async () => {
               setDetailPanelOpen(false);
               await refreshAll({ showLoading: false });
@@ -1107,6 +1111,7 @@ export function ResultsScreen({
             <PersonalizedBulkOutreachPanel
               contacts={bulkReview.contacts}
               allMatching={bulkReview.allMatching}
+              initialChannel={bulkReview.initialChannel}
               onGenerated={(resultId, outreachPackage) => setGeneratedPackages((current) => ({ ...current, [resultId]: outreachPackage }))}
               onGeneratingChange={setGeneratingBulkDrafts}
               onClose={closeBulkReview}
@@ -1407,6 +1412,7 @@ function OutreachWorkspace({
   onClose,
   onGetPackage,
   onGeneratePackage,
+  onGenerateEmail,
   onMarkSent,
   onMarkedContacted,
   onOutreachChanged,
@@ -1421,6 +1427,7 @@ function OutreachWorkspace({
   onClose: () => void;
   onGetPackage: () => Promise<OutreachPackage | null>;
   onGeneratePackage: (input: OutreachGenerationInput) => Promise<OutreachPackage>;
+  onGenerateEmail: () => void;
   onMarkSent: (packageId: string, channel: OutreachDraftChannel) => Promise<void>;
   onMarkedContacted: () => Promise<void>;
   onOutreachChanged: () => Promise<void>;
@@ -1448,6 +1455,9 @@ function OutreachWorkspace({
   const [dismissing, setDismissing] = useState(false);
   const [markFormOpen, setMarkFormOpen] = useState(false);
   const [activeGeneratedChannel, setActiveGeneratedChannel] = useState<OutreachDraftChannel>("email");
+  const [savingGmailDraft, setSavingGmailDraft] = useState(false);
+  const [savedGmailDraft, setSavedGmailDraft] = useState<{ contentKey: string; url: string }>();
+  const [gmailDraftError, setGmailDraftError] = useState("");
   const lastBulkGeneratedPackage = useRef(bulkGeneratedPackage);
   const tabId = useId();
   const isContactedHistory = mode === "contacted";
@@ -1575,6 +1585,26 @@ function OutreachWorkspace({
   const touchContacts = {
     email: contact.verification_status === "invalid" ? null : contact.contact_email,
     phone: contactPhone,
+  };
+  const gmailDrafts = gmailConnectionStatus?.drafts;
+  const emailDraft = generatedOutreach?.channels.email;
+  const emailContentKey = JSON.stringify([
+    outreachPackage?.id, gmailDrafts?.email_address, touchContacts.email, emailDraft?.subject, emailDraft?.body,
+  ]);
+  const gmailDraftLink = savedGmailDraft?.contentKey === emailContentKey ? savedGmailDraft.url : undefined;
+  const gmailDraftConnected = gmailDrafts?.configured && gmailDrafts.connected && !gmailDrafts.error;
+  const saveToGmail = async () => {
+    if (!outreachPackage || dirty || savingGmailDraft || !gmailDraftConnected) return;
+    setSavingGmailDraft(true);
+    setGmailDraftError("");
+    try {
+      const saved = await territoryApi.saveGmailDraft(outreachPackage.id);
+      setSavedGmailDraft({ contentKey: emailContentKey, url: saved.view_url });
+    } catch (error) {
+      setGmailDraftError(error instanceof Error ? error.message : "Could not save to Gmail Drafts.");
+    } finally {
+      setSavingGmailDraft(false);
+    }
   };
   const markPrefill = {
     channel: activeGeneratedChannel === "call" ? "phone" as const
@@ -1735,7 +1765,9 @@ function OutreachWorkspace({
                   ) : (
                     <>
                       <strong>No {outreachDraftChannelLabel(activeGeneratedChannel).toLowerCase()} draft yet</strong>
-                      <p>Select this business and use Generate drafts.</p>
+                      {activeGeneratedChannel === "email" ? (
+                        <button type="button" onClick={onGenerateEmail}>Generate email draft</button>
+                      ) : <p>Select this business and use Generate drafts.</p>}
                     </>
                   )}
                 </section>
@@ -1756,6 +1788,7 @@ function OutreachWorkspace({
                     ) : null}
                     {activeGeneratedChannel === "email" && generatedOutreach.channels.email ? (
                       <>
+                        <p className="gmail-draft-recipient">To {touchContacts.email || "Email unavailable"}</p>
                         <label><span>Subject</span><input value={generatedOutreach.channels.email.subject} onChange={(event) => updateGeneratedChannel("email", "subject", event.target.value)} /></label>
                         <label><span>Email</span><AutoGrowTextarea ariaLabel="Email body" value={generatedOutreach.channels.email.body} onChange={(value) => updateGeneratedChannel("email", "body", value)} /></label>
                         <label><span>Follow-up subject</span><input value={generatedOutreach.channels.email.follow_up_subject} onChange={(event) => updateGeneratedChannel("email", "follow_up_subject", event.target.value)} /></label>
@@ -1770,12 +1803,29 @@ function OutreachWorkspace({
                       </>
                     ) : null}
                     {loadError || demoGenerationError ? <p className="outreach-generation-error"><AlertTriangle size={14} />{loadError || demoGenerationError}</p> : null}
+                    {activeGeneratedChannel === "email" && gmailDraftError ? (
+                      <p role="alert" className="outreach-generation-error">{gmailDraftError}</p>
+                    ) : null}
                   </div>
 
                   <footer className="generated-channel-footer">
                     {saveState !== "idle" ? <em className={`is-${saveState}`}>{saveState === "saving" ? "Saving…" : saveState === "saved" ? "Saved" : "Save failed"}</em> : null}
                     {saveState === "error" ? <button className="secondary" type="button" onClick={() => setSaveState("idle")}>Retry save</button> : null}
                     {channelCopy ? <button type="button" onClick={() => void copyChannel()}>{channelCopied ? <Check size={14} /> : <Copy size={14} />}{channelCopied ? "Copied" : "Copy"}</button> : null}
+                    {activeGeneratedChannel === "email" && touchContacts.email && gmailDraftConnected ? (
+                      gmailDraftLink ? (
+                        <a href={gmailDraftLink} target="_blank" rel="noreferrer"><ExternalLink size={14} />Open in Gmail</a>
+                      ) : (
+                        <button type="button" className="secondary"
+                          disabled={dirty || savingGmailDraft || generatingDemoDrafts || saveState === "saving"}
+                          onClick={() => void saveToGmail()}>
+                          <Mail size={14} />{savingGmailDraft ? "Saving to Gmail…" : savedGmailDraft ? "Save as new Gmail draft" : "Save to Gmail Drafts"}
+                        </button>
+                      )
+                    ) : null}
+                    {activeGeneratedChannel === "email" && touchContacts.email && !gmailDraftConnected && gmailDrafts?.configured ? (
+                      <em>{gmailDrafts.connected ? "Reconnect" : "Connect"} Gmail drafts in Integrations.</em>
+                    ) : null}
                     {channelCopy && activeGeneratedChannel === "sms" ? (
                       <SmsSendControl api={territoryApi} leadId={leadId} recipient={contactPhone} draft={channelCopy}
                         onSent={(status) => {
@@ -2874,12 +2924,14 @@ function canGenerateDraft(contact: DiscoveryResult) {
 function PersonalizedBulkOutreachPanel({
   contacts,
   allMatching,
+  initialChannel,
   onGenerated,
   onGeneratingChange,
   onClose,
 }: {
   contacts: DiscoveryResult[];
   allMatching: boolean;
+  initialChannel?: OutreachDraftChannel;
   onGenerated: (resultId: string, outreachPackage: OutreachPackage) => void;
   onGeneratingChange: (generating: boolean) => void;
   onClose: () => void;
@@ -2891,8 +2943,8 @@ function PersonalizedBulkOutreachPanel({
   const [selectedTemplateId, setSelectedTemplateId] = useState("builtin");
   const [templateName, setTemplateName] = useState("");
   const [messageStructure, setMessageStructure] = useState(defaultPersonalizedStructure);
-  const [selectedChannels, setSelectedChannels] = useState<OutreachDraftChannel[]>([]);
-  const [activePreviewChannel, setActivePreviewChannel] = useState<OutreachDraftChannel>("sms");
+  const [selectedChannels, setSelectedChannels] = useState<OutreachDraftChannel[]>(initialChannel ? [initialChannel] : []);
+  const [activePreviewChannel, setActivePreviewChannel] = useState<OutreachDraftChannel>(initialChannel || "sms");
   const [generatedPackages, setGeneratedPackages] = useState<Record<string, OutreachPackage>>({});
   const [channelMenuOpen, setChannelMenuOpen] = useState(false);
   const channelMenuRef = useRef<HTMLDivElement>(null);

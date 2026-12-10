@@ -15,7 +15,8 @@ from db.session import create_database
 from email_connections.crypto import TokenCipher
 from email_connections.gmail_sync import SYNC_SCOPE
 from email_connections.repository import EmailConnectionRepository
-from email_connections.service import GmailOAuthService
+from email_connections.schemas import EmailProvider
+from email_connections.service import DRAFT_SCOPE, GmailOAuthService
 from products.repository import ProductRepository
 from products.schemas import DiscoverySource, DiscoverySourceType, ProductCreate, QualificationCriterion
 from shared.errors import ValidationError
@@ -176,6 +177,62 @@ def test_gmail_status_reuses_workspace_connection_across_products() -> None:
         assert status.product_id == second_product.id
         assert status.workspace_id == WORKSPACE_ID
         assert status.email_address == "founder@example.com"
+
+
+def test_gmail_draft_grant_is_independent_of_activity_sync(monkeypatch) -> None:
+    import httpx
+
+    engine = create_engine("sqlite:///:memory:")
+    create_database(engine)
+    session_factory = sessionmaker(bind=engine, expire_on_commit=False)
+    settings = _settings().model_copy(update={
+        "google_gmail_drafts_client_id": "draft-client",
+        "google_gmail_drafts_client_secret": "draft-secret",
+        "google_gmail_drafts_redirect_uri": "https://api.example.test/email/gmail/drafts/callback",
+    })
+    scopes = [DRAFT_SCOPE]
+
+    def exchange(url, *, data, **_):
+        assert data["client_id"] == "draft-client"
+        assert data["redirect_uri"].endswith("/drafts/callback")
+        return httpx.Response(200, request=httpx.Request("POST", url), json={
+            "scope": " ".join(scopes),
+            "refresh_token": "draft-refresh-token",
+            "id_token": _fake_id_token({"email": "founder@example.com"}),
+        })
+
+    monkeypatch.setattr("email_connections.service.httpx.post", exchange)
+    with session_factory() as session:
+        _create_workspace(session)
+        product = ProductRepository(session, workspace_id=WORKSPACE_ID).create(_product_create())
+        connections = EmailConnectionRepository(session)
+        sync = connections.upsert(
+            workspace_id=WORKSPACE_ID, provider=EmailProvider.GMAIL,
+            email_address="founder@example.com", encrypted_refresh_token="existing-token",
+            scopes=[SYNC_SCOPE],
+        )
+        service = GmailOAuthService(
+            session=session, settings=settings, workspace_id=WORKSPACE_ID,
+            provider=EmailProvider.GMAIL_DRAFTS,
+        )
+        params = parse_qs(urlparse(service.authorization_url(product.id).authorization_url).query)
+        assert params["scope"] == [f"openid email {DRAFT_SCOPE}"]
+        assert params["login_hint"] == ["founder@example.com"]
+        state = params["state"][0]
+        read_service = GmailOAuthService(session=session, settings=settings)
+        with pytest.raises(ValidationError, match="invalid for this connection"):
+            read_service.complete_oauth(code="code", state=state)
+        scopes.append("https://www.googleapis.com/auth/gmail.send")
+        with pytest.raises(ValidationError, match="additional permissions"):
+            service.complete_oauth(code="code", state=state)
+        scopes.pop()
+        service.complete_oauth(code="code", state=state)
+        assert read_service.status(product.id).drafts.connected
+        assert read_service.status(product.id).sync_enabled
+        assert connections.get_for_workspace(WORKSPACE_ID).encrypted_refresh_token == sync.encrypted_refresh_token
+        status = service.disconnect(product.id)
+        assert not status.drafts.connected
+        assert status.sync_enabled
 
 
 def _settings(key: str | None = None) -> Settings:

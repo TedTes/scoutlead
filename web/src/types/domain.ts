@@ -125,6 +125,7 @@ export type GmailConnectionStatus = {
   last_synced_at?: string | null;
   sync_error?: string | null;
   unmatched_messages?: { id: string; subject: string; sender: string; occurred_at: string; leads: { id: string; name: string }[] }[];
+  drafts?: { configured: boolean; connected: boolean; email_address?: string | null; error?: string | null };
   product_id: string;
   workspace_id?: string | null;
   provider: "gmail";
@@ -136,6 +137,11 @@ export type GmailConnectionStatus = {
 
 export type GmailAuthorizationUrl = {
   authorization_url: string;
+};
+
+export type GmailSavedDraft = {
+  id: string;
+  view_url: string;
 };
 
 export type SenderProfile = {

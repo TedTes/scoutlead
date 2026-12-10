@@ -264,6 +264,100 @@ def test_explicit_generation_uses_provider_neutral_llm_and_persists_handoff() ->
         assert expanded.content.outreach_input.channels == ["instagram", "email", "call"]
 
 
+@pytest.mark.parametrize("stream_response", [False, True])
+def test_save_generated_email_to_gmail_then_sync_sent_message(monkeypatch, stream_response) -> None:
+    import json
+    from types import SimpleNamespace
+
+    import httpx
+    from cryptography.fernet import Fernet
+
+    from email_connections import gmail_sync
+    from email_connections.crypto import TokenCipher
+    from email_connections.gmail_drafts import GMAIL_MCP_URL
+    from email_connections.repository import EmailConnectionRepository
+    from email_connections.schemas import EmailProvider
+    from email_connections.service import DRAFT_SCOPE
+    from outreach_packages.routes import save_gmail_draft
+
+    key = Fernet.generate_key().decode()
+    settings = Settings(
+        google_token_encryption_key=key,
+        google_gmail_drafts_client_id="draft-client",
+        google_gmail_drafts_client_secret="draft-secret",
+        google_gmail_drafts_redirect_uri="https://example.com/email/gmail/drafts/callback",
+    )
+    link = "https://mail.google.com/mail/u/0/#drafts?compose=draft-1"
+    calls = []
+
+    def post(url, **kwargs):
+        request = httpx.Request("POST", url)
+        if url == settings.google_oauth_token_url:
+            assert kwargs["data"]["client_id"] == "draft-client"
+            assert kwargs["data"]["refresh_token"] == "draft-refresh-token"
+            return httpx.Response(200, request=request, json={
+                "access_token": "draft-token", "scope": DRAFT_SCOPE,
+            })
+        assert url == GMAIL_MCP_URL
+        assert kwargs["headers"]["Authorization"] == "Bearer draft-token"
+        assert kwargs["json"]["method"] == "tools/call"
+        assert kwargs["json"]["params"]["name"] == "create_draft"
+        calls.append(kwargs["json"]["params"]["arguments"])
+        draft = {"id": "draft-1", "threadId": "thread-1", "viewUrl": link}
+        if stream_response:
+            payload = {"id": 1, "result": {"content": [{"type": "text", "text": json.dumps(draft)}]}}
+            return httpx.Response(200, request=request, headers={"content-type": "text/event-stream"},
+                                  text=f"event: message\ndata: {json.dumps(payload)}\n\n")
+        return httpx.Response(200, request=request, json={"id": 1, "result": {"structuredContent": draft}})
+
+    monkeypatch.setattr("email_connections.gmail_drafts.httpx.post", post)
+    with _session_factory()() as session:
+        result = _seed_result(session, confirmed=True)
+        workspace = "workspace:first"
+        lead = session.get(LeadModel, result.outreach_lead_id)
+        mailbox = "founder@example.com"
+        EmailConnectionRepository(session).upsert(
+            workspace_id=workspace, provider=EmailProvider.GMAIL_DRAFTS, email_address=mailbox,
+            encrypted_refresh_token=TokenCipher(key).encrypt("draft-refresh-token"), scopes=[DRAFT_SCOPE],
+        )
+        llm = _StructuredLLM()
+        service = OutreachPackageService(session, workspace_id=workspace, llm=llm)
+        package = service.generate(result.id, OutreachGenerateRequest(
+            outreach_input=OutreachGenerationInput(channels=["email"], concept_url="https://concept.example/demo"),
+        ))
+        edited = package.content.model_copy(deep=True)
+        edited.generated_outreach.channels.email.body = "My edited message with https://concept.example/demo"
+        service.update(package.id, OutreachPackageUpdate(content=edited))
+        services = SimpleNamespace(settings=settings, llm=llm)
+        saved = save_gmail_draft(package.id, session, workspace, services)
+        assert save_gmail_draft(package.id, session, workspace, services) == saved
+        assert saved.view_url == link
+        assert len(llm.calls) == 1
+        assert calls == [{
+            "to": [lead.contact_email], "subject": edited.generated_outreach.channels.email.subject,
+            "body": edited.generated_outreach.channels.email.body,
+        }]
+        assert lead.last_contacted_at is None
+        assert session.scalar(select(func.count()).select_from(LeadOutcomeModel)) == 0
+
+        message = {
+            "id": "sent-1", "thread_id": "thread-1", "occurred_at": utcnow(),
+            "sender": mailbox, "recipients": [lead.contact_email],
+            "subject": calls[0]["subject"], "body": calls[0]["body"],
+            "demo_url": None, "touch_token": None, "sent": True, "automatic": False, "bounce": False,
+        }
+        snapshot = {"workspace": workspace, "email": mailbox}
+        lead.contact_email = None
+        assert not gmail_sync._apply(session, snapshot, {**message, "draft": True}, {})
+        assert gmail_sync._apply(session, snapshot, message, {})
+        assert gmail_sync._apply(session, snapshot, message, {})
+        session.commit()
+        events = session.scalars(select(LeadOutcomeModel).where(LeadOutcomeModel.outcome == "message_sent")).all()
+        assert len(events) == 1
+        assert events[0].details["body"] == edited.generated_outreach.channels.email.body
+        assert lead.last_contacted_at is not None
+
+
 def test_saving_context_does_not_generate_or_replace_existing_drafts() -> None:
     with _session_factory()() as session:
         result = _seed_result(session, confirmed=True)

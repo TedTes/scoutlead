@@ -117,6 +117,9 @@ class Settings(BaseSettings):
     google_oauth_client_id: str | None = None
     google_oauth_client_secret: str | None = None
     google_oauth_redirect_uri: str | None = None
+    google_gmail_drafts_client_id: str | None = None
+    google_gmail_drafts_client_secret: str | None = None
+    google_gmail_drafts_redirect_uri: str | None = None
     google_oauth_state_secret: str | None = None
     google_oauth_auth_url: str = "https://accounts.google.com/o/oauth2/v2/auth"
     google_oauth_token_url: str = "https://oauth2.googleapis.com/token"
