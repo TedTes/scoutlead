@@ -22,10 +22,8 @@ import type {
   AdminBusinessSummary,
   AdminAttributeLineageValue,
   AdminAttributeLineage,
-  AdminLeadOpportunity,
   AdminOverview,
 } from "../types/domain";
-import { formatDate } from "../utils/format";
 import "./AdminDataScreen.css";
 
 const emptyOverview: AdminOverview = {
@@ -48,7 +46,7 @@ export function AdminDataScreen({ api }: { api: ApiClient }) {
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
-  const [sort, setSort] = useState("lead_desc");
+  const [sort, setSort] = useState("name");
   const [nicheSlug, setNicheSlug] = useState("");
   const [selectedId, setSelectedId] = useState("");
   const [selectedBusinesses, setSelectedBusinesses] = useState<Record<string, AdminBusinessSummary>>({});
@@ -224,7 +222,7 @@ export function AdminDataScreen({ api }: { api: ApiClient }) {
           <Metric label="Checks passed" value={overview.fully_validated} tone="good" />
           <Metric label="Checks unresolved" value={overview.needs_attention} tone="warn" />
           <Metric label="Evidence incomplete" value={overview.incomplete} />
-          <Metric label="Audience-eligible" value={overview.searchable} />
+          <Metric label="Searchable" value={overview.searchable} />
         </div>
         <button className="admin-primary-button" type="button" onClick={() => setDialog("add")}>
           <Plus size={15} /> Add business
@@ -263,9 +261,8 @@ export function AdminDataScreen({ api }: { api: ApiClient }) {
           />
         </label>
         <select aria-label="Sort businesses" value={sort} onChange={(event) => { setSort(event.target.value); setPage(1); }}>
-          <option value="lead_desc">Lead candidates first</option>
-          <option value="lead_asc">Lowest lead score first</option>
           <option value="name">Name A–Z</option>
+          <option value="recent">Last seen</option>
         </select>
         <button
           className="admin-export-button"
@@ -302,7 +299,7 @@ export function AdminDataScreen({ api }: { api: ApiClient }) {
                 type="checkbox"
                 onChange={toggleVisibleSelection}
               /></th>
-              <th>Business</th><th>Market</th><th>Lead assessment</th>
+              <th>Business</th><th>Market</th><th>Data checks</th>
             </tr></thead>
             <tbody>
               {rows.map((row) => (
@@ -310,7 +307,7 @@ export function AdminDataScreen({ api }: { api: ApiClient }) {
                   <td className="admin-select-column"><input aria-label={`Select ${row.display_name}`} checked={Boolean(selectedBusinesses[row.id])} type="checkbox" onClick={(event) => event.stopPropagation()} onChange={() => toggleBusinessSelection(row)} /></td>
                   <td><strong>{row.display_name}</strong><span>{row.niche_label || "Unclassified"}</span></td>
                   <td><strong>{row.market_key || "Unknown"}</strong><span>{row.address || row.geography || "No address"}</span></td>
-                  <td><LeadAssessmentBadge row={row} /></td>
+                  <td>{validationLabels[row.validation_state]}</td>
                 </tr>
               ))}
               {!loading && !rows.length ? <tr><td colSpan={4} className="admin-empty">No businesses match these filters.</td></tr> : null}
@@ -339,51 +336,11 @@ function Metric({ label, value, tone = "" }: { label: string; value: number; ton
   return <div className={`admin-metric ${tone}`}><span>{label}:</span><strong>{value.toLocaleString()}</strong></div>;
 }
 
-function leadPriority(assessment: AdminBusinessSummary["lead_assessment"]) {
-  const legacyEstimate = assessment.lead_state === "not_evaluated" || assessment.lead_state === "needs_review" || assessment.lead_state === "human_review";
-  const legacyHealthy = assessment.lead_state === "no_opportunity";
-  return {
-    score: assessment.priority_score ?? (legacyHealthy ? 0 : legacyEstimate ? 65 : assessment.lead_state === "excluded" ? 0 : 100),
-    label: assessment.priority_label ?? (legacyHealthy ? "Website appears healthy" : legacyEstimate ? "Estimated website potential" : assessment.lead_state === "excluded" ? "Excluded" : "Website candidate"),
-    confidence: assessment.priority_confidence ?? (legacyHealthy ? "measured" : legacyEstimate ? "estimated" : assessment.lead_state === "excluded" ? "excluded" : "verified"),
-    reason: assessment.priority_reason ?? (assessment.eligibility.reasons.join(" · ") || "Website evidence is available for review."),
-    className: assessment.lead_state === "qualified" || legacyEstimate ? "candidate" : assessment.lead_state === "no_opportunity" ? "healthy" : assessment.lead_state,
-  };
-}
-
-function opportunityStateLabel(state: AdminLeadOpportunity["state"]): string {
-  if (state === "gap" || state === "verified") return "Gap";
-  if (state === "review" || state === "not_evaluated") return "Estimated";
-  return "Healthy";
-}
-
-function formatGroupCoverage(group: AdminBusinessDetail["lead_assessment"]["opportunity_groups"][number]): string {
-  const attributes = group.attributes ?? [];
-  const reviewReasons = group.review_reasons
-    ?? attributes
-      .filter((item) => item.state === "review")
-      .map((item) => item.label);
-  const totalCount = group.total_count ?? attributes.length;
-  const reasons = group.reasons ?? [];
-  const parts = reasons.length > 0 ? [reasons.join(", ")] : [];
-  if (reviewReasons.length > 0) {
-    parts.push(`${reviewReasons.length} of ${totalCount} checks need evidence`);
-  }
-  if (group.last_evaluated_at) {
-    parts.push(`last inspected ${formatDate(group.last_evaluated_at)}`);
-  }
-  return parts.join(" · ") || "Evidence coverage unavailable.";
-}
-
-function LeadAssessmentBadge({ row }: { row: AdminBusinessSummary }) {
-  const assessment = row.lead_assessment;
-  const priority = leadPriority(assessment);
-  return (
-    <span className={`admin-quality-score is-${priority.className}`} aria-label={`Lead priority score ${Math.round(priority.score)}`}>
-      <strong>{Math.round(priority.score)}</strong>
-    </span>
-  );
-}
+const validationLabels: Record<AdminBusinessSummary["validation_state"], string> = {
+  passed: "Passed",
+  attention: "Needs attention",
+  incomplete: "Incomplete",
+};
 
 function downloadJson(payload: unknown, filename: string) {
   const json = JSON.stringify(payload, null, 2);
@@ -451,10 +408,9 @@ function BusinessInspector({
           <AttributeCoverage lineage={lineage} />
         </div>
       </header>
-      <LeadAssessmentPanel detail={detail} />
       <nav className="admin-inspector-tabs" aria-label="Business detail views">
         <button className={activeTab === "attributes" ? "is-active" : ""} type="button" onClick={() => setActiveTab("attributes")}>Attributes</button>
-        <button className={activeTab === "assessment" ? "is-active" : ""} type="button" onClick={() => setActiveTab("assessment")}>Website model</button>
+        <button className={activeTab === "assessment" ? "is-active" : ""} type="button" onClick={() => setActiveTab("assessment")}>Website evidence</button>
         <button className={activeTab === "json" ? "is-active" : ""} type="button" onClick={() => setActiveTab("json")}>JSON</button>
         {activeTab === "json" ? <button className="admin-json-copy" disabled={!jsonPayload} type="button" onClick={() => void copyJson()}>
           <Copy size={12} /> {copied ? "Copied" : "Copy JSON"}
@@ -463,7 +419,7 @@ function BusinessInspector({
       {activeTab === "attributes" ? (
         <BusinessAttributeRecord detail={detail} error={lineageError} lineage={lineage} loading={lineageLoading} />
       ) : activeTab === "assessment" ? (
-        <WebsiteAssessmentEditor api={api} detail={detail} onDetailChange={onDetailChange} />
+        <WebsiteEvidenceEditor api={api} detail={detail} onDetailChange={onDetailChange} />
       ) : (
         <div className="admin-inspector-content admin-json-inspector">
           {lineageLoading && !jsonPayload ? <p className="admin-record-empty">Preparing JSON…</p> : null}
@@ -484,7 +440,7 @@ const WEBSITE_LABEL_REASONS = [
   "Trust signals are weak",
 ];
 
-function WebsiteAssessmentEditor({
+function WebsiteEvidenceEditor({
   api,
   detail,
   onDetailChange,
@@ -493,7 +449,6 @@ function WebsiteAssessmentEditor({
   detail: AdminBusinessDetail;
   onDetailChange: (detail: AdminBusinessDetail) => void;
 }) {
-  const assessment = attributeJson(detail, "website_upgrade_assessment");
   const capture = attributeJson(detail, "website_visual_capture");
   const savedLabel = attributeJson(detail, "website_upgrade_training_label");
   const [label, setLabel] = useState(String(savedLabel?.label || "upgrade_candidate"));
@@ -501,7 +456,7 @@ function WebsiteAssessmentEditor({
   const [notes, setNotes] = useState(String(savedLabel?.notes || ""));
   const [desktopScreenshotUrl, setDesktopScreenshotUrl] = useState(String(savedLabel?.desktop_screenshot_url || ""));
   const [mobileScreenshotUrl, setMobileScreenshotUrl] = useState(String(savedLabel?.mobile_screenshot_url || ""));
-  const [busy, setBusy] = useState<"capture" | "assess" | "save" | "">("");
+  const [busy, setBusy] = useState<"capture" | "save" | "">("");
   const [captureStatus, setCaptureStatus] = useState("");
   const [error, setError] = useState("");
 
@@ -514,12 +469,6 @@ function WebsiteAssessmentEditor({
     setMobileScreenshotUrl(String(next?.mobile_screenshot_url || ""));
   }, [detail.id, detail.attributes]);
 
-  const assess = async () => {
-    setBusy("assess"); setError("");
-    try { onDetailChange(await api.assessAdminBusinessWebsite(detail.id)); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
-    finally { setBusy(""); }
-  };
   const queueCapture = async () => {
     setBusy("capture"); setError(""); setCaptureStatus("");
     try {
@@ -555,15 +504,6 @@ function WebsiteAssessmentEditor({
       {captureStatus ? <small>{captureStatus}</small> : null}
       <button disabled={Boolean(busy) || !detail.website_url} type="button" onClick={() => void queueCapture()}>{busy === "capture" ? "Queueing…" : "Queue capture"}</button>
     </section>
-    <section className="admin-model-result">
-      <div><strong>Shadow assessment</strong><span>{assessment ? `${Math.round(Number(assessment.upgrade_probability || 0) * 100)} / 100` : "Not run"}</span></div>
-      {assessment ? <>
-        <p>{String(assessment.label || "").replace(/_/g, " ")} · {Math.round(Number(assessment.confidence || 0) * 100)}% evidence confidence</p>
-        <ul>{(Array.isArray(assessment.reasons) ? assessment.reasons : []).map((reason) => <li key={String(reason)}>{String(reason)}</li>)}</ul>
-        <small>{String(assessment.model_key || "model")} · {String(assessment.model_version || "unknown version")} · shadow mode</small>
-      </> : <p>Run the local baseline from stored evidence. It will not fetch a website or call a paid API.</p>}
-      <button disabled={Boolean(busy)} type="button" onClick={() => void assess()}>{busy === "assess" ? "Assessing…" : "Run assessment"}</button>
-    </section>
     <section className="admin-training-label">
       <h3>Human training label</h3>
       <label>Website class<select value={label} onChange={(event) => setLabel(event.target.value)}>
@@ -586,86 +526,6 @@ function attributeJson(detail: AdminBusinessDetail, key: string): Record<string,
     : null;
 }
 
-function LeadAssessmentPanel({ detail }: { detail: AdminBusinessDetail }) {
-  const assessment = detail.lead_assessment;
-  const priority = leadPriority(assessment);
-  const opportunity = assessment.selected_opportunity;
-  const relevantGroups = assessment.opportunity_groups.filter((group) => group.state !== "healthy" && group.state !== "no_gap");
-  return (
-    <section className="admin-candidate-score-panel">
-      <header><strong>Lead priority</strong><span>{Math.round(priority.score)} / 100</span></header>
-      <p>{priority.label} · {priority.confidence}</p>
-      <div>
-        <div className="admin-candidate-component">
-          <span>
-            <strong>{priority.label}</strong>
-            <small>{priority.reason}</small>
-          </span>
-          <span>{Math.round(priority.score)}</span>
-        </div>
-        <div className="admin-candidate-component">
-          <span>
-            <strong>Business eligibility</strong>
-            <small>{assessment.eligibility.state.replace(/_/g, " ")}</small>
-            <small>{assessment.eligibility.reasons.join(" · ") || "Identity, trade, and market checks passed."}</small>
-          </span>
-            <span>{assessment.eligibility.state === "target" ? "Target" : assessment.eligibility.state === "excluded" ? "Exclude" : "Estimated"}</span>
-        </div>
-        {opportunity ? (
-          <div className="admin-candidate-component">
-            <span>
-              <strong>{opportunity.label}</strong>
-              <small>{opportunity.reason}</small>
-            </span>
-            <span>{opportunityStateLabel(opportunity.state)}</span>
-          </div>
-        ) : relevantGroups.length ? (
-          relevantGroups.map((group) => (
-            // Show the measured coverage beside the website outcome so the
-            // admin never reads a partial grade as a complete assessment.
-            <div className="admin-candidate-component" key={group.key}>
-              <span>
-                <strong>{group.label}</strong>
-                <small>{formatGroupCoverage(group)}</small>
-              </span>
-              <span>
-                {group.evaluated_count
-                  ?? (group.attributes ?? []).filter((item) => item.state !== "review" && item.state !== "not_evaluated").length}
-                {" of "}
-                {group.total_count ?? (group.attributes ?? []).length} checks
-              </span>
-            </div>
-          ))
-        ) : (
-          <div className="admin-candidate-component">
-            <span>
-              <strong>Website assessment</strong>
-              <small>Available website measurements are below the upgrade threshold.</small>
-            </span>
-            <span>Healthy</span>
-          </div>
-        )}
-        <div className="admin-candidate-component">
-          <span>
-            <strong>Evidence coverage</strong>
-            <small>{assessment.evidence_coverage.evaluated} of {assessment.evidence_coverage.required} website checks have evidence.</small>
-          </span>
-          <span>{assessment.evidence_coverage.state}</span>
-        </div>
-        {assessment.eligibility.checks.map((check) => (
-          <div className="admin-candidate-component" key={check.key}>
-            <span>
-              <strong>{check.label}</strong>
-              <small>{check.reason}</small>
-            </span>
-            <span>{check.state}</span>
-          </div>
-        ))}
-      </div>
-    </section>
-  );
-}
-
 function buildBusinessJsonPayload(detail: AdminBusinessDetail, lineage: AdminAttributeLineage) {
   const fallbackValues: Record<string, unknown> = {
     business_name: detail.display_name,
@@ -682,7 +542,7 @@ function buildBusinessJsonPayload(detail: AdminBusinessDetail, lineage: AdminAtt
   };
   const attributes: Record<string, unknown> = {};
   lineage.attributes.forEach((attribute) => {
-    if (hasJsonValue(attribute.value)) attributes[attribute.key] = attribute.value;
+    if (isVisibleAttribute(attribute.key) && hasJsonValue(attribute.value)) attributes[attribute.key] = attribute.value;
   });
   Object.entries(fallbackValues).forEach(([key, value]) => {
     if (!(key in attributes) && hasJsonValue(value)) attributes[key] = value;
@@ -697,7 +557,6 @@ function buildBusinessJsonPayload(detail: AdminBusinessDetail, lineage: AdminAtt
       first_seen_at: detail.first_seen_at,
       last_seen_at: detail.last_seen_at,
     },
-    lead_assessment: detail.lead_assessment,
     attributes,
     contacts: compactBusinessContacts(detail.contacts, detail.phone),
   };
@@ -763,12 +622,12 @@ function BusinessAttributeRecord({
     is_franchise: detail.is_franchise,
   };
   const groups = [...new Map(
-    [...definitions]
+    definitions.filter((definition) => isVisibleAttribute(definition.key))
       .sort((a, b) => a.category_sort_order - b.category_sort_order || a.sort_order - b.sort_order)
       .map((definition) => [definition.category, {
         key: definition.category,
         label: definition.category_label,
-        definitions: definitions.filter((item) => item.category === definition.category),
+        definitions: definitions.filter((item) => item.category === definition.category && isVisibleAttribute(item.key)),
       }])
   ).values()];
 
@@ -802,8 +661,8 @@ function AttributeCoverage({ lineage }: { lineage: AdminAttributeLineage | null 
   const definitions = lineage?.attribute_definitions?.length
     ? lineage.attribute_definitions
     : FALLBACK_ATTRIBUTE_DEFINITIONS;
-  const trackedKeys = new Set(definitions.map((definition) => definition.key));
-  const total = definitions.length;
+  const trackedKeys = new Set(definitions.map((definition) => definition.key).filter(isVisibleAttribute));
+  const total = trackedKeys.size;
   const observed = lineage?.attributes.filter((attribute) => trackedKeys.has(attribute.key) && attribute.value != null).length || 0;
   return <span className="admin-attribute-coverage"><strong>{observed}</strong> / {total} observed</span>;
 }
@@ -821,25 +680,27 @@ function TrackedAttributeRow({
 }) {
   const value = attribute?.value ?? fallbackValue;
   const observed = value !== null && value !== undefined && value !== "";
-  const confidence = attribute?.evidence_confidence ?? attribute?.confidence;
   return <article className={`admin-business-attribute tracked-attribute${observed ? "" : " is-unobserved"}`}>
     <div>
       <span><strong>{definition.label}</strong><code>{definition.key}</code></span>
-      <AttributeEvidenceBadge confidence={confidence} observed={observed} evidenceState={attribute?.evidence_state} />
+      <AttributeEvidenceBadge observed={observed} evidenceState={attribute?.evidence_state} />
     </div>
     <p>{observed ? formatAttributeValue(definition.key, value) : "Not observed"}</p>
-    <small>
-      {attribute
-        ? <>{humanizeKey(attribute.evidence_state)}{source ? ` · ${humanizeKey(source)}` : ""}{attribute.score_reason ? ` · ${attribute.score_reason}` : ""}</>
-        : observed ? "Stored on the business record; no linked fact evidence" : definition.status === "not_configured" ? "Attribute is not configured in this deployment" : "No observation collected"}
-    </small>
+    {source ? <small>{humanizeKey(source)}</small> : !attribute && observed ? (
+      <small>Stored on the business record</small>
+    ) : null}
   </article>;
 }
 
-function AttributeEvidenceBadge({ confidence, observed, evidenceState }: { confidence?: number | null; observed: boolean; evidenceState?: string }) {
+function AttributeEvidenceBadge({ observed, evidenceState }: { observed: boolean; evidenceState?: string }) {
   if (!observed) return <span className="admin-attribute-evidence is-missing">Not observed</span>;
-  if (confidence == null) return <span className="admin-attribute-evidence">Stored</span>;
-  return <span className={`admin-attribute-evidence is-${evidenceState || "observed"}`}><strong>{confidence}%</strong> evidence</span>;
+  return <span className={`admin-attribute-evidence is-${evidenceState || "observed"}`}>
+    {evidenceState ? humanizeKey(evidenceState) : "Stored"}
+  </span>;
+}
+
+function isVisibleAttribute(key: string) {
+  return !key.endsWith("_score") && key !== "website_upgrade_assessment";
 }
 
 function formatAttributeValue(key: string, value: unknown) {
@@ -858,7 +719,7 @@ function humanizeKey(value: string) {
 
 const FALLBACK_ATTRIBUTE_GROUPS: Array<[string, string, string[]]> = [
   ["identity", "Core identity and targeting", ["business_name", "business_operational", "trade_category", "provider_business_id", "address", "city", "region", "postal_code", "latitude", "longitude", "phone", "website_url", "domain", "is_directory", "is_chain", "is_franchise"]],
-  ["website", "Website", ["website_status", "website_ownership", "http_status", "mobile_viewport_present", "website_quality_score", "performance_score", "accessibility_score", "best_practices_score"]],
+  ["website", "Website", ["website_status", "website_ownership", "http_status", "mobile_viewport_present"]],
   ["lead_capture", "Lead capture", ["contact_page_url", "booking_url", "primary_cta_present", "click_to_call_present", "public_email_present", "public_phone_present"]],
   ["reputation", "Reputation", ["google_rating", "google_review_count", "review_recency_days"]],
   ["local_visibility", "Local visibility attributes", ["google_business_profile_present", "local_business_schema_present", "service_area_content_present", "title_and_meta_present"]],

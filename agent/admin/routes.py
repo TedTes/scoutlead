@@ -19,6 +19,7 @@ from admin.schemas import (
     AdminWebsiteAssessmentLabel,
 )
 from admin.service import AdminDataService
+from admin.rejections import RejectionState, list_rejected_businesses
 from ai_controls.service import AISettingsUpdate
 from app.dependencies import AdminAuth, AIControls, DbSession
 from job_queue.schemas import QueueJobRead
@@ -271,6 +272,14 @@ def business_overview(session: DbSession, auth: AdminAuth):
     return _service(session, auth).overview()
 
 
+@router.get("/businesses/rejected")
+def rejected_businesses(
+    session: DbSession, auth: AdminAuth, q: str | None = None, state: RejectionState | None = None,
+    page: int = Query(default=1, ge=1), page_size: int = Query(default=50, ge=10, le=200),
+):
+    return list_rejected_businesses(session, query=q, state=state, page=page, page_size=page_size)
+
+
 @router.get("/businesses")
 def list_businesses(
     session: DbSession,
@@ -278,7 +287,7 @@ def list_businesses(
     q: str | None = None,
     validation: str | None = None,
     quality: str | None = None,
-    sort: str = "lead_desc",
+    sort: str = "name",
     status: str | None = None,
     niche_slug: str | None = None,
     market_key: str | None = None,

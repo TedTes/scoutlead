@@ -3,6 +3,8 @@ import type {
   AdminAttributeLineage,
   AdminBusinessPage,
   AdminOverview,
+  AdminRejection,
+  AdminRejectionState,
   AdminDataJob,
   AdminDataSegment,
   AdminSignalDefinition,
@@ -77,6 +79,15 @@ export class ApiClient {
     return this.request<AdminOverview>("/admin/businesses/overview");
   }
 
+  getAdminRejections(search: string, state: AdminRejectionState | "", page: number) {
+    const query = new URLSearchParams({ page: String(page) });
+    if (search.trim()) query.set("q", search.trim());
+    if (state) query.set("state", state);
+    return this.request<{ items: AdminRejection[]; total: number; page: number; page_size: number }>(
+      `/admin/businesses/rejected?${query}`,
+    );
+  }
+
   getAdminSmsSettings() {
     return this.request<{ sending_paused: boolean }>("/admin/sms-settings");
   }
@@ -109,12 +120,6 @@ export class ApiClient {
 
   getAdminBusinessJson(id: string) {
     return this.request<Record<string, unknown>>(`/admin/businesses/${id}/json`);
-  }
-
-  assessAdminBusinessWebsite(id: string) {
-    return this.request<AdminBusinessDetail>(`/admin/businesses/${id}/website-assessment`, {
-      method: "POST",
-    });
   }
 
   captureAdminBusinessWebsite(id: string) {

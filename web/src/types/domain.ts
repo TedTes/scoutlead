@@ -1450,6 +1450,22 @@ export type AdminBusinessSummary = {
   last_seen_at: string;
 };
 
+export type AdminRejectionState = "not_qualified" | "medium_fit" | "insufficient_evidence" | "dismissed" | "closed";
+
+export type AdminRejection = {
+  id: string;
+  business_id: string | null;
+  business_name: string;
+  market: string | null;
+  workspace: string | null;
+  state: AdminRejectionState;
+  reason: string | null;
+  review_count: number | null;
+  minimum_reviews: number | null;
+  decided_at: string;
+  current: boolean;
+};
+
 export type AdminBusinessDetail = AdminBusinessSummary & {
   normalized_name: string;
   latitude?: number | null;

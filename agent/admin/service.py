@@ -903,6 +903,9 @@ class AdminDataService:
             rows.sort(key=lambda row: (row["data_quality_score"] is None, -(row["data_quality_score"] or 0), row["display_name"].lower()))
         elif sort == "name":
             rows.sort(key=lambda row: row["display_name"].lower())
+        elif sort == "recent":
+            rows.sort(key=lambda row: row["display_name"].lower())
+            rows.sort(key=lambda row: row["last_seen_at"], reverse=True)
         else:
             raise ValidationError("Unknown business sort", {"sort": sort})
         total = len(rows)

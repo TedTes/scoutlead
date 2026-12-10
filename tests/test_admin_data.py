@@ -4,6 +4,7 @@ import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
+from admin.rejections import list_rejected_businesses
 from admin.schemas import (
     AdminBusinessUpdate,
     AdminDataJobCreate,
@@ -20,12 +21,17 @@ from db.models import (
     BusinessModel,
     BusinessNicheMembershipModel,
     ContactModel,
+    LeadEvaluationModel,
+    LeadModel,
     NicheModel,
     QueueJobModel,
     SignalDefinitionModel,
     SourceItemModel,
 )
 from db.session import create_database
+from leads.assessment import POLICY_VERSION
+from products.repository import ProductRepository
+from products.schemas import ProductCreate, QualificationCriterion
 from shared.errors import ValidationError
 from shared.utils import new_id, utcnow
 from source_items.repository import source_item_content_hash
@@ -68,6 +74,42 @@ def _service(session):
         session,
         AuthContext(user_id="user_admin", email="admin@example.com"),
     )
+
+
+def test_rejected_businesses_report_stored_decisions_and_no_scores():
+    with _session_factory()() as session:
+        business, _ = _business(session)
+        product = ProductRepository(session).create(ProductCreate(
+            product_name="Web design", target_customer="Painters", target_geography="Toronto",
+            qualification_criteria=[QualificationCriterion(label="Website opportunity")],
+        ))
+        evaluation = LeadEvaluationModel(
+            workspace_id=product.workspace_id, business_id=business.id, job_id="job_example",
+            verdict="medium_fit", rubric_version=POLICY_VERSION, expires_at=utcnow() + timedelta(days=1),
+            review={"reason": "Google review count is below the outreach threshold.",
+                    "assessment": {"review_count": 5, "minimum_reviews": 10, "website_score": 100}},
+        )
+        dismissal = LeadModel(
+            id=new_id("lead"), product_id=product.id, company_name="Dismissed company", source="test",
+            status="new", raw_sources=[], review_status="not_fit", review_note="Already contacted elsewhere",
+        )
+        session.add_all([evaluation, dismissal])
+        session.commit()
+
+        result = list_rejected_businesses(session, query="painting", state="medium_fit", page=1, page_size=50)
+        assert result["total"] == 1
+        row = result["items"][0]
+        assert (row["review_count"], row["minimum_reviews"], row["current"]) == (5, 10, True)
+        assert row["reason"] == evaluation.review["reason"]
+        assert not any("score" in key for key in row)
+        assert list_rejected_businesses(session, query=None, state=None, page=2, page_size=1)["total"] == 2
+
+        evaluation.verdict = "qualified"
+        business.status = "closed"
+        session.commit()
+        rows = list_rejected_businesses(session, query=None, state=None, page=1, page_size=50)["items"]
+        assert {row["state"] for row in rows} == {"dismissed", "closed"}
+        assert next(row for row in rows if row["state"] == "dismissed")["reason"] == dismissal.review_note
 
 
 def _membership(session, business, niche, *, market_key="toronto"):
