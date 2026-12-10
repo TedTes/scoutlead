@@ -6674,6 +6674,19 @@ a {
   margin: 0;
 }
 
+.legal-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.legal-links a {
+  color: var(--muted);
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .mobile-topbar,
 .mobile-product-area,
 .mobile-rail-backdrop {

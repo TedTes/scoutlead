@@ -302,6 +302,10 @@ function LandingPage({ authEnabled }: { authEnabled: boolean }) {
             </div>
           </div>
           <p>Discovery and outreach, built to be reviewed — not automated blindly.</p>
+          <nav className="legal-links" aria-label="Legal">
+            <a href="/privacy.html">Privacy Policy</a>
+            <a href="/terms.html">Terms of Service</a>
+          </nav>
         </footer>
       </div>
     </main>

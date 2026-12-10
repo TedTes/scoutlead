@@ -328,16 +328,19 @@ export function IntegrationsScreen() {
           status={gmailConnected ? "Connected" : "Off"}
           statusTone={gmailConnected ? "on" : "off"}
           description={
-            gmailConnected ? (
-              <>
-                <span className="integration-ok">
-                  <Check size={12} /> account Gmail ready
-                </span>{" "}
-                - {gmailEmail} can send approved outreach for any product
-              </>
-            ) : (
-              "Connect Gmail once before sending approved outreach."
-            )
+            <>
+              {gmailConnected ? (
+                <>
+                  <span className="integration-ok">
+                    <Check size={12} /> Gmail connected
+                  </span>{" "}
+                  · {gmailEmail} can send approved outreach for any product.
+                </>
+              ) : (
+                "Connect Gmail to send approved outreach from your inbox."
+              )}{" "}
+              <a href="/privacy.html">Privacy Policy</a>
+            </>
           }
           action={
             gmailConnected ? (
@@ -384,7 +387,7 @@ export function IntegrationsScreen() {
             </header>
             <p>{gmailConnectionStatus?.sync_paused ? "Sync paused." : gmailConnectionStatus?.last_synced_at
               ? `Last synced ${new Date(gmailConnectionStatus.last_synced_at).toLocaleString()}`
-              : "Log matched sent emails, replies, and delivery failures in the lead timeline."}</p>
+              : "With your permission, ScoutLead checks Gmail for outreach, replies, and bounces and saves matched message details in the lead timeline."}</p>
             {gmailConnectionStatus?.sync_error ? <p role="alert">{gmailConnectionStatus.sync_error}</p> : null}
             {gmailConnectionStatus?.unmatched_messages?.map((message) => (
               <div className="gmail-sync-match" key={message.id}>

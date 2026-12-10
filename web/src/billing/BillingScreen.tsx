@@ -94,6 +94,10 @@ export function BillingScreen({ getAuthToken, accountSlot }: {
             {(confirming || error) && <button className="landing-nav-button" onClick={refresh} disabled={loading || opening}>Refresh billing</button>}
           </div>
           {billing?.configured && !status && !confirming && <p className="billing-copy">Renews monthly. Cancel anytime in Billing.</p>}
+          <nav className="legal-links" aria-label="Legal">
+            <a href="/terms.html">Terms of Service</a>
+            <a href="/privacy.html">Privacy Policy</a>
+          </nav>
         </div>
       </section>
     </main>
