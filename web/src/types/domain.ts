@@ -1466,6 +1466,8 @@ export type AdminRejection = {
   current: boolean;
 };
 
+export type AdminWorkerFailure = Pick<QueueJob, "id" | "type" | "status" | "attempts" | "last_error" | "updated_at">;
+
 export type AdminBusinessDetail = AdminBusinessSummary & {
   normalized_name: string;
   latitude?: number | null;

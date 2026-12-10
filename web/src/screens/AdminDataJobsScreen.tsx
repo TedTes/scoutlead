@@ -12,7 +12,8 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ApiClient } from "../api/client";
-import type { AdminDataJob, AdminDataSegment } from "../types/domain";
+import type { AdminDataJob, AdminDataSegment, AdminWorkerFailure } from "../types/domain";
+import { formatDate } from "../utils/format";
 
 export function AdminDataJobsScreen({ api }: { api: ApiClient }) {
   const [jobs, setJobs] = useState<AdminDataJob[]>([]);
@@ -23,6 +24,7 @@ export function AdminDataJobsScreen({ api }: { api: ApiClient }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [showCreate, setShowCreate] = useState(false);
+  const [showFailures, setShowFailures] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -108,14 +110,19 @@ export function AdminDataJobsScreen({ api }: { api: ApiClient }) {
           <Metric label="Awaiting review" value={totals.review} tone="warn" />
           <Metric label="Failed fetches" value={totals.failed} tone={totals.failed ? "bad" : "good"} />
         </div>
-        <button className="admin-primary-button" type="button" onClick={() => setShowCreate(true)}>
-          <Play size={15} /> Run collection
-        </button>
+        <div className="admin-header-actions">
+          <button type="button" aria-pressed={showFailures} onClick={() => setShowFailures((value) => !value)}>
+            {showFailures ? "Show collection" : "Worker failures"}
+          </button>
+          {!showFailures ? <button className="admin-primary-button" type="button" onClick={() => setShowCreate(true)}>
+            <Play size={15} /> Run collection
+          </button> : null}
+        </div>
       </header>
 
-      {error ? <div className="admin-error"><CircleAlert size={15} /> {error}</div> : null}
+      {!showFailures && error ? <div className="admin-error"><CircleAlert size={15} /> {error}</div> : null}
 
-      <div className="admin-workspace admin-jobs-workspace">
+      {showFailures ? <WorkerFailures api={api} /> : <div className="admin-workspace admin-jobs-workspace">
         <div className="admin-table-pane">
           <table className="admin-business-table admin-jobs-table">
             <thead><tr><th>Fetch</th><th>Mode</th><th>Sources</th><th>Status</th></tr></thead>
@@ -137,11 +144,44 @@ export function AdminDataJobsScreen({ api }: { api: ApiClient }) {
           </footer>
         </div>
         <JobInspector detail={detail} busy={busy} onAction={action} />
-      </div>
+      </div>}
 
       {showCreate ? <CreateDataJobDialog api={api} segments={segments} onClose={() => setShowCreate(false)} onCreated={(job) => { setShowCreate(false); setSelectedId(job.id); void refresh(job); }} /> : null}
     </section>
   );
+}
+
+function WorkerFailures({ api }: { api: ApiClient }) {
+  const [failures, setFailures] = useState<AdminWorkerFailure[] | null>(null);
+  const [error, setError] = useState("");
+  const load = useCallback(async () => {
+    setError("");
+    try { setFailures(await api.getAdminWorkerFailures()); }
+    catch (cause) { setError(dataJobError(cause)); }
+  }, [api]);
+  useEffect(() => { void load(); }, [load]);
+
+  return <div className="admin-table-pane">
+    {error ? <p className="admin-error" role="alert">{error}</p> : null}
+    <table className="admin-business-table admin-review-table">
+      <thead><tr><th>Job</th><th>Status</th><th>Error</th><th>Updated</th></tr></thead>
+      <tbody>
+        {failures?.map((job) => <tr key={job.id}>
+          <td><strong>{job.type}</strong><span>{job.id}</span></td>
+          <td><JobPill value={job.status} /><span>{job.attempts} attempts</span></td>
+          <td>{job.last_error || "No error recorded"}</td>
+          <td>{formatDate(job.updated_at)}</td>
+        </tr>)}
+        {!error && !failures?.length ? <tr><td colSpan={4} className="admin-empty">
+          {failures ? "No failed worker jobs." : "Loading worker failures…"}
+        </td></tr> : null}
+      </tbody>
+    </table>
+    <footer className="admin-pagination">
+      <span>{failures ? `${failures.length} recent failures` : ""}</span>
+      <button className="admin-icon-button" title="Refresh failures" type="button" onClick={() => void load()}><RefreshCw size={14} /></button>
+    </footer>
+  </div>;
 }
 
 function Metric({ label, value, tone = "" }: { label: string; value: number; tone?: string }) {

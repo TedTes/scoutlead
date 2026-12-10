@@ -5,6 +5,7 @@ import type {
   AdminOverview,
   AdminRejection,
   AdminRejectionState,
+  AdminWorkerFailure,
   AdminDataJob,
   AdminDataSegment,
   AdminSignalDefinition,
@@ -86,6 +87,10 @@ export class ApiClient {
     return this.request<{ items: AdminRejection[]; total: number; page: number; page_size: number }>(
       `/admin/businesses/rejected?${query}`,
     );
+  }
+
+  getAdminWorkerFailures() {
+    return this.request<AdminWorkerFailure[]>("/admin/jobs/failures");
   }
 
   getAdminSmsSettings() {

@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Query, Response
 from pydantic import BaseModel
+from sqlalchemy import select
 
 from admin.schemas import (
     AdminBulkDeleteRequest,
@@ -22,7 +23,8 @@ from admin.service import AdminDataService
 from admin.rejections import RejectionState, list_rejected_businesses
 from ai_controls.service import AISettingsUpdate
 from app.dependencies import AdminAuth, AIControls, DbSession
-from job_queue.schemas import QueueJobRead
+from db.models import QueueJobModel
+from job_queue.schemas import JobStatus, QueueJobRead
 from outreach_packages.schemas import (
     PlaybookAdminRead,
     PlaybookAdminStateChange,
@@ -57,6 +59,16 @@ def read_sms_settings(session: DbSession, auth: AdminAuth):
 def update_sms_settings(data: SmsSettingsUpdate, session: DbSession, auth: AdminAuth):
     _service(session, auth).update_sms_pause(data.sending_paused)
     return data
+
+
+@router.get("/jobs/failures")
+def list_worker_failures(session: DbSession, auth: AdminAuth):
+    return [dict(row) for row in session.execute(
+        select(QueueJobModel.id, QueueJobModel.type, QueueJobModel.status, QueueJobModel.attempts,
+               QueueJobModel.last_error, QueueJobModel.updated_at)
+        .where(QueueJobModel.status.in_((JobStatus.FAILED, JobStatus.DEAD_LETTER)))
+        .order_by(QueueJobModel.updated_at.desc(), QueueJobModel.id).limit(50)
+    ).mappings()]
 
 
 def _service(session: DbSession, auth: AdminAuth) -> AdminDataService:
