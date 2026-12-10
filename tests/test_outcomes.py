@@ -486,6 +486,138 @@ def test_gmail_sync_reconciles_existing_sent_message_before_matching_replies() -
         ]
 
 
+def test_gmail_history_and_cloudflare_visits_share_one_outreach_timeline(monkeypatch) -> None:
+    import json
+    from base64 import urlsafe_b64encode
+
+    import httpx
+    from cryptography.fernet import Fernet
+
+    from app.config import Settings
+    from db.models import EmailConnectionModel
+    from demo_sites.attribution import touch_token
+    from demo_sites.cloudflare import DemoCloudflare
+    from demo_sites.service import DemoAttachment, LeadDemoService
+    from demo_sites.visit_sync import sync_demo_visits
+    from email_connections.crypto import TokenCipher
+    from email_connections.gmail_sync import SYNC_SCOPE, sync_mailbox
+
+    workspace = "workspace:first"
+    sender = "studio@example.test"
+    started = utcnow()
+    settings = Settings(
+        demo_workspace_id=workspace, demo_preview_origin="https://preview.example",
+        demo_cloudflare_account_id="account", demo_cloudflare_d1_id="tracker",
+        demo_cloudflare_d1_read_token="read-token", google_token_encryption_key=Fernet.generate_key().decode(),
+    )
+    original_client = httpx.Client
+    messages = {}
+    pending_ids = []
+
+    def body(content):
+        return {"data": urlsafe_b64encode(content.encode()).decode()}
+
+    def gmail(request):
+        assert request.headers["Authorization"] == "Bearer gmail-token"
+        path = request.url.path.rsplit("/", 1)[-1]
+        if path == "profile":
+            return httpx.Response(200, json={"historyId": "100"})
+        if path == "messages":
+            return httpx.Response(200, json={})
+        if path == "history":
+            assert request.url.params["startHistoryId"] in {"100", "101", "102"}
+            return httpx.Response(200, json={
+                "historyId": str(100 + len(messages)),
+                "history": [{"messagesAdded": [{"message": {"id": item}} for item in pending_ids]}],
+            })
+        return httpx.Response(200, json=messages[path])
+
+    def cloudflare(request):
+        assert request.method == "POST" and request.url.path.endswith("/d1/database/tracker/query")
+        assert request.headers["Authorization"] == "Bearer read-token"
+        params = json.loads(request.content)["params"]
+        assert params[0] == "example-hvac"
+        rows = [{
+            "id": "visit-1", "started_at": started_ms + 1000, "last_at": started_ms + 1000,
+            "src": token, "seconds": 15, "burst": 1,
+        }] if params[2] == "" else []
+        return httpx.Response(200, json={"success": True, "result": [{"success": True, "results": rows}]})
+
+    monkeypatch.setattr(DemoCloudflare, "_client", staticmethod(lambda _: original_client(
+        base_url="https://api.cloudflare.com/client/v4", headers={"Authorization": "Bearer read-token"},
+        transport=httpx.MockTransport(cloudflare),
+    )))
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: original_client(transport=httpx.MockTransport(gmail), **kwargs))
+
+    def refresh(url, *, data, timeout):
+        assert url == settings.google_oauth_token_url
+        assert data["refresh_token"] == "refresh-token"
+        return httpx.Response(200, json={"access_token": "gmail-token"}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "post", refresh)
+
+    with _session_factory()() as session:
+        lead, _ = _territory_lead(session, workspace_id=workspace)
+        lead.shortlisted_at = utcnow()
+        started_ms = int((lead.shortlisted_at + timedelta(seconds=1)).timestamp() * 1000)
+        lead.contact_policy_status = "allowed"
+        connection = EmailConnectionModel(
+            id="mailbox", workspace_id=workspace, provider="gmail", email_address=sender,
+            scopes=[SYNC_SCOPE], connected_at=started,
+            encrypted_refresh_token=TokenCipher(settings.google_token_encryption_key).encrypt("refresh-token"),
+        )
+        session.add(connection)
+        session.commit()
+        demos = LeadDemoService(session, settings=settings, workspace_id=workspace)
+        demos.attach(lead.id, DemoAttachment(url="https://preview.example/example-hvac/"))
+        demos.approve(lead.id)
+        link = demos.tracking_link(lead.id, "email")
+        token = touch_token(link)
+        assert token
+        sync_mailbox(session, settings, connection.id)
+        assert connection.sync_state["cursor"] == "100"
+        messages["sent"] = {
+            "id": "sent", "threadId": "thread-1", "labelIds": ["SENT"], "internalDate": started_ms,
+            "payload": {
+                "mimeType": "multipart/alternative",
+                "headers": [{"name": name, "value": value} for name, value in (
+                    ("From", sender), ("To", lead.contact_email), ("Subject", "Website concept")
+                )],
+                "parts": [
+                    {"mimeType": "text/plain", "body": body("Take a look at your website concept.")},
+                    {"mimeType": "text/html", "body": body(f'<p>Take a look at <a href="{link}">your concept</a>.</p>')},
+                ],
+            },
+        }
+        pending_ids[:] = ["sent"]
+        sync_mailbox(session, settings, connection.id)
+        assert lead.next_follow_up_at is not None
+        sync_demo_visits(session, settings, lead.id)
+        sync_demo_visits(session, settings, lead.id)
+        messages["reply"] = {
+            "id": "reply", "threadId": "thread-1", "labelIds": ["INBOX"], "internalDate": started_ms + 2000,
+            "payload": {
+                "mimeType": "text/html",
+                "headers": [{"name": "From", "value": lead.contact_email}, {"name": "To", "value": sender}],
+                "body": body(f'<p>Can we discuss this?</p><div class="gmail_quote"><a href="{link}">Your concept</a></div>'),
+            },
+        }
+        pending_ids[:] = ["reply"]
+        sync_mailbox(session, settings, connection.id)
+        sync_mailbox(session, settings, connection.id)
+
+        timeline = OutcomeService(session, workspace_id=workspace).list_for_lead(lead.id)
+        assert sorted(event.outcome for event in timeline) == ["demo_visit", "message_sent", "reminder", "replied"]
+        events = {event.outcome: event for event in timeline}
+        assert events["message_sent"].details["demo_url"] == link
+        assert events["demo_visit"].details["touch_token"] == events["message_sent"].details["touch_token"]
+        assert events["demo_visit"].channel == "email"
+        assert events["replied"].details["body"] == "Can we discuss this?"
+        assert "touch_token" not in events["replied"].details
+        assert lead.outreach_stage == "replied" and lead.next_follow_up_at is None
+        assert connection.sync_state["error"] is None
+
+
 def test_demo_visits_attach_to_exact_touch_and_deduplicate_repeated_reads(monkeypatch) -> None:
     from demo_sites import visit_sync
     from demo_sites.attribution import touch_token, tracked_demo_link

@@ -123,11 +123,6 @@ class Settings(BaseSettings):
     google_userinfo_url: str = "https://openidconnect.googleapis.com/v1/userinfo"
     google_token_encryption_key: str | None = None
     gmail_api_base_url: str = "https://gmail.googleapis.com/gmail/v1"
-    gmail_oauth_scopes: list[str] = [
-        "openid",
-        "email",
-        "https://www.googleapis.com/auth/gmail.send",
-    ]
 
     contact_verification_provider: Literal["syntax", "http", "bouncer", "zerobounce"] = "syntax"
     email_verification_endpoint: str | None = None

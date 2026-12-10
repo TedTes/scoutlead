@@ -10,6 +10,7 @@ import {
   ChevronDown,
   CheckCircle2,
   CircleX,
+  Copy,
   Download,
   Globe,
   ListChecks,
@@ -276,7 +277,7 @@ function LandingPage({ authEnabled }: { authEnabled: boolean }) {
                   <CheckCircle2 size={15} /> Human approval required
                 </span>
                 <span>
-                  <CheckCircle2 size={15} /> Sends from your own Gmail
+                  <CheckCircle2 size={15} /> Syncs activity from Gmail
                 </span>
               </div>
               <div className="landing-cta-band-horizon" aria-hidden="true">
@@ -1028,11 +1029,11 @@ function OutreachSection() {
               <h2>Outreach stays tied to public evidence</h2>
               <p className="landing-lede">
                 Drafts reference the public signal ScoutLead found, such as a missing booking link or a thin review
-                profile. Nothing sends until you approve it, and replies return to your own Gmail.
+                profile. Copy a draft to your inbox, then sync sent emails and replies to the lead’s timeline.
               </p>
               <div className="landing-inline-checks">
                 <span className={outreachStage >= 0 ? "is-active" : ""}><CheckCircle2 size={14} /> Signal-grounded personalization</span>
-                <span className={outreachStage >= 2 ? "is-active" : ""}><CheckCircle2 size={14} /> Human approval before sending</span>
+                <span className={outreachStage >= 2 ? "is-active" : ""}><CheckCircle2 size={14} /> Review drafts before sending</span>
                 <span className={outreachStage >= 3 ? "is-active" : ""}><CheckCircle2 size={14} /> Account-wide suppression</span>
               </div>
             </div>
@@ -1083,12 +1084,12 @@ function DraftSendPreview({ stage }: { stage: number }) {
         </div>
         </div>
         <div className={`draft-approval-note${stage >= 2 ? " is-visible" : ""}`}>
-          <ShieldCheck size={13} /> {stage === 3 ? "Approved by you before sending." : "Nothing sends until you approve."}
+          <ShieldCheck size={13} /> {stage === 3 ? "Gmail activity appears on the lead." : "Review your draft before copying."}
         </div>
         <div className={`draft-actions${stage >= 2 ? " is-visible" : ""}`}>
           <button type="button" tabIndex={-1} className="draft-approve">Edit draft</button>
           <button type="button" tabIndex={-1} className={`draft-send${stage === 3 ? " is-done" : ""}`}>
-            {stage === 3 ? <><CheckCircle2 size={13} /> Sent from Gmail</> : <>Approve and send <ArrowRight size={13} /></>}
+            {stage === 3 ? <><CheckCircle2 size={13} /> Gmail activity synced</> : <>Copy draft <Copy size={13} /></>}
           </button>
         </div>
       </div>
@@ -2436,8 +2437,8 @@ const FAQ_ITEMS: Array<{ answer: ReactNode; question: string }> = [
   {
     answer: (
       <>
-        No. Drafts wait for your approval and send from <b>your own Gmail</b>. Nothing goes out until you click
-        send.
+        ScoutLead prepares drafts for your review. You can copy them into your own inbox. Gmail activity sync
+        brings matched sent messages and replies into the lead timeline.
       </>
     ),
     question: "Does ScoutLead send outreach automatically?",

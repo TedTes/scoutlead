@@ -5,6 +5,7 @@ import json
 from urllib.parse import parse_qs, urlparse
 
 from cryptography.fernet import Fernet
+import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -12,15 +13,17 @@ from app.config import Settings
 from db.models import WorkspaceModel
 from db.session import create_database
 from email_connections.crypto import TokenCipher
+from email_connections.gmail_sync import SYNC_SCOPE
 from email_connections.repository import EmailConnectionRepository
 from email_connections.service import GmailOAuthService
 from products.repository import ProductRepository
 from products.schemas import DiscoverySource, DiscoverySourceType, ProductCreate, QualificationCriterion
+from shared.errors import ValidationError
 
 WORKSPACE_ID = "workspace:gmail"
 
 
-def test_gmail_authorization_url_contains_send_scope_and_signed_product_state() -> None:
+def test_gmail_authorization_url_requests_only_read_access_and_signed_product_state() -> None:
     engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
     create_database(engine)
     session_factory = sessionmaker(bind=engine, expire_on_commit=False)
@@ -39,13 +42,19 @@ def test_gmail_authorization_url_contains_send_scope_and_signed_product_state() 
         assert params["access_type"] == ["offline"]
         assert params["prompt"] == ["consent"]
         scopes = params["scope"][0].split()
-        assert scopes == ["openid", "email", "https://www.googleapis.com/auth/gmail.send"]
+        assert scopes == ["openid", "email", SYNC_SCOPE]
+        assert params["include_granted_scopes"] == ["false"]
         decoded_state = service._decode_state(params["state"][0])
         assert decoded_state["product_id"] == product.id
         assert decoded_state["workspace_id"] == WORKSPACE_ID
 
 
-def test_gmail_oauth_callback_stores_encrypted_refresh_token(monkeypatch) -> None:
+@pytest.mark.parametrize(("grant", "error"), [
+    (SYNC_SCOPE, None),
+    ("https://www.googleapis.com/auth/gmail.send", "read access was not granted"),
+    (f"{SYNC_SCOPE} https://www.googleapis.com/auth/gmail.send", "additional permissions"),
+])
+def test_gmail_oauth_callback_stores_only_read_only_grants(monkeypatch, grant, error) -> None:
     engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
     create_database(engine)
     session_factory = sessionmaker(bind=engine, expire_on_commit=False)
@@ -71,7 +80,7 @@ def test_gmail_oauth_callback_stores_encrypted_refresh_token(monkeypatch) -> Non
             {
                 "access_token": "access-token",
                 "refresh_token": "refresh-token",
-                "scope": "openid email https://www.googleapis.com/auth/gmail.send",
+                "scope": f"openid https://www.googleapis.com/auth/userinfo.email {grant}",
                 "id_token": _fake_id_token({"email": "founder@example.com"}),
             }
         )
@@ -85,10 +94,14 @@ def test_gmail_oauth_callback_stores_encrypted_refresh_token(monkeypatch) -> Non
         service = GmailOAuthService(session=session, settings=settings, workspace_id=WORKSPACE_ID)
         state = parse_qs(urlparse(service.authorization_url(product.id).authorization_url).query)["state"][0]
 
-        connection = GmailOAuthService(session=session, settings=settings).complete_oauth(
-            code="oauth-code",
-            state=state,
-        )
+        callback = GmailOAuthService(session=session, settings=settings)
+        if error:
+            with pytest.raises(ValidationError, match=error):
+                callback.complete_oauth(code="oauth-code", state=state)
+            assert EmailConnectionRepository(session).get_active_for_workspace(WORKSPACE_ID) is None
+            return
+
+        connection = callback.complete_oauth(code="oauth-code", state=state)
 
         stored = EmailConnectionRepository(session).get_active_for_workspace(WORKSPACE_ID)
         assert connection.connected is True
@@ -97,6 +110,7 @@ def test_gmail_oauth_callback_stores_encrypted_refresh_token(monkeypatch) -> Non
         assert connection.email_address == "founder@example.com"
         assert stored is not None
         assert stored.product_id is None
+        assert SYNC_SCOPE in stored.scopes
         assert stored.encrypted_refresh_token != "refresh-token"
         assert TokenCipher(key).decrypt(stored.encrypted_refresh_token or "") == "refresh-token"
 
@@ -158,6 +172,7 @@ def test_gmail_status_reuses_workspace_connection_across_products() -> None:
         ).status(second_product.id)
 
         assert status.connected is True
+        assert status.sync_enabled is False
         assert status.product_id == second_product.id
         assert status.workspace_id == WORKSPACE_ID
         assert status.email_address == "founder@example.com"

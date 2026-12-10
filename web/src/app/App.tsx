@@ -471,7 +471,10 @@ function AppShell({
 
         <ProductManagementSection
           activeScreen={activeScreen}
-          integrationCount={getEnabledIntegrationCount(selectedProduct, Boolean(gmailConnectionStatus?.connected))}
+          integrationCount={getEnabledIntegrationCount(
+            selectedProduct,
+            Boolean(gmailConnectionStatus?.sync_enabled && !gmailConnectionStatus?.sync_paused),
+          )}
           hasProduct={Boolean(selectedProduct)}
           hasBusinesses={workspaceExportCount > 0}
           onExport={() => setExportDialogOpen(true)}
@@ -1314,8 +1317,8 @@ function writeStoredDimension(key: string, value: number) {
   }
 }
 
-function getEnabledIntegrationCount(product: Product | undefined, gmailConnected: boolean) {
-  return Number(gmailConnected) + Number(Boolean(product?.webhook_enabled && product.webhook_url));
+function getEnabledIntegrationCount(product: Product | undefined, gmailSyncActive: boolean) {
+  return Number(gmailSyncActive) + Number(Boolean(product?.webhook_enabled && product.webhook_url));
 }
 
 function isWithinLastSevenDays(value: string) {

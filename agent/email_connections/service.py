@@ -20,6 +20,9 @@ from email_connections.schemas import EmailConnectionRead, EmailProvider
 from products.repository import ProductRepository
 from shared.errors import ConfigurationError, ValidationError
 
+GMAIL_OAUTH_SCOPES = ("openid", "email", SYNC_SCOPE)
+GMAIL_GRANTED_SCOPES = {*GMAIL_OAUTH_SCOPES, "https://www.googleapis.com/auth/userinfo.email"}
+
 
 class GmailAuthorizationUrl(BaseModel):
     authorization_url: str
@@ -30,6 +33,7 @@ class GmailConnectionStatus(BaseModel):
     workspace_id: str | None = None
     provider: EmailProvider = EmailProvider.GMAIL
     connected: bool
+    email_sending_available: bool = False
     email_address: str | None = None
     scopes: list[str] = Field(default_factory=list)
     last_error: str | None = None
@@ -47,10 +51,12 @@ class GmailOAuthService:
         session: Session,
         settings: Settings,
         workspace_id: str | None = None,
+        email_sending_available: bool = False,
     ) -> None:
         self.session = session
         self.settings = settings
         self.workspace_id = workspace_id
+        self.email_sending_available = email_sending_available
         self.connections = EmailConnectionRepository(session)
         self.products = ProductRepository(session, workspace_id=workspace_id)
 
@@ -62,11 +68,13 @@ class GmailOAuthService:
                 product_id=product_id,
                 workspace_id=workspace_id,
                 connected=False,
+                email_sending_available=self.email_sending_available,
             )
         return GmailConnectionStatus(
             product_id=product_id,
             workspace_id=workspace_id,
             connected=True,
+            email_sending_available=self.email_sending_available,
             email_address=connection.email_address,
             scopes=connection.scopes,
             last_error=connection.last_error,
@@ -77,22 +85,20 @@ class GmailOAuthService:
             unmatched_messages=(connection.sync_state or {}).get("pending", []),
         )
 
-    def authorization_url(self, product_id: str, *, sync: bool = False) -> GmailAuthorizationUrl:
+    def authorization_url(self, product_id: str) -> GmailAuthorizationUrl:
         workspace_id = self._workspace_id_for_product(product_id)
         self._assert_oauth_configured()
         state = self._encode_state(
-            {"product_id": product_id, "workspace_id": workspace_id, "issued_at": int(time.time()), "sync": sync}
+            {"product_id": product_id, "workspace_id": workspace_id, "issued_at": int(time.time())}
         )
         params = {
             "client_id": self.settings.google_oauth_client_id,
             "redirect_uri": self.settings.google_oauth_redirect_uri,
             "response_type": "code",
-            "scope": " ".join(dict.fromkeys([
-                *self.settings.gmail_oauth_scopes, *([SYNC_SCOPE] if sync else []),
-            ])),
+            "scope": " ".join(GMAIL_OAUTH_SCOPES),
             "state": state,
             "access_type": "offline",
-            "include_granted_scopes": "true",
+            "include_granted_scopes": "false",
             "prompt": "consent",
         }
         return GmailAuthorizationUrl(
@@ -112,6 +118,14 @@ class GmailOAuthService:
         self._assert_oauth_configured()
 
         token_payload = self._exchange_code(code)
+        scopes = str(token_payload.get("scope") or "").split()
+        if SYNC_SCOPE not in scopes:
+            raise ValidationError("Gmail read access was not granted. Connect again to enable activity sync.")
+        if not set(scopes).issubset(GMAIL_GRANTED_SCOPES):
+            raise ValidationError(
+                "Google returned additional permissions. Remove ScoutLead from your Google Account "
+                "connections, then reconnect for read-only sync."
+            )
         access_token = str(token_payload.get("access_token") or "")
         email_address = self._email_from_token_response(token_payload)
         if not email_address and access_token:
@@ -122,22 +136,18 @@ class GmailOAuthService:
                 {"user_message": "Reconnect Gmail and grant the email identity permission."},
             )
 
-        scope_text = str(token_payload.get("scope") or "")
-        scopes = scope_text.split() if scope_text else list(self.settings.gmail_oauth_scopes)
-        if payload.get("sync") and SYNC_SCOPE not in scopes:
-            raise ValidationError("Gmail inbox access was not granted. Connect again to enable sync.")
         refresh_token = str(token_payload.get("refresh_token") or "")
         if not refresh_token:
             existing = self.connections.get_active_for_workspace(workspace_id, EmailProvider.GMAIL)
             if (existing is None or not existing.encrypted_refresh_token
                     or existing.email_address.casefold() != email_address.casefold()
-                    or not set(scopes).issubset(existing.scopes)):
+                    or SYNC_SCOPE not in existing.scopes
+                    or not set(existing.scopes).issubset(GMAIL_GRANTED_SCOPES)):
                 raise ConfigurationError(
                     "Google did not return a Gmail refresh token",
                     {
                         "user_message": (
-                            "Reconnect Gmail and approve offline access so ScoutLead can send "
-                            "approved messages later."
+                        "Reconnect Gmail and approve offline access so ScoutLead can sync activity."
                         )
                     },
                 )
@@ -162,7 +172,7 @@ class GmailOAuthService:
         connection = self.connections.get_for_workspace(workspace_id, EmailProvider.GMAIL)
         if connection is not None and connection.disconnected_at is None:
             self.connections.disconnect(workspace_id=workspace_id, provider=EmailProvider.GMAIL)
-        return GmailConnectionStatus(product_id=product_id, workspace_id=workspace_id, connected=False)
+        return self.status(product_id)
 
     def _workspace_id_for_product(self, product_id: str) -> str:
         product = self.products.get(product_id)

@@ -1,7 +1,4 @@
-import base64
 from datetime import datetime, timezone
-from email import message_from_bytes
-from email.header import decode_header, make_header
 
 import pytest
 from sqlalchemy import create_engine
@@ -87,7 +84,7 @@ def test_unsubscribe_blocks_same_contact_across_workspace_offers() -> None:
         assert other_workspace.contact_policy_status == ContactPolicyStatus.ALLOWED.value
 
 
-def test_compliant_resend_and_gmail_content_contains_footer_and_headers(monkeypatch) -> None:
+def test_compliant_resend_content_contains_footer_and_headers(monkeypatch) -> None:
     session_factory = _session_factory()
     captured: dict = {}
 
@@ -142,24 +139,8 @@ def test_compliant_resend_and_gmail_content_contains_footer_and_headers(monkeypa
         unsubscribe_header = resend_payload["headers"]["List-Unsubscribe"]
         assert unsubscribe_header.startswith("<https://api.example.test/u/")
 
-        body, unsubscribe_url = tool._delivery_content(
-            product=ProductRead.model_validate(product),
-            lead=lead,
-            message=message,
-        )
-        mime = tool._build_gmail_message(
-            from_address="sender@example.test",
-            to_address=lead.contact_email,
-            subject=message.subject or "Question",
-            body=body,
-            message_id=message.id,
-            unsubscribe_url=unsubscribe_url,
-        )
-        decoded = message_from_bytes(base64.urlsafe_b64decode(base64.urlsafe_b64encode(mime.as_bytes())))
-        unsubscribe_value = str(make_header(decode_header(decoded["List-Unsubscribe"])))
-        assert unsubscribe_value == f"<{unsubscribe_url}>"
-        assert decoded["List-Unsubscribe-Post"] == "List-Unsubscribe=One-Click"
-        assert "100 King Street" in decoded.get_payload()
+        assert resend_payload["headers"]["List-Unsubscribe-Post"] == "List-Unsubscribe=One-Click"
+        assert "100 King Street" in resend_payload["text"]
 
 
 def _session_factory():

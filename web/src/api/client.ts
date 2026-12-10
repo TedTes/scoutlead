@@ -295,8 +295,8 @@ export class ApiClient {
     return this.request<GmailConnectionStatus>(`/products/${productId}/email/gmail/status`);
   }
 
-  getGmailAuthorizationUrl(productId: string, sync = false) {
-    return this.request<GmailAuthorizationUrl>(`/products/${productId}/email/gmail/connect${sync ? "?sync=true" : ""}`);
+  getGmailAuthorizationUrl(productId: string) {
+    return this.request<GmailAuthorizationUrl>(`/products/${productId}/email/gmail/connect`);
   }
 
   syncGmail(productId: string) {

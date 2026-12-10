@@ -272,7 +272,7 @@ export function ResultsScreen({
   const webhookReady = Boolean(
     selectedProduct?.webhook_enabled && selectedProduct.webhook_url && approvedShortlistContacts.length,
   );
-  const gmailConnected = Boolean(gmailConnectionStatus?.connected);
+  const emailSendingAvailable = Boolean(gmailConnectionStatus?.email_sending_available);
   const draftableShortlistContacts = shortlistedContactRows.filter(
     (contact) => isVerifiedContact(contact) && canShortlistContact(contact) && !draftedLeadIds.has(contact.id),
   );
@@ -1078,7 +1078,7 @@ export function ResultsScreen({
             dismissedView={workflowView === "dismissed"}
             persistent={desktopSplitView}
             message={selectedMessage}
-            gmailConnected={gmailConnected}
+            emailSendingAvailable={emailSendingAvailable}
             onClose={() => setDetailPanelOpen(false)}
             onApproveMessage={approveMessage}
             onCreateDraft={createOutreachDraft}
@@ -3916,7 +3916,7 @@ function ContactDrawer({
   contact,
   dismissedView = false,
   showEvaluation = false,
-  gmailConnected,
+  emailSendingAvailable,
   message,
   onClose,
   persistent = false,
@@ -3936,7 +3936,7 @@ function ContactDrawer({
   contact: DiscoveryResult;
   dismissedView?: boolean;
   showEvaluation?: boolean;
-  gmailConnected: boolean;
+  emailSendingAvailable: boolean;
   message: Message | undefined;
   onClose: () => void;
   persistent?: boolean;
@@ -3986,8 +3986,8 @@ function ContactDrawer({
         ? "Add or find an email before sending."
         : !canDraft
           ? "Keep this contact shortlisted before sending."
-          : !gmailConnected
-            ? "Connect Gmail in Integrations before sending."
+          : !emailSendingAvailable
+            ? "Copy this draft to send it from your inbox."
             : "";
   const canSend = Boolean(message && message.status === "approved" && !sendBlockReason);
   const approvedBy =
@@ -4776,7 +4776,7 @@ function ContactDrawer({
                     Approve
                   </button>
                 ) : null}
-                {message.status === "approved" ? (
+                {message.status === "approved" && emailSendingAvailable ? (
                   <button type="button" disabled={savingDraft || !canSend} onClick={sendDraft}>
                     Send email
                   </button>

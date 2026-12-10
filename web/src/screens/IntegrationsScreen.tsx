@@ -39,6 +39,7 @@ export function IntegrationsScreen() {
   const senderSaveVersion = useRef(0);
 
   const gmailConnected = Boolean(gmailConnectionStatus?.connected);
+  const gmailSyncEnabled = Boolean(gmailConnectionStatus?.sync_enabled);
   const gmailEmail = gmailConnectionStatus?.email_address || "Connected account";
   const webhookActive = Boolean(selectedProduct?.webhook_enabled && selectedProduct.webhook_url);
   const webhookUrlValid = !webhookUrl.trim() || /^https?:\/\//i.test(webhookUrl.trim());
@@ -127,11 +128,11 @@ export function IntegrationsScreen() {
     return () => window.removeEventListener("message", handleGmailMessage);
   }, [refreshGmailConnection, selectedProductId]);
 
-  const connectGmail = async (sync = false) => {
+  const connectGmail = async () => {
     if (!selectedProduct || connectingGmail) return;
     setConnectingGmail(true);
     try {
-      const response = await territoryApi.getGmailAuthorizationUrl(selectedProduct.id, sync);
+      const response = await territoryApi.getGmailAuthorizationUrl(selectedProduct.id);
       if (!response?.authorization_url) return;
       const popup = window.open(
         response.authorization_url,
@@ -187,7 +188,7 @@ export function IntegrationsScreen() {
     setDisconnectingGmail(true);
     try {
       await disconnectGmail(selectedProduct.id);
-      showToast({ title: "Gmail disconnected", message: "This account will not send through Gmail.", tone: "green" });
+      showToast({ title: "Gmail disconnected", message: "Gmail activity sync stopped.", tone: "green" });
     } catch (error) {
       showToast({
         title: "Gmail disconnect failed",
@@ -319,75 +320,59 @@ export function IntegrationsScreen() {
           </div>
         </section>
 
-        <IntegrationGroup title="Sending" />
+        <IntegrationGroup title="Email" />
         <IntegrationRow
-          active={gmailConnected}
+          active={gmailSyncEnabled}
           logo="G"
           logoTone="gmail"
-          title="Gmail"
-          status={gmailConnected ? "Connected" : "Off"}
-          statusTone={gmailConnected ? "on" : "off"}
+          title="Gmail activity sync"
+          status={gmailSyncEnabled ? "Connected" : gmailConnected ? "Reconnect for sync" : "Off"}
+          statusTone={gmailSyncEnabled ? "on" : "off"}
           description={
             <>
-              {gmailConnected ? (
-                <>
-                  <span className="integration-ok">
-                    <Check size={12} /> Gmail connected
-                  </span>{" "}
-                  · {gmailEmail} can send approved outreach for any product.
-                </>
-              ) : (
-                "Connect Gmail to send approved outreach from your inbox."
+              {gmailSyncEnabled ? <span className="integration-ok"><Check size={12} /> {gmailEmail}</span> : (
+                "Grant read-only access so ScoutLead can save matched sent emails, replies, and bounces in your lead timeline."
               )}{" "}
               <a href="/privacy.html">Privacy Policy</a>
             </>
           }
           action={
-            gmailConnected ? (
-              <button
-                aria-label="Disconnect Gmail"
-                className="integration-button"
-                disabled={disconnectingGmail}
-                type="button"
-                onClick={() => void disconnectAccountGmail()}
-              >
-                {disconnectingGmail ? "Disconnecting..." : "Disconnect"}
-              </button>
-            ) : (
-              <button
-                className="integration-button primary"
-                disabled={connectingGmail}
-                type="button"
-                onClick={() => void connectGmail()}
-              >
-                <PlugZap size={14} />
-                {connectingGmail ? "Connecting..." : "Connect"}
-              </button>
-            )
+            <>
+              {!gmailSyncEnabled || gmailConnectionStatus?.sync_error ? (
+                <button className="integration-button primary" disabled={connectingGmail || disconnectingGmail}
+                  type="button" onClick={() => void connectGmail()}>
+                  <PlugZap size={14} />
+                  {connectingGmail ? "Connecting…" : gmailConnected ? "Reconnect" : "Connect"}
+                </button>
+              ) : null}
+              {gmailConnected ? (
+                <button aria-label="Disconnect Gmail" className="integration-button"
+                  disabled={disconnectingGmail || connectingGmail} type="button"
+                  onClick={() => void disconnectAccountGmail()}>
+                  {disconnectingGmail ? "Disconnecting…" : "Disconnect"}
+                </button>
+              ) : null}
+            </>
           }
         />
 
-        {gmailConnected ? (
-          <section className="integration-sender-card gmail-sync-card" aria-label="Gmail activity sync">
-            <header><strong>Gmail activity sync</strong>
+        {gmailSyncEnabled ? (
+          <section className="integration-sender-card gmail-sync-card" aria-label="Gmail sync status">
+            <header><strong>Sync status</strong>
               <div className="contacted-actions">
-                {gmailConnectionStatus?.sync_enabled ? <>
-                  <button type="button" className="integration-button" disabled={syncingGmail} onClick={() => void toggleGmailSync()}>
-                    {gmailConnectionStatus.sync_paused ? "Resume sync" : "Pause sync"}
-                  </button>
-                  {!gmailConnectionStatus.sync_paused ? (
-                    <button type="button" className="integration-button" disabled={syncingGmail} onClick={() => void syncGmail()}>Sync now</button>
-                  ) : null}
-                  <button type="button" className="integration-button" disabled={syncingGmail}
-                    onClick={() => void refreshGmailConnection(selectedProductId)}>Refresh status</button>
-                </> : (
-                  <button type="button" className="integration-button" disabled={connectingGmail} onClick={() => void connectGmail(true)}>Enable sync</button>
-                )}
+                <button type="button" className="integration-button" disabled={syncingGmail} onClick={() => void toggleGmailSync()}>
+                  {gmailConnectionStatus?.sync_paused ? "Resume sync" : "Pause sync"}
+                </button>
+                {!gmailConnectionStatus?.sync_paused ? (
+                  <button type="button" className="integration-button" disabled={syncingGmail} onClick={() => void syncGmail()}>Sync now</button>
+                ) : null}
+                <button type="button" className="integration-button" disabled={syncingGmail}
+                  onClick={() => void refreshGmailConnection(selectedProductId)}>Refresh status</button>
               </div>
             </header>
             <p>{gmailConnectionStatus?.sync_paused ? "Sync paused." : gmailConnectionStatus?.last_synced_at
               ? `Last synced ${new Date(gmailConnectionStatus.last_synced_at).toLocaleString()}`
-              : "With your permission, ScoutLead checks Gmail for outreach, replies, and bounces and saves matched message details in the lead timeline."}</p>
+              : "Waiting for the first sync."}</p>
             {gmailConnectionStatus?.sync_error ? <p role="alert">{gmailConnectionStatus.sync_error}</p> : null}
             {gmailConnectionStatus?.unmatched_messages?.map((message) => (
               <div className="gmail-sync-match" key={message.id}>
@@ -408,7 +393,7 @@ export function IntegrationsScreen() {
           title="Resend"
           status="Disabled"
           statusTone="off"
-          description="Transactional sending from a verified domain - alternative to Gmail"
+          description="Transactional email from a verified domain"
           action={
             <button className="integration-button" disabled type="button">
               Enable

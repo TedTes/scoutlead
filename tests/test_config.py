@@ -36,11 +36,6 @@ def test_settings_accepts_gmail_email_provider(monkeypatch) -> None:
     settings = Settings()
 
     assert settings.email_provider == "gmail"
-    assert settings.gmail_oauth_scopes == [
-        "openid",
-        "email",
-        "https://www.googleapis.com/auth/gmail.send",
-    ]
 
 
 def test_settings_requires_bucket_for_s3_capture_storage(monkeypatch) -> None:

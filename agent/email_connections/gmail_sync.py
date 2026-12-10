@@ -7,6 +7,7 @@ from hashlib import sha256
 import re
 
 import httpx
+from bs4 import BeautifulSoup
 from sqlalchemy import func, or_, select
 
 from db.models import EmailConnectionModel, LeadModel, LeadOutcomeModel, MessageModel, ProductModel
@@ -14,7 +15,7 @@ from demo_sites.attribution import find_tracked_demo_link, touch_token
 from email_connections.crypto import TokenCipher
 from job_queue.repository import QueueRepository
 from job_queue.schemas import JobType
-from outcomes.follow_ups import aware
+from outcomes.follow_ups import REPLYABLE, aware
 from outcomes.schemas import LeadOutcome, LeadOutcomeCreate, OutcomeChannel, OutcomeSource
 from outcomes.service import OutcomeService
 from shared.errors import ConfigurationError, NotFoundError
@@ -116,12 +117,35 @@ def _parts(payload: dict):
         yield from _parts(node)
 
 
-def _text(payload: dict) -> str:
+def _body_parts(payload: dict):
     if payload.get("filename"):
-        return ""
-    if payload.get("mimeType") == "text/plain":
-        return _decoded(payload)
-    return next((part for node in payload.get("parts", []) if (part := _text(node))), "")
+        return
+    mime_type = payload.get("mimeType", "")
+    if mime_type in {"text/plain", "text/html"}:
+        yield mime_type, _decoded(payload)
+    elif mime_type.startswith("multipart/"):
+        for node in payload.get("parts", []):
+            yield from _body_parts(node)
+
+
+def _body_and_demo(payload: dict, fallback: str, *, sent: bool) -> tuple[str, str | None]:
+    bodies = [(mime_type, text) for mime_type, text in _body_parts(payload) if text]
+    plain = next((text for mime_type, text in bodies if mime_type == "text/plain"), "")
+    unquoted = "\n".join(line for line in plain.splitlines() if not line.lstrip().startswith(">"))
+    link = find_tracked_demo_link(unquoted) if sent else None
+    if plain and (not sent or link):
+        return plain, link
+    html = next((text for mime_type, text in bodies if mime_type == "text/html"), "")
+    if not html:
+        return plain or fallback, None
+    page = BeautifulSoup(html, "html.parser")
+    for node in page.select("script, style, .gmail_quote, blockquote"):
+        if node.parent is not None:
+            node.decompose()
+    if sent:
+        link = next((href for anchor in page.select("a[href]")
+                     if (href := anchor["href"]).startswith("https://") and touch_token(href)), None)
+    return plain or page.get_text("\n", strip=True) or fallback, link
 
 
 def _read(message: dict) -> dict:
@@ -129,8 +153,8 @@ def _read(message: dict) -> dict:
     headers = {h["name"].lower(): h["value"] for h in payload.get("headers", [])}
     sender = next((value.lower() for _, value in getaddresses([headers.get("from", "")]) if value), "")
     recipients = sorted({value.lower() for _, value in getaddresses([headers.get("to", "")]) if value})
-    body = _text(payload) or message.get("snippet", "")[:20000]
-    demo = find_tracked_demo_link(body)
+    sent = "SENT" in message.get("labelIds", [])
+    body, demo = _body_and_demo(payload, message.get("snippet", "")[:20000], sent=sent)
     automatic = headers.get("auto-submitted", "no").lower() != "no" or headers.get("precedence", "").lower() in {"bulk", "junk", "auto_reply"}
     parts = list(_parts(payload))
     delivery_report = next((part for part in parts if part.get("mimeType") == "message/delivery-status"), None)
@@ -151,7 +175,7 @@ def _read(message: dict) -> dict:
         "occurred_at": datetime.fromtimestamp(int(message["internalDate"]) / 1000, timezone.utc),
         "sender": sender, "recipients": recipients, "subject": headers.get("subject", "")[:500],
         "body": body, "demo_url": demo, "touch_token": touch_token(demo),
-        "sent": "SENT" in message.get("labelIds", []), "automatic": automatic, "bounce": bounce,
+        "sent": sent, "automatic": automatic, "bounce": bounce,
         "rfc_message_id": next(iter(RFC_MESSAGE_ID.findall(headers.get("message-id", ""))), None),
         "references": RFC_MESSAGE_ID.findall(reference_text), "bounced_recipient": bounced_recipient,
     }
@@ -181,6 +205,8 @@ def _match(session, workspace, data):
                 [value, f"gmail:{value}"] if field == "provider_message_id" else [value]
             ),
         )
+        if field == "touch_token":
+            linked = linked.where(LeadOutcomeModel.outcome.in_(REPLYABLE))
         scope = LeadModel.id.in_(linked)
         if field == "provider_message_id":
             scope = or_(scope, LeadModel.id.in_(provider_leads))
@@ -212,6 +238,8 @@ def _store(session, snapshot, lead, data, *, backfill=False):
     if existing:
         return
     recipient = next((email for email in data["recipients"] if email == (lead.contact_email or "").lower()), None)
+    if data["sent"] and not recipient and len(data["recipients"]) == 1:
+        recipient = data["recipients"][0]
     details = {
         "sender": data["sender"], "recipient": recipient or (mailbox if not data["sent"] else None),
         "subject": data["subject"], "body": data["body"], "demo_url": data["demo_url"],
@@ -239,15 +267,20 @@ def _store(session, snapshot, lead, data, *, backfill=False):
             event.details = {**(event.details or {}), **{key: value for key, value in details.items() if value}}
             session.flush()
             return
-    if not data["sent"] and not data["bounce"] and (
-        data["sender"] != (lead.contact_email or "").lower() and data["sender"] not in {
-            (item.details or {}).get("recipient") for item in session.scalars(select(LeadOutcomeModel).where(
-                LeadOutcomeModel.lead_id == lead.id,
-                LeadOutcomeModel.details["thread_id"].as_string() == data["thread_id"],
-            ))
-        }
-    ):
-        return
+    if not data["sent"] and not data["bounce"] and data["sender"] != (lead.contact_email or "").lower():
+        sent_recipients = select(LeadOutcomeModel.details["recipient"].as_string()).where(
+            LeadOutcomeModel.lead_id == lead.id,
+            LeadOutcomeModel.workspace_id == workspace,
+            LeadOutcomeModel.channel == OutcomeChannel.EMAIL,
+            LeadOutcomeModel.outcome.in_(REPLYABLE),
+        )
+        sent_links = []
+        if data["thread_id"]:
+            sent_links.append(LeadOutcomeModel.details["thread_id"].as_string() == data["thread_id"])
+        if references := data.get("references"):
+            sent_links.append(LeadOutcomeModel.details["rfc_message_id"].as_string().in_(references))
+        if not sent_links or data["sender"] not in session.scalars(sent_recipients.where(or_(*sent_links))):
+            return
     outcome = (
         LeadOutcome.MESSAGE_SENT if data["sent"] else LeadOutcome.BOUNCED if data["bounce"]
         else LeadOutcome.AUTO_REPLY if data["automatic"] else LeadOutcome.REPLIED
@@ -355,7 +388,7 @@ def _current_connection(connection: EmailConnectionModel, snapshot: dict) -> boo
     return (
         not connection.disconnected_at
         and not (connection.sync_state or {}).get("paused")
-        and connection.connected_at == snapshot["connected_at"]
+        and aware(connection.connected_at) == aware(snapshot["connected_at"])
     )
 
 

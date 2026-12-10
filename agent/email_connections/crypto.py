@@ -39,5 +39,5 @@ class TokenCipher:
         except InvalidToken as exc:
             raise ConfigurationError(
                 "stored Gmail token could not be decrypted",
-                {"user_message": "Reconnect Gmail before sending outreach."},
+                {"user_message": "Reconnect Gmail to resume activity sync."},
             ) from exc

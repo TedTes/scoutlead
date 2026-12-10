@@ -1,17 +1,11 @@
 from __future__ import annotations
 
-import base64
-from email.message import EmailMessage
-from email.utils import formataddr
 from typing import Protocol
 
 import httpx
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from email_connections.crypto import TokenCipher
-from email_connections.repository import EmailConnectionRepository
-from email_connections.schemas import EmailProvider
 from db.models import WorkspaceModel
 from leads.schemas import LeadRead
 from messages.schemas import MessageRead
@@ -44,11 +38,6 @@ class EmailTool:
         from_address: str | None = None,
         from_name: str = "ScoutLead",
         reply_to: str | None = None,
-        google_oauth_client_id: str | None = None,
-        google_oauth_client_secret: str | None = None,
-        google_oauth_token_url: str = "https://oauth2.googleapis.com/token",
-        google_token_encryption_key: str | None = None,
-        gmail_api_base_url: str = "https://gmail.googleapis.com/gmail/v1",
         timeout_seconds: float = 20.0,
         allow_console: bool = True,
         compliance_enabled: bool = False,
@@ -64,11 +53,6 @@ class EmailTool:
         self.from_address = from_address
         self.from_name = from_name
         self.reply_to = reply_to
-        self.google_oauth_client_id = google_oauth_client_id
-        self.google_oauth_client_secret = google_oauth_client_secret
-        self.google_oauth_token_url = google_oauth_token_url
-        self.google_token_encryption_key = google_token_encryption_key
-        self.gmail_api_base_url = gmail_api_base_url.rstrip("/")
         self.timeout_seconds = timeout_seconds
         self.allow_console = allow_console
         self.compliance_enabled = compliance_enabled
@@ -86,11 +70,6 @@ class EmailTool:
             from_address=self.from_address,
             from_name=self.from_name,
             reply_to=self.reply_to,
-            google_oauth_client_id=self.google_oauth_client_id,
-            google_oauth_client_secret=self.google_oauth_client_secret,
-            google_oauth_token_url=self.google_oauth_token_url,
-            google_token_encryption_key=self.google_token_encryption_key,
-            gmail_api_base_url=self.gmail_api_base_url,
             timeout_seconds=self.timeout_seconds,
             allow_console=self.allow_console,
             compliance_enabled=self.compliance_enabled,
@@ -108,16 +87,15 @@ class EmailTool:
             return bool(self.endpoint)
         if self.provider == "resend":
             return bool(self.resend_api_key and self.from_address)
-        if self.provider == "gmail":
-            return bool(
-                self.google_oauth_client_id
-                and self.google_oauth_client_secret
-                and self.google_token_encryption_key
-            )
         return False
 
     def send(self, *, product: ProductRead, lead: LeadRead, message: MessageRead) -> SendEmailResult:
         assert_send_allowed(message.status)
+        if self.provider == "gmail":
+            raise ConfigurationError(
+                "Gmail is configured for activity sync only",
+                {"user_message": "Copy your draft and send it from your inbox."},
+            )
         if not lead.contact_email:
             raise ValidationError("lead must have a contact email before outbound sending", {"lead_id": lead.id})
         body, unsubscribe_url = self._delivery_content(product=product, lead=lead, message=message)
@@ -132,15 +110,6 @@ class EmailTool:
 
         if self.provider == "resend":
             return self._send_resend(
-                product=product,
-                lead=lead,
-                message=message,
-                body=body,
-                unsubscribe_url=unsubscribe_url,
-            )
-
-        if self.provider == "gmail":
-            return self._send_gmail(
                 product=product,
                 lead=lead,
                 message=message,
@@ -222,166 +191,6 @@ class EmailTool:
             sent_at=utcnow().isoformat(),
         )
 
-    def _send_gmail(
-        self,
-        *,
-        product: ProductRead,
-        lead: LeadRead,
-        message: MessageRead,
-        body: str,
-        unsubscribe_url: str | None,
-    ) -> SendEmailResult:
-        if not self.google_oauth_client_id or not self.google_oauth_client_secret:
-            raise ConfigurationError(
-                "Gmail email provider requires GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET",
-                {"user_message": "Gmail sending is not configured in this environment."},
-            )
-        if self.session is None:
-            raise ConfigurationError(
-                "Gmail email provider requires an active database session",
-                {"user_message": "Gmail sending is unavailable because the server cannot load the account connection."},
-            )
-
-        repository = EmailConnectionRepository(self.session)
-        connection = (
-            repository.get_active_for_workspace(product.workspace_id, EmailProvider.GMAIL)
-            if product.workspace_id
-            else repository.get_active_for_product(product.id, EmailProvider.GMAIL)
-        )
-        if connection is None or not connection.encrypted_refresh_token:
-            raise ConfigurationError(
-                "Gmail is not connected for this account",
-                {
-                    "product_id": product.id,
-                    "workspace_id": product.workspace_id,
-                    "user_message": "Connect Gmail in Integrations before sending outreach.",
-                },
-            )
-
-        try:
-            refresh_token = TokenCipher(self.google_token_encryption_key).decrypt(
-                connection.encrypted_refresh_token
-            )
-            access_token = self._refresh_gmail_access_token(refresh_token)
-        except ConfigurationError as exc:
-            repository.set_last_error(connection.id, _provider_failure_reason(exc))
-            raise
-        mime_message = self._build_gmail_message(
-            from_address=connection.email_address,
-            to_address=lead.contact_email,
-            subject=message.subject or f"{product.product_name} question for {lead.company_name}",
-            body=body,
-            message_id=message.id,
-            unsubscribe_url=unsubscribe_url,
-        )
-        raw_message = base64.urlsafe_b64encode(mime_message.as_bytes()).decode("ascii")
-        try:
-            response = httpx.post(
-                f"{self.gmail_api_base_url}/users/me/messages/send",
-                headers={
-                    "authorization": f"Bearer {access_token}",
-                    "accept": "application/json",
-                    "content-type": "application/json",
-                },
-                timeout=self.timeout_seconds,
-                json={"raw": raw_message},
-            )
-        except httpx.RequestError as exc:
-            repository.set_last_error(connection.id, str(exc)[:1000])
-            raise ConfigurationError(
-                "Gmail message send request failed",
-                {"user_message": "Gmail could not be reached. Try sending again."},
-            ) from exc
-        try:
-            response.raise_for_status()
-        except httpx.HTTPStatusError as exc:
-            repository.set_last_error(connection.id, response.text[:1000])
-            raise ConfigurationError(
-                "Gmail message send failed",
-                {
-                    "status_code": response.status_code,
-                    "response_body": response.text[:1000],
-                    "user_message": "Gmail could not send this message. Check the connection and try again.",
-                },
-            ) from exc
-
-        repository.set_last_error(connection.id, None)
-        payload = response.json()
-        provider_id = payload.get("id") if isinstance(payload, dict) else None
-        return SendEmailResult(
-            provider_message_id=f"gmail:{provider_id or message.id}",
-            sender=connection.email_address,
-            sent_at=utcnow().isoformat(),
-        )
-
-    def _refresh_gmail_access_token(self, refresh_token: str) -> str:
-        try:
-            response = httpx.post(
-                self.google_oauth_token_url,
-                headers={"accept": "application/json"},
-                data={
-                    "client_id": self.google_oauth_client_id,
-                    "client_secret": self.google_oauth_client_secret,
-                    "refresh_token": refresh_token,
-                    "grant_type": "refresh_token",
-                },
-                timeout=self.timeout_seconds,
-            )
-        except httpx.RequestError as exc:
-            raise ConfigurationError(
-                "Gmail access token refresh request failed",
-                {"user_message": "Gmail could not be reached. Try sending again."},
-            ) from exc
-        try:
-            response.raise_for_status()
-        except httpx.HTTPStatusError as exc:
-            raise ConfigurationError(
-                "Gmail access token refresh failed",
-                {
-                    "status_code": response.status_code,
-                    "response_body": response.text[:1000],
-                    "user_message": "Reconnect Gmail before sending outreach.",
-                },
-            ) from exc
-        try:
-            payload = response.json()
-        except ValueError as exc:
-            raise ConfigurationError(
-                "Gmail token refresh returned an invalid response",
-                {"user_message": "Reconnect Gmail before sending outreach."},
-            ) from exc
-        if not isinstance(payload, dict) or not payload.get("access_token"):
-            raise ConfigurationError(
-                "Gmail token refresh returned an invalid response",
-                {"user_message": "Reconnect Gmail before sending outreach."},
-            )
-        return str(payload["access_token"])
-
-    def _build_gmail_message(
-        self,
-        *,
-        from_address: str,
-        to_address: str | None,
-        subject: str,
-        body: str,
-        message_id: str,
-        unsubscribe_url: str | None = None,
-    ) -> EmailMessage:
-        if not to_address:
-            raise ValidationError("lead must have a contact email before outbound sending")
-        email_message = EmailMessage()
-        email_message["To"] = to_address
-        email_message["From"] = formataddr((self.from_name, from_address))
-        email_message["Subject"] = subject
-        email_message["X-ScoutLead-Message-Id"] = message_id
-        if unsubscribe_url:
-            email_message["List-Unsubscribe"] = f"<{unsubscribe_url}>"
-            email_message["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
-        if self.reply_to:
-            email_message["Reply-To"] = self.reply_to
-        email_message.set_content(body)
-        return email_message
-
     def _delivery_content(
         self,
         *,
@@ -432,10 +241,3 @@ class EmailTool:
             f"Unsubscribe: {unsubscribe_url}"
         )
         return f"{message.body.rstrip()}{footer}", unsubscribe_url
-
-
-def _provider_failure_reason(exc: ConfigurationError) -> str:
-    user_message = exc.details.get("user_message")
-    if isinstance(user_message, str) and user_message.strip():
-        return user_message.strip()[:1000]
-    return (str(exc).strip() or exc.__class__.__name__)[:1000]

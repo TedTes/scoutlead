@@ -26,6 +26,7 @@ def _scoped_service(session: DbSession, services: AppServices, auth: CurrentAuth
         session=session,
         settings=services.settings,
         workspace_id=auth.workspace_id,
+        email_sending_available=services.email.is_configured,
     )
 
 
@@ -52,10 +53,9 @@ def gmail_connect(
     session: DbSession,
     services: Annotated[AppServices, Depends(get_services)],
     auth: CurrentAuth,
-    sync: bool = False,
 ):
     ProductRepository(session, workspace_id=auth.workspace_id).get(product_id)
-    return _scoped_service(session, services, auth).authorization_url(product_id, sync=sync)
+    return _scoped_service(session, services, auth).authorization_url(product_id)
 
 
 @router.post("/products/{product_id}/email/gmail/sync", status_code=202)

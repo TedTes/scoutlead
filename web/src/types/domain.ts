@@ -119,6 +119,7 @@ export type SourceProvider = {
 };
 
 export type GmailConnectionStatus = {
+  email_sending_available?: boolean;
   sync_enabled?: boolean;
   sync_paused?: boolean;
   last_synced_at?: string | null;
