@@ -1,10 +1,11 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 from types import SimpleNamespace
 
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -85,6 +86,13 @@ class AdminAuditEventModel(TimestampMixin, Base):
     reason: Mapped[str] = mapped_column(Text, nullable=False)
     before: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     after: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+
+
+class GooglePlacesMonthlyUsageModel(Base):
+    __tablename__ = "google_places_monthly_usage"
+
+    month_start: Mapped[date] = mapped_column(Date, primary_key=True)
+    requests_used: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
 class AISettingsModel(TimestampMixin, Base):
