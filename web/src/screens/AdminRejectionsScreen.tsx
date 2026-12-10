@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, Search, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, ExternalLink, Search, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { ApiClient } from "../api/client";
 import type { AdminRejection, AdminRejectionState } from "../types/domain";
@@ -6,13 +6,19 @@ import { formatDate } from "../utils/format";
 
 const decisions: Record<AdminRejectionState, string> = {
   not_qualified: "Did not qualify",
-  medium_fit: "Below review minimum",
+  medium_fit: "Medium fit",
   insufficient_evidence: "Evidence incomplete",
   dismissed: "Dismissed by user",
   closed: "Business closed",
 };
 
 const decisionKey = (item: AdminRejection) => `${item.state}:${item.id}`;
+
+function decisionLabel(item: AdminRejection) {
+  if (item.state === "medium_fit" && item.review_count != null && item.minimum_reviews != null
+    && item.review_count < item.minimum_reviews) return "Below review minimum";
+  return decisions[item.state];
+}
 
 export function AdminRejectionsScreen({ api }: { api: ApiClient }) {
   const [search, setSearch] = useState("");
@@ -77,7 +83,7 @@ export function AdminRejectionsScreen({ api }: { api: ApiClient }) {
                 setSelectedKey(key);
               }}>
                 <strong>{item.business_name}</strong>
-                <span>{[decisions[item.state], item.market].filter(Boolean).join(" · ")}</span>
+                <span>{[decisionLabel(item), item.market].filter(Boolean).join(" · ")}</span>
               </button>
             </li>;
           })}
@@ -86,7 +92,7 @@ export function AdminRejectionsScreen({ api }: { api: ApiClient }) {
           {result ? "No decisions match these filters." : "Loading decisions…"}
         </p> : null}
         {result ? <footer className="admin-pagination">
-          <span>{result.total.toLocaleString()} decisions</span>
+          <span>{result.total.toLocaleString()} {result.total === 1 ? "decision" : "decisions"}</span>
           <div>
             <button type="button" aria-label="Previous page" disabled={page === 1} onClick={() => setPage(page - 1)}><ChevronLeft size={15} /></button>
             <button type="button" aria-label="Next page" disabled={page * result.page_size >= result.total} onClick={() => setPage(page + 1)}><ChevronRight size={15} /></button>
@@ -106,8 +112,9 @@ export function AdminRejectionsScreen({ api }: { api: ApiClient }) {
             </button>
           </header>
           <div className="admin-inspector-content admin-rejection-details">
+            <SavedListing item={selected} />
             <div>
-              <strong>{decisions[selected.state]}</strong>
+              <strong>{decisionLabel(selected)}</strong>
               {!selected.current ? <span>Past evaluation</span> : null}
             </div>
             <section aria-label="Recorded reason">
@@ -116,7 +123,7 @@ export function AdminRejectionsScreen({ api }: { api: ApiClient }) {
             </section>
             <dl>
               {selected.review_count != null ? <div>
-                <dt>Google reviews</dt>
+                <dt>Reviews at evaluation</dt>
                 <dd>{selected.review_count.toLocaleString()}{selected.minimum_reviews != null ? ` · minimum ${selected.minimum_reviews}` : ""}</dd>
               </div> : null}
               {selected.workspace ? <div><dt>Workspace</dt><dd>{selected.workspace}</dd></div> : null}
@@ -127,4 +134,45 @@ export function AdminRejectionsScreen({ api }: { api: ApiClient }) {
       ) : <aside className="admin-inspector is-empty" id={panelId}>Select a business to view its decision.</aside>}
     </div>
   </section>;
+}
+
+function SavedListing({ item }: { item: AdminRejection }) {
+  const place = item.google_places;
+  const reviews = [
+    place?.rating != null ? `${place.rating.toLocaleString()} stars` : null,
+    place?.review_count != null ? `${place.review_count.toLocaleString()} reviews` : null,
+  ].filter(Boolean).join(" · ");
+  const website = item.website_url && item.website_url !== place?.website_url ? item.website_url : null;
+  const address = place?.address ? null : item.address;
+  const phone = place?.phone ? null : item.phone;
+  return <>
+    <section className="admin-rejection-profile" aria-label="Saved Google Places listing">
+      <header>
+        <h3>Google Places</h3>
+        {place?.observed_at ? <small>Saved {formatDate(place.observed_at)}</small> : null}
+      </header>
+      {place ? <dl>
+        {place.name && place.name !== item.business_name ? <div><dt>Name</dt><dd>{place.name}</dd></div> : null}
+        <div><dt>Website</dt><dd>{place.website_url ? <ExternalListingLink url={place.website_url} /> : "No website in saved listing"}</dd></div>
+        {place.maps_url ? <div><dt>Google Maps</dt><dd><ExternalListingLink url={place.maps_url} label="Open listing" /></dd></div> : null}
+        {place.address ? <div><dt>Address</dt><dd>{place.address}</dd></div> : null}
+        {place.phone ? <div><dt>Phone</dt><dd>{place.phone}</dd></div> : null}
+        {place.business_status ? <div><dt>Business status</dt><dd className="admin-place-status">{place.business_status.toLowerCase().replace(/_/g, " ")}</dd></div> : null}
+        <div><dt>Google reviews</dt><dd>{reviews || "Not in saved listing"}</dd></div>
+        {place.categories.length ? <div><dt>Categories</dt><dd>{place.categories.map((category) => category.replace(/_/g, " ")).join(", ")}</dd></div> : null}
+      </dl> : <p>No Google Places result is saved for this business.</p>}
+    </section>
+    {website || address || phone ? <section className="admin-rejection-profile" aria-label="Business record">
+      <h3>Business record</h3>
+      <dl>
+        {website ? <div><dt>Website on file</dt><dd><ExternalListingLink url={website} /></dd></div> : null}
+        {address ? <div><dt>Address on file</dt><dd>{address}</dd></div> : null}
+        {phone ? <div><dt>Phone on file</dt><dd>{phone}</dd></div> : null}
+      </dl>
+    </section> : null}
+  </>;
+}
+
+function ExternalListingLink({ url, label }: { url: string; label?: string }) {
+  return <a href={url} target="_blank" rel="noreferrer">{label || url}<ExternalLink size={11} aria-hidden="true" /></a>;
 }

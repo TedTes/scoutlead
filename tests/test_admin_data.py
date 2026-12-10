@@ -14,6 +14,7 @@ from admin.schemas import (
 from admin.service import AdminDataService, _admin_match_state
 from auth.context import AuthContext
 from business_attributes.repository import BusinessAttributeRepository, BusinessAttributeValue
+from business_attributes.source_payloads import source_payload_attribute_key
 from db.models import (
     AdminAuditEventModel,
     BusinessAttributeModel,
@@ -110,6 +111,56 @@ def test_rejected_businesses_report_stored_decisions_and_no_scores():
         rows = list_rejected_businesses(session, query=None, state=None, page=1, page_size=50)["items"]
         assert {row["state"] for row in rows} == {"dismissed", "closed"}
         assert next(row for row in rows if row["state"] == "dismissed")["reason"] == dismissal.review_note
+
+
+def test_rejected_businesses_include_saved_google_places_and_website_on_file():
+    with _session_factory()() as session:
+        business, _ = _business(session)
+        business.status = "closed"
+        business.website_url = "https://painting.example/"
+        business.address = "1 Street, Toronto"
+        now = utcnow()
+        listing = {
+            "displayName": {"text": "Example Painting Ltd."}, "formattedAddress": "2 Street, Toronto",
+            "nationalPhoneNumber": "(416) 555-0100", "websiteUri": "https://painting-google.example/",
+            "googleMapsUri": "https://maps.google.com/?cid=1", "businessStatus": "CLOSED_PERMANENTLY",
+            "types": ["painter"], "rating": 4.6, "userRatingCount": 0,
+        }
+        snapshots = BusinessAttributeRepository(session)
+
+        def store(source, payload, when):
+            snapshots.upsert(business.id, BusinessAttributeValue(
+                key=source_payload_attribute_key(source), source_provider=source, observed_at=when,
+                value=business.display_name, evidence=payload,
+            ))
+
+        store("google_places_seed", {"raw": {"google_places": listing}}, now - timedelta(days=2))
+        store("openstreetmap", {"websiteUri": "https://osm.example/"}, now)
+        store("google_places", {
+            "verification_target_business_id": "another-business", "websiteUri": "https://other.example/",
+        }, now)
+        session.commit()
+
+        def rejected():
+            return list_rejected_businesses(session, query=None, state="closed", page=1, page_size=50)["items"][0]
+
+        row = rejected()
+        assert row["website_url"] == business.website_url
+        assert row["address"] == "1 Street, Toronto"
+        google = row["google_places"]
+        assert google["observed_at"].replace(tzinfo=now.tzinfo) == now - timedelta(days=2)
+        assert {key: value for key, value in google.items() if key != "observed_at"} == {
+            "name": "Example Painting Ltd.", "address": "2 Street, Toronto", "phone": "(416) 555-0100",
+            "website_url": "https://painting-google.example/", "maps_url": "https://maps.google.com/?cid=1",
+            "business_status": "CLOSED_PERMANENTLY", "categories": ["painter"], "rating": 4.6,
+            "review_count": 0,
+        }
+
+        store("google_places", {"raw": {**listing, "websiteUri": "javascript:alert(1)", "userRatingCount": 11}}, now + timedelta(seconds=1))
+        session.commit()
+        latest = rejected()["google_places"]
+        assert latest["website_url"] is None
+        assert latest["review_count"] == 11
 
 
 def _membership(session, business, niche, *, market_key="toronto"):

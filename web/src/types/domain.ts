@@ -1457,6 +1457,21 @@ export type AdminRejection = {
   business_id: string | null;
   business_name: string;
   market: string | null;
+  website_url: string | null;
+  address: string | null;
+  phone: string | null;
+  google_places: {
+    name: string | null;
+    address: string | null;
+    phone: string | null;
+    website_url: string | null;
+    maps_url: string | null;
+    business_status: string | null;
+    rating: number | null;
+    review_count: number | null;
+    categories: string[];
+    observed_at: string;
+  } | null;
   workspace: string | null;
   state: AdminRejectionState;
   reason: string | null;

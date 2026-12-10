@@ -291,6 +291,13 @@
 .admin-rejection-details dl div { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 8px; }
 .admin-rejection-details dt { color: #5c687a; }
 .admin-rejection-details dd { margin: 0; overflow-wrap: anywhere; }
+.admin-rejection-profile { display: grid; gap: 8px; padding: 12px; border: 1px solid #dbe2ea; border-radius: 6px; background: #fff; }
+.admin-rejection-profile > header { display: flex; align-items: baseline; flex-wrap: wrap; justify-content: space-between; gap: 6px 10px; }
+.admin-rejection-profile h3 { margin: 0; }
+.admin-rejection-profile small { color: #5c687a; }
+.admin-rejection-profile a { color: #176a55; }
+.admin-rejection-profile a svg { margin-left: 4px; vertical-align: middle; }
+.admin-place-status { text-transform: capitalize; }
 
 @media (max-width: 760px) {
   .admin-rejections-workspace.admin-workspace { grid-template-columns: minmax(0, 1fr); }
