@@ -11,6 +11,7 @@ from db.models import (
     LeadOutcomeModel,
     MessageModel,
     ProductModel,
+    SmsMessageModel,
     TerritoryModel,
 )
 from demo_sites.attribution import find_tracked_demo_link, touch_token
@@ -102,7 +103,9 @@ class OutcomeService:
             details={**details, **({"backfill": True} if data.backfill else {})} or None,
         )
         self.session.add(model)
-        is_activity = data.outcome in {LeadOutcome.REMINDER, LeadOutcome.DEMO_VISIT, LeadOutcome.AUTO_REPLY}
+        is_activity = data.outcome in {
+            LeadOutcome.REMINDER, LeadOutcome.DEMO_VISIT, LeadOutcome.AUTO_REPLY, LeadOutcome.SMS_OPT_OUT,
+        }
         is_current = lead.latest_outcome_at is None or _aware(occurred_at) >= _aware(lead.latest_outcome_at)
         if not is_activity and is_current:
             lead.latest_outcome = data.outcome.value
@@ -194,6 +197,22 @@ class OutcomeService:
                 matching[0].update(event)
             else:
                 timeline.append(event)
+        sms_events = {
+            (item.get("details") or {}).get("message_id"): item
+            for item in timeline if item["source"] == OutcomeSource.SMS_SEND
+        }
+        for message in self.session.scalars(select(SmsMessageModel).where(SmsMessageModel.lead_id == lead.id)):
+            if event := sms_events.get(message.id):
+                event["details"]["sms_status"] = message.status
+            else:
+                timeline.append({
+                    "id": message.id, "workspace_id": message.workspace_id, "product_id": lead.product_id,
+                    "lead_id": lead.id, "outcome": LeadOutcome.SMS_STATUS, "channel": OutcomeChannel.TEXT,
+                    "source": OutcomeSource.SMS_SEND, "occurred_at": _aware(message.created_at).isoformat(),
+                    "created_at": _aware(message.created_at).isoformat(), "updated_at": _aware(message.updated_at).isoformat(),
+                    "details": {"sender": message.sender, "recipient": message.recipient,
+                                "body": message.body, "sms_status": message.status},
+                })
         timeline.sort(key=lambda item: _aware(datetime.fromisoformat(item["occurred_at"])), reverse=True)
         attempts = {item["outcome"] for item in timeline if item["channel"] != OutcomeChannel.OTHER}
         has_reply_touch = bool(attempts & REPLYABLE)

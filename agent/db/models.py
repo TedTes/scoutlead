@@ -816,6 +816,27 @@ class LeadOutcomeModel(TimestampMixin, Base):
     details: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 
 
+class SmsMessageModel(TimestampMixin, Base):
+    __tablename__ = "sms_messages"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "request_id", name="uq_sms_workspace_request"),
+        UniqueConstraint("workspace_id", "provider", "provider_message_id", name="uq_sms_provider_message"),
+        Index("ix_sms_conversation", "workspace_id", "provider", "sender", "recipient"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), nullable=False)
+    lead_id: Mapped[str] = mapped_column(ForeignKey("leads.id", ondelete="CASCADE"), nullable=False, index=True)
+    request_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    provider_message_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    sender: Mapped[str] = mapped_column(String(16), nullable=False)
+    recipient: Mapped[str] = mapped_column(String(16), nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    requested_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+
 class ContactSuppressionModel(TimestampMixin, Base):
     __tablename__ = "contact_suppressions"
     __table_args__ = (

@@ -963,6 +963,8 @@ export type LeadOutcomeValue =
   | "reminder"
   | "demo_visit"
   | "auto_reply"
+  | "sms_opt_out"
+  | "sms_status"
   | "awaiting_reply";
 
 export type LeadOutcomeChannel =
@@ -1006,7 +1008,10 @@ export type TouchDetails = {
   visit_class?: string;
   duration_seconds?: number;
   touch_token?: string;
+  sms_status?: SmsStatus;
 };
+
+export type SmsStatus = "submitting" | "unknown" | "queued" | "sent" | "delivered" | "failed";
 
 export type TouchInput = {
   outcome: LeadOutcomeValue;

@@ -696,6 +696,17 @@ export class ApiClient {
     return this.request<import("../types/domain").OutreachStatus>(`/leads/${leadId}/follow-up`, { method: "POST", body: input });
   }
 
+  getSmsAvailability() {
+    return this.request<{ enabled: boolean; sender?: string | null }>("/sms/status");
+  }
+
+  async sendSms(leadId: string, input: {
+    request_id: string; recipient: string; body: string; consent_confirmed: true;
+  }) {
+    const resolvedId = leadId.startsWith("audience_result_") ? (await this.promoteAudienceResult(leadId)).id : leadId;
+    return this.request<{ status: import("../types/domain").SmsStatus }>(`/leads/${resolvedId}/sms`, { method: "POST", body: input });
+  }
+
   async generateLeadApproach(leadId: string) {
     const resolvedId = leadId.startsWith("audience_result_")
       ? (await this.promoteAudienceResult(leadId)).id

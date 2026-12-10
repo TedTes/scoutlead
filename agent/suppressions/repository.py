@@ -78,7 +78,7 @@ class ContactSuppressionRepository:
     def set_policy(
         self,
         *,
-        product_id: str,
+        product_id: str | None,
         workspace_id: str | None,
         identifiers: Iterable[tuple[str, str]],
         status: ContactPolicyStatus,
@@ -86,6 +86,7 @@ class ContactSuppressionRepository:
         scope: SuppressionScope,
         lead_id: str | None = None,
         source: str = "manual",
+        commit: bool = True,
     ) -> None:
         normalized_reason = " ".join((reason or "").split()) or None
         for kind, value in identifiers:
@@ -102,7 +103,10 @@ class ContactSuppressionRepository:
                 reason=normalized_reason,
                 source=source,
             )
-        self.session.commit()
+        if commit:
+            self.session.commit()
+        else:
+            self.session.flush()
 
     def clear_policy(
         self,

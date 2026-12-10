@@ -26,6 +26,8 @@ class LeadOutcome(StrEnum):
     REMINDER = "reminder"
     DEMO_VISIT = "demo_visit"
     AUTO_REPLY = "auto_reply"
+    SMS_OPT_OUT = "sms_opt_out"
+    SMS_STATUS = "sms_status"
     AWAITING_REPLY = "awaiting_reply"
 
 
@@ -42,6 +44,7 @@ class OutcomeChannel(StrEnum):
 class OutcomeSource(StrEnum):
     MANUAL = "manual"
     EMAIL_SEND = "email_send"
+    SMS_SEND = "sms_send"
     REPLY_SYNC = "reply_sync"
     UNSUBSCRIBE_LINK = "unsubscribe_link"
     BOUNCE = "bounce"
@@ -63,6 +66,7 @@ class TouchDetails(BaseModel):
     visit_class: str | None = None
     duration_seconds: float | None = None
     touch_token: str | None = None
+    sms_status: str | None = None
 
 
 class LeadOutcomeCreate(BaseModel):

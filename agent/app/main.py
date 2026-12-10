@@ -24,6 +24,7 @@ from demo_sites.routes import router as lead_demos_router
 from products.routes import router as products_router
 from shared.errors import SoutleadError
 from shared.logger import configure_logging
+from sms.routes import router as sms_router
 from territories.routes import audience_folder_router, audience_router
 from unsubscribe.routes import router as unsubscribe_router
 from workspaces.routes import router as workspaces_router
@@ -72,6 +73,7 @@ def create_app() -> FastAPI:
     app.include_router(leads_router)
     app.include_router(messages_router)
     app.include_router(outcomes_router)
+    app.include_router(sms_router)
     app.include_router(outreach_packages_router)
     app.include_router(lead_demos_router)
     app.include_router(audience_router)

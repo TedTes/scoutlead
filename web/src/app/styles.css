@@ -14294,7 +14294,7 @@ button.bulk-recipient-select:hover {
   gap: 10px;
 }
 
-.contacted-form :is(input, textarea, select),
+.contacted-form :is(input:not([type="checkbox"]), textarea, select),
 .gmail-sync-match select {
   min-width: 0;
   padding: 7px 9px;
@@ -14303,6 +14303,12 @@ button.bulk-recipient-select:hover {
   background: var(--surface, #fff);
   color: inherit;
   font: inherit;
+}
+
+.contacted-form .sms-consent {
+  grid-template-columns: auto 1fr;
+  align-items: start;
+  gap: 8px;
 }
 
 .contacted-message {

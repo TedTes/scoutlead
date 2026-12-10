@@ -7,6 +7,7 @@ import type {
   OutreachStage, OutreachStatus, TouchDetails, TouchInput,
 } from "../types/domain";
 import { Modal } from "../shared-ui";
+import { SmsSendControl, smsStatusLabels } from "./SmsSendControl";
 
 const zone = "America/Toronto";
 const day = new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" });
@@ -224,7 +225,9 @@ function ContactTimeline({ entries }: { entries: { event: LeadOutcomeRecord; lin
     <ol className="outreach-contact-timeline">
       {entries.map(({ event, linkedTouch }) => {
         const details = event.details;
-        const label = event.outcome === "demo_visit"
+        const label = details?.sms_status ? smsStatusLabels[details.sms_status]
+          : event.outcome === "sms_opt_out" ? "SMS opt-out"
+          : event.outcome === "demo_visit"
           ? details?.visit_class === "likely_automated" ? "Demo visit · likely automated" : "Demo visited"
           : event.outcome === "reminder" ? `Follow-up · ${details?.reminder_action || "scheduled"}`
           : eventLabels[event.outcome] || outreachStages.awaiting_reply;
@@ -273,6 +276,7 @@ export function ContactedOutreach({ api, lead, onChanged, demo, drafts, business
   const [lostNote, setLostNote] = useState("");
   const [activeChannel, setActiveChannel] = useState<OutreachChannel>();
   const [openDetails, setOpenDetails] = useState<"json" | "history" | "status" | "follow-up">();
+  const [smsNotice, setSmsNotice] = useState("");
   const tabId = useId();
   const moreMenu = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
@@ -284,12 +288,12 @@ export function ContactedOutreach({ api, lead, onChanged, demo, drafts, business
     return () => { alive = false; };
   }, [api, leadId]);
 
-  const update = async (send: () => Promise<OutreachStatus | void>) => {
+  const update = async (send?: () => Promise<OutreachStatus | void>) => {
     if (busy) return;
     setBusy(true);
     setError("");
     try {
-      setData(await send() || await api.getOutreachStatus(leadId));
+      setData(await send?.() || await api.getOutreachStatus(leadId));
       await onChanged?.();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not update outreach.");
@@ -391,11 +395,17 @@ export function ContactedOutreach({ api, lead, onChanged, demo, drafts, business
               {(selectedChannel === "phone" || selectedChannel === "text") && lead.contact_phone
                 ? <a href={`${selectedChannel === "text" ? "sms" : "tel"}:${lead.contact_phone}`}>{formatPhone(lead.contact_phone)}</a> : null}
               <div className="contacted-actions">
+                {selectedChannel === "text" ? <SmsSendControl api={api} leadId={leadId} recipient={lead.contact_phone}
+                  draft={drafts?.sms?.follow_up} onSent={(status) => {
+                    setSmsNotice(smsStatusLabels[status]);
+                    void update();
+                  }} /> : null}
                 <button type="button" disabled={!data} onClick={() => setPrefill({ channel: selectedChannel })}>
                   <Plus size={14} />Log {channelLabels[selectedChannel].toLowerCase()}
                 </button>
               </div>
             </header>
+            {selectedChannel === "text" && smsNotice ? <p role="status">{smsNotice}</p> : null}
             {channelEvents.length ? <ContactTimeline entries={channelEvents} /> : data ? (
               <p className="contacted-empty">No activity logged for {channelLabels[selectedChannel]}.</p>
             ) : null}

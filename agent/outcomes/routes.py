@@ -22,6 +22,7 @@ def record_lead_outcome(
 ):
     if outcome.source != OutcomeSource.MANUAL or outcome.outcome in {
         LeadOutcome.REMINDER, LeadOutcome.DEMO_VISIT, LeadOutcome.AUTO_REPLY,
+        LeadOutcome.SMS_OPT_OUT, LeadOutcome.SMS_STATUS,
     }:
         raise ValidationError("This event can only be recorded by a connected service.")
     if outcome.event_key and not outcome.event_key.startswith("manual:"):
@@ -32,7 +33,7 @@ def record_lead_outcome(
         outcome = outcome.model_copy(update={
             "details": outcome.details.model_copy(update={
                 "provider_message_id": None, "message_id": None, "thread_id": None, "rfc_message_id": None, "touch_token": None,
-                "visit_class": None, "reminder_action": None, "duration_seconds": None,
+                "visit_class": None, "reminder_action": None, "duration_seconds": None, "sms_status": None,
             }),
         })
     return OutcomeService(

@@ -36,6 +36,7 @@ import { LeadWebsiteEvaluation } from "../components/LeadWebsiteEvaluation";
 import { AICostEstimate } from "../components/AICostEstimate";
 import { ContactedOutreach, OutreachChannelTabs, OutreachTouchForm, contactDate, followUpDue, outreachStages } from "../components/ContactedOutreach";
 import { searchIntentFromRun } from "../components/SearchIntentChips";
+import { SmsSendControl, smsStatusLabels } from "../components/SmsSendControl";
 import { BusinessSelectionList, ExportBusinessesDialog, Modal, useBusinessSelection, useToast } from "../shared-ui";
 import { dedupeContacts, useAppData } from "../state/app-data";
 import type {
@@ -1775,6 +1776,14 @@ function OutreachWorkspace({
                     {saveState !== "idle" ? <em className={`is-${saveState}`}>{saveState === "saving" ? "Saving…" : saveState === "saved" ? "Saved" : "Save failed"}</em> : null}
                     {saveState === "error" ? <button className="secondary" type="button" onClick={() => setSaveState("idle")}>Retry save</button> : null}
                     {channelCopy ? <button type="button" onClick={() => void copyChannel()}>{channelCopied ? <Check size={14} /> : <Copy size={14} />}{channelCopied ? "Copied" : "Copy"}</button> : null}
+                    {channelCopy && activeGeneratedChannel === "sms" ? (
+                      <SmsSendControl api={territoryApi} leadId={leadId} recipient={contactPhone} draft={channelCopy}
+                        onSent={(status) => {
+                          const confirmed = status === "sent" || status === "delivered";
+                          showToast({ title: smsStatusLabels[status], tone: status === "failed" ? "red" : confirmed ? "green" : undefined });
+                          if (confirmed) void onMarkedContacted();
+                        }} />
+                    ) : null}
                     {demo?.status === "approved" ? (
                       <button className="secondary" type="button" disabled={dirty || generatingDemoDrafts || saveState === "saving"}
                         onClick={() => void regenerateDemoDraft()}>

@@ -1,4 +1,4 @@
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import logging
 import time
 from typing import Annotated
@@ -22,6 +22,7 @@ from auth.context import AuthContext
 from auth.repository import AuthRepository
 from db.session import Database
 from products.repository import DEFAULT_WORKSPACE_ID
+from sms.adapter import SmsAdapter
 from tools.browser import DirectHttpBrowserTool
 from tools.email import EmailTool
 from tools.google_places_budget import GooglePlacesRequestBudget
@@ -46,6 +47,7 @@ class AppServices:
     email: EmailTool
     market_geocoder: MarketGeocoder
     google_places_budget: GooglePlacesRequestBudget
+    sms_adapters: dict[str, SmsAdapter] = field(default_factory=dict)
 
 
 def create_app_services(settings: Settings) -> AppServices:
