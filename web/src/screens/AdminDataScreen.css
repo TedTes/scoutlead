@@ -239,6 +239,66 @@
 .admin-review-table td:nth-child(3) { width: 45%; white-space: pre-wrap; }
 .admin-review-table tbody tr { cursor: default; }
 
+.admin-rejections-workspace.admin-workspace {
+  grid-template-columns: minmax(220px, .78fr) minmax(0, 1.22fr);
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 340px;
+  height: min(670px, calc(100dvh - 190px));
+}
+
+.admin-rejection-list {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.admin-rejection-list button {
+  display: grid;
+  gap: 5px;
+  width: 100%;
+  padding: 11px 15px;
+  border: 0;
+  border-bottom: 1px solid #e4e7ec;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.admin-rejection-list:empty { display: none; }
+.admin-rejection-list button span { color: #5c687a; font-size: 11px; }
+.admin-rejection-list button:hover { background: #f6f8fa; }
+.admin-rejection-list button[aria-pressed="true"] { background: #eef4f2; box-shadow: inset 3px 0 #087a55; }
+.admin-rejection-list button:focus-visible { outline: 2px solid #087a55; outline-offset: -3px; }
+
+.admin-rejections-workspace .admin-pagination { flex-shrink: 0; border-top: 1px solid #e4e7ec; }
+.admin-rejection-inspector { min-height: 0; }
+.admin-rejection-inspector > header div { min-width: 0; }
+.admin-rejection-inspector > header button { flex-shrink: 0; }
+.admin-rejection-inspector > header h2 { overflow-wrap: anywhere; }
+.admin-rejection-inspector .admin-rejection-details { display: grid; align-content: start; gap: 18px; max-height: none; padding: 17px; }
+.admin-rejection-details > div { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 10px; }
+.admin-rejection-details > div span { color: #5c687a; font-size: 11px; }
+.admin-rejection-details h3 { margin: 0 0 5px; font-size: 13px; }
+.admin-rejection-details p { margin: 0; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.admin-rejection-details dl { display: grid; gap: 8px; margin: 0; }
+.admin-rejection-details dl div { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 8px; }
+.admin-rejection-details dt { color: #5c687a; }
+.admin-rejection-details dd { margin: 0; overflow-wrap: anywhere; }
+
+@media (max-width: 760px) {
+  .admin-rejections-workspace.admin-workspace { grid-template-columns: minmax(0, 1fr); }
+  .admin-rejections-workspace .admin-table-pane { border-right: 0; }
+  .admin-rejections-workspace .admin-inspector.is-empty,
+  .admin-rejections-workspace.has-selection .admin-table-pane { display: none; }
+}
+
 .admin-sms-settings {
   display: flex;
   flex-wrap: wrap;
