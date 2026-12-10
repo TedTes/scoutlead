@@ -93,6 +93,8 @@ class GooglePlacesMonthlyUsageModel(Base):
 
     month_start: Mapped[date] = mapped_column(Date, primary_key=True)
     requests_used: Mapped[int] = mapped_column(Integer, nullable=False)
+    request_day: Mapped[date | None] = mapped_column(Date, nullable=True)
+    requests_used_today: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
 
 
 class AISettingsModel(TimestampMixin, Base):
