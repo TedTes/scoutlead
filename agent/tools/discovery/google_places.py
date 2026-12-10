@@ -10,7 +10,7 @@ from canonical.normalization import normalize_business_name, normalize_phone
 from products.schemas import ProductRead
 from shared.errors import ConfigurationError
 from tools.base import ToolResult, ToolSlot, measured_tool_result
-from tools.google_places_budget import GooglePlacesMonthlyLimitReached, GooglePlacesRequestBudget
+from tools.google_places_budget import GooglePlacesRequestLimitReached, GooglePlacesRequestBudget
 from tools.search import SearchResult
 
 
@@ -221,10 +221,10 @@ class GooglePlacesDiscoveryAdapter:
                     pages_loaded[search_query] = pages_loaded.get(search_query, 0) + 1
                     if next_token:
                         continuations.append((search_query, next_token))
-            except GooglePlacesMonthlyLimitReached as exc:
+            except GooglePlacesRequestLimitReached as exc:
                 if not pages_loaded:
                     raise
-                raw["monthly_limit_resets_at"] = exc.reset_at.isoformat()
+                raw["request_limit_resets_at"] = exc.reset_at.isoformat()
             if website_policy in {"missing_or_unavailable", "weak_or_missing"}:
                 places.sort(key=self._opportunity_priority)
             return [

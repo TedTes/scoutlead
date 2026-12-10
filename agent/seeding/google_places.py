@@ -13,7 +13,7 @@ from shared.geospatial import haversine_distance_km
 from shared.utils import normalize_text, normalize_url
 from source_providers.registry import SourceProviderRegistry
 from tools.discovery.google_places import DEFAULT_GOOGLE_PLACES_ENDPOINT
-from tools.google_places_budget import GooglePlacesMonthlyLimitReached, GooglePlacesRequestBudget
+from tools.google_places_budget import GooglePlacesRequestLimitReached, GooglePlacesRequestBudget
 
 
 GOOGLE_PLACES_SEED_FIELD_MASK = ",".join(
@@ -155,7 +155,7 @@ class GooglePlacesSeedCollection:
     rows: list[BusinessSeedInput]
     requests_made: int
     queries_attempted: int
-    monthly_limit_resets_at: datetime | None = None
+    request_limit_resets_at: datetime | None = None
 
 
 class GooglePlacesSeedCollector:
@@ -223,12 +223,12 @@ class GooglePlacesSeedCollector:
                         },
                         json=payload,
                     )
-                except GooglePlacesMonthlyLimitReached as exc:
+                except GooglePlacesRequestLimitReached as exc:
                     return GooglePlacesSeedCollection(
                         rows=rows[:target_count],
                         requests_made=requests_made,
                         queries_attempted=queries_attempted,
-                        monthly_limit_resets_at=exc.reset_at,
+                        request_limit_resets_at=exc.reset_at,
                     )
                 requests_made += 1
                 pages_loaded += 1

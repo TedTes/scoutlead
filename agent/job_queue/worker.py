@@ -41,7 +41,7 @@ from outcomes.maintenance import run_outcome_maintenance
 from shared.errors import DemoBuildsPaused
 from shared.logger import configure_logging, get_logger
 from territories.scheduler import enqueue_due_territories
-from tools.google_places_budget import GooglePlacesMonthlyLimitReached
+from tools.google_places_budget import GooglePlacesRequestLimitReached
 from website_capture.playwright_provider import PlaywrightBrowserCapture
 from website_capture.service import WebsiteCaptureService
 from website_capture.storage import artifact_store_from_settings
@@ -88,7 +88,7 @@ def run_once() -> bool:
         job_payload = dict(job.payload or {})
         try:
             _execute_job(session, services, job)
-        except GooglePlacesMonthlyLimitReached as exc:
+        except GooglePlacesRequestLimitReached as exc:
             session.rollback()
             queue.defer(job_id, run_after=exc.reset_at, reason=exc.message)
             logger.info(

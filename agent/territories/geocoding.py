@@ -9,7 +9,7 @@ from shared.geospatial import coordinates_are_valid
 from shared.utils import normalize_text
 from territories.markets import market_center
 from tools.discovery.google_places import DEFAULT_GOOGLE_PLACES_ENDPOINT
-from tools.google_places_budget import GooglePlacesMonthlyLimitReached, GooglePlacesRequestBudget
+from tools.google_places_budget import GooglePlacesRequestLimitReached, GooglePlacesRequestBudget
 
 
 DEFAULT_NOMINATIM_ENDPOINT = "https://nominatim.openstreetmap.org/search"
@@ -144,7 +144,7 @@ class MarketGeocoder:
                     country_code,
                 ))
             return results
-        except GooglePlacesMonthlyLimitReached:
+        except GooglePlacesRequestLimitReached:
             return []
         except (httpx.HTTPError, TypeError, ValueError) as exc:
             logger.warning("Google market geocoding failed for %r: %s", query, exc)

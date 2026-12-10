@@ -76,8 +76,8 @@ def main(argv: list[str] | None = None) -> None:
     print(f"New rows collected: {added}")
     print(f"Queries attempted: {collection.queries_attempted}")
     print(f"Google Places requests: {collection.requests_made}")
-    if collection.monthly_limit_resets_at is not None:
-        print(f"Google Places monthly limit reached. Usage resets at {collection.monthly_limit_resets_at.isoformat()}.")
+    if collection.request_limit_resets_at is not None:
+        print(f"Google Places request limit reached. Usage resets at {collection.request_limit_resets_at.isoformat()}.")
     elif len(collection.rows) < args.target_count:
         print(
             "Target not reached. Increase --max-requests, broaden --city/--query, "

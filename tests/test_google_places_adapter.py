@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 import pytest
 
 from campaign_sources.schemas import (
@@ -170,9 +172,9 @@ def test_google_places_adapter_rejects_intersections_and_transit_entities(
     assert [result.title for result in results] == ["Independent Painting Co."]
 
 
-@pytest.mark.parametrize("monthly_limit, expected_places", [(1, 20), (2, 25)])
+@pytest.mark.parametrize("daily_limit, expected_places", [(1, 20), (2, 25)])
 def test_google_places_adapter_paginates_up_to_source_limit(
-    monkeypatch, places_budget, monthly_limit, expected_places,
+    monkeypatch, places_budget, daily_limit, expected_places,
 ) -> None:
     calls = []
 
@@ -220,7 +222,11 @@ def test_google_places_adapter_paginates_up_to_source_limit(
         updated_at="2026-08-20T00:00:00Z",
     )
 
-    budget = GooglePlacesRequestBudget(places_budget.engine, limit=monthly_limit)
+    monkeypatch.setattr(
+        "tools.google_places_budget.utcnow",
+        lambda: datetime(2026, 12, 9, 20, tzinfo=timezone.utc),
+    )
+    budget = GooglePlacesRequestBudget(places_budget.engine, limit=daily_limit * 31)
     result = GooglePlacesDiscoveryAdapter(api_key="test-key", request_budget=budget).run(
         source,
         {
@@ -231,9 +237,9 @@ def test_google_places_adapter_paginates_up_to_source_limit(
 
     assert len(result.data) == expected_places
     assert calls[0]["pageSize"] == 20
-    assert len(calls) == monthly_limit
-    if monthly_limit == 1:
-        assert result.raw["monthly_limit_resets_at"]
+    assert len(calls) == daily_limit
+    if daily_limit == 1:
+        assert result.raw["request_limit_resets_at"]
     else:
         assert calls[1]["pageSize"] == 5
         assert calls[1]["pageToken"] == "page-2"
