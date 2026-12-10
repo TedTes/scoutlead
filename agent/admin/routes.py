@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Query, Response
+from pydantic import BaseModel
 
 from admin.schemas import (
     AdminBulkDeleteRequest,
@@ -26,6 +27,7 @@ from outreach_packages.schemas import (
     PlaybookAdminStateChange,
     PlaybookAdminUpdate,
 )
+from sms.settings import sms_sending_paused
 
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -39,6 +41,21 @@ def read_ai_settings(auth: AdminAuth, control: AIControls):
 @router.put("/ai-settings")
 def update_ai_settings(data: AISettingsUpdate, auth: AdminAuth, control: AIControls):
     return control.save(data)
+
+
+class SmsSettingsUpdate(BaseModel):
+    sending_paused: bool
+
+
+@router.get("/sms-settings", response_model=SmsSettingsUpdate)
+def read_sms_settings(session: DbSession, auth: AdminAuth):
+    return SmsSettingsUpdate(sending_paused=sms_sending_paused(session))
+
+
+@router.put("/sms-settings", response_model=SmsSettingsUpdate)
+def update_sms_settings(data: SmsSettingsUpdate, session: DbSession, auth: AdminAuth):
+    _service(session, auth).update_sms_pause(data.sending_paused)
+    return data
 
 
 def _service(session: DbSession, auth: AdminAuth) -> AdminDataService:

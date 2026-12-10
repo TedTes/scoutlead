@@ -816,6 +816,13 @@ class LeadOutcomeModel(TimestampMixin, Base):
     details: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
 
 
+class SmsSettingsModel(TimestampMixin, Base):
+    __tablename__ = "sms_settings"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    sending_paused: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())
+
+
 class SmsMessageModel(TimestampMixin, Base):
     __tablename__ = "sms_messages"
     __table_args__ = (

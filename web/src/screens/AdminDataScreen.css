@@ -342,3 +342,18 @@
   background: #f4f6f8 !important;
   color: #667085 !important;
 }
+
+.admin-sms-settings {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--admin-border, #dbe2ea);
+  border-radius: 7px;
+  background: #fff;
+}
+
+.admin-sms-settings > div:first-child { display: grid; gap: 4px; }
+.admin-sms-settings [role="status"] { color: #5c687a; }

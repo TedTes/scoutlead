@@ -82,6 +82,7 @@ export function AdminOutreachPlaybooksScreen({ api }: { api: ApiClient }) {
         </div>
         <button className="admin-icon-button" title="Refresh" type="button" onClick={() => void load()}><RefreshCw size={14} /></button>
       </header>
+      <SmsSendingSettings api={api} />
       {error ? <div className="admin-error">{error}</div> : null}
       <div className="admin-workspace admin-playbook-workspace">
         <div className="admin-table-pane">
@@ -104,6 +105,48 @@ export function AdminOutreachPlaybooksScreen({ api }: { api: ApiClient }) {
       </div>
     </section>
   );
+}
+
+function SmsSendingSettings({ api }: { api: ApiClient }) {
+  const [paused, setPaused] = useState<boolean>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    void api.getAdminSmsSettings().then((result) => {
+      if (active) setPaused(result.sending_paused);
+    }).catch((cause) => {
+      if (active) setError(cause instanceof Error ? cause.message : "Could not load SMS settings.");
+    });
+    return () => { active = false; };
+  }, [api]);
+
+  const toggle = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const result = await api.setAdminSmsPaused(!paused);
+      setPaused(result.sending_paused);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not update SMS settings.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return <section className="admin-sms-settings" aria-label="Outbound SMS controls">
+    <div>
+      <strong>Outbound SMS</strong>
+      <span role="status">{paused === undefined ? "Loading…" : paused ? "Paused across all workspaces" : "Allowed for connected workspaces"}</span>
+      {error ? <p role="alert">{error}</p> : null}
+    </div>
+    <div className="admin-header-actions">
+      <button type="button" disabled={paused === undefined || busy} onClick={() => void toggle()}>
+        {paused ? "Resume sending" : "Pause sending"}
+      </button>
+    </div>
+  </section>;
 }
 
 function Metric({ label, value }: { label: string; value: number }) {

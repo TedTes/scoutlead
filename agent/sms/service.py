@@ -17,6 +17,7 @@ from outcomes.service import OutcomeService
 from shared.errors import ConflictError, NotFoundError, ValidationError
 from shared.utils import new_id, utcnow
 from sms.adapter import IncomingSms, SmsAdapter, SmsDelivery, SmsRejected, SmsSubmission, SmsSubmissionUncertain
+from sms.settings import sms_sending_paused
 from suppressions.repository import ContactSuppressionRepository
 
 
@@ -99,6 +100,9 @@ class SmsService:
             if (existing.lead_id, existing.recipient, existing.body) != (lead_id, recipient, data.body):
                 raise ConflictError("That SMS request has already been used for a different message.")
             return existing
+
+        if sms_sending_paused(self.session, for_send=True):
+            raise ConflictError("Outbound SMS is paused by an administrator.")
 
         lead = self.session.scalar(select(LeadModel).join(ProductModel).where(
             LeadModel.id == lead_id, ProductModel.workspace_id == self.workspace_id,

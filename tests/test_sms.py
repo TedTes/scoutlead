@@ -2,14 +2,14 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 import app.main
 from app.config import Settings
 from app.dependencies import create_app_services
-from db.models import LeadModel
+from db.models import AdminAuditEventModel, LeadModel
 from db.session import create_database
 from products.repository import DEFAULT_WORKSPACE_ID, ProductRepository
 from products.schemas import ProductCreate, QualificationCriterion
@@ -168,3 +168,32 @@ def test_shared_phone_does_not_assign_reply_to_the_wrong_lead(sms_api):
     for target in (lead_id, other_lead.id):
         events = client.get(f"/leads/{target}/outreach-status").json()["timeline"]
         assert all(event["outcome"] != "replied" for event in events)
+
+
+def test_admin_pause_blocks_new_sends_and_keeps_existing_callbacks(sms_api):
+    client, services, lead_id = sms_api
+    adapter = TestSmsAdapter()
+    services.sms_adapters[DEFAULT_WORKSPACE_ID] = adapter
+    path = f"/leads/{lead_id}/sms"
+    request = sms_request()
+    assert client.get("/admin/sms-settings").json() == {"sending_paused": False}
+    assert client.post(path, json=request).json()["status"] == "queued"
+    response = client.put("/admin/sms-settings", json={"sending_paused": True})
+    assert response.json() == {"sending_paused": True}
+    assert client.get("/sms/status").json()["enabled"] is False
+    assert client.post(path, json=sms_request()).status_code == 409
+    assert client.post(path, json=request).json()["status"] == "queued"
+    assert len(adapter.submissions) == 1
+
+    webhook = adapter.submissions[0].callback_url.removeprefix("https://api.example.test")
+    adapter.event = SmsDelivery("provider-1", "delivered")
+    assert client.post(webhook, headers={"x-test-signature": "valid"}).status_code == 204
+    assert client.post(path, json=request).json()["status"] == "delivered"
+    assert client.put("/admin/sms-settings", json={"sending_paused": False}).status_code == 200
+    assert client.get("/sms/status").json()["enabled"] is True
+    assert client.post(path, json=sms_request()).json()["status"] == "queued"
+    with services.db.session_factory() as session:
+        events = list(session.scalars(select(AdminAuditEventModel).where(
+            AdminAuditEventModel.entity_type == "sms_settings",
+        ).order_by(AdminAuditEventModel.created_at)))
+        assert [event.action for event in events] == ["pause", "resume"]

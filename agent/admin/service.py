@@ -49,6 +49,7 @@ from shared.errors import ConflictError, NotFoundError, ValidationError
 from shared.utils import new_id, normalize_url, utcnow
 from seeding.batches import active_membership_condition
 from signal_definitions.repository import SignalDefinitionRepository
+from sms.settings import set_sms_sending_paused
 from source_items.repository import SourceItemRepository, source_item_content_hash
 from source_items.schemas import (
     SourceItemCreate,
@@ -116,6 +117,15 @@ class AdminDataService:
     def __init__(self, session: Session, auth: AuthContext) -> None:
         self.session = session
         self.auth = auth
+
+    def update_sms_pause(self, paused: bool) -> None:
+        previous = set_sms_sending_paused(self.session, paused)
+        if previous != paused:
+            self._audit(
+                "pause" if paused else "resume", "outbound", "Admin changed outbound SMS availability.",
+                {"sending_paused": previous}, {"sending_paused": paused}, entity_type="sms_settings",
+            )
+        self.session.commit()
 
     def list_signal_definitions(self, *, status: str | None = None) -> list[dict[str, Any]]:
         if status and status not in {"draft", "active", "inactive"}:

@@ -77,6 +77,16 @@ export class ApiClient {
     return this.request<AdminOverview>("/admin/businesses/overview");
   }
 
+  getAdminSmsSettings() {
+    return this.request<{ sending_paused: boolean }>("/admin/sms-settings");
+  }
+
+  setAdminSmsPaused(paused: boolean) {
+    return this.request<{ sending_paused: boolean }>("/admin/sms-settings", {
+      method: "PUT", body: { sending_paused: paused },
+    });
+  }
+
   getAdminBusinesses(params: Record<string, string | number | undefined>) {
     const query = new URLSearchParams();
     Object.entries(params).forEach(([key, value]) => {

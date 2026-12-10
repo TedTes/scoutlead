@@ -8,6 +8,7 @@ from app.dependencies import AppServices, CurrentAuth, CurrentWorkspaceId, DbSes
 from shared.errors import ConfigurationError, NotFoundError
 from sms.adapter import IncomingSms, InvalidSmsWebhook, SmsDelivery
 from sms.service import SmsMessageRead, SmsSendInput, SmsService, sms_callback_url
+from sms.settings import sms_sending_paused
 
 
 router = APIRouter(tags=["sms"])
@@ -21,9 +22,9 @@ class SmsAvailability:
 
 
 @router.get("/sms/status", response_model=SmsAvailability)
-def sms_status(workspace_id: CurrentWorkspaceId, services: Services) -> SmsAvailability:
+def sms_status(workspace_id: CurrentWorkspaceId, services: Services, session: DbSession) -> SmsAvailability:
     adapter = services.sms_adapters.get(workspace_id)
-    if adapter and services.settings.public_api_base:
+    if adapter and services.settings.public_api_base and not sms_sending_paused(session):
         return SmsAvailability(enabled=True, sender=adapter.sender)
     return SmsAvailability(enabled=False)
 
