@@ -33,6 +33,7 @@ import { createPortal } from "react-dom";
 import type { ApiClient } from "../api/client";
 import { AudienceProfileScreen } from "./AudienceProfileScreen";
 import { LeadWebsiteEvaluation } from "../components/LeadWebsiteEvaluation";
+import { LeadDemoPanel } from "../components/LeadDemoPanel";
 import { AICostEstimate } from "../components/AICostEstimate";
 import { ContactedOutreach, OutreachChannelTabs, OutreachTouchForm, contactDate, followUpDue, outreachStages } from "../components/ContactedOutreach";
 import { searchIntentFromRun } from "../components/SearchIntentChips";
@@ -1450,6 +1451,7 @@ function OutreachWorkspace({
   const { territoryApi, gmailConnectionStatus } = useAppData();
   const leadId = contact.outreach_lead_id || contact.id;
   const [demo, setDemo] = useState<LeadDemo | null>(null);
+  const [demoOpen, setDemoOpen] = useState(false);
   const [generatingDemoDrafts, setGeneratingDemoDrafts] = useState(false);
   const [demoGenerationError, setDemoGenerationError] = useState("");
   const [generatingFollowUp, setGeneratingFollowUp] = useState<FollowUpDraftChannel | null>(null);
@@ -1742,6 +1744,11 @@ function OutreachWorkspace({
             </div>
           </div>
           <div className="outreach-header-actions">
+            {!isContactedHistory && demo?.enabled ? (
+              <button aria-label="Manage demo" title="Manage demo" type="button" onClick={() => setDemoOpen(true)}>
+                <Globe size={15} />
+              </button>
+            ) : null}
             {googleProfileUrl ? <a
               className="outreach-google-profile"
               href={googleProfileUrl}
@@ -1755,6 +1762,13 @@ function OutreachWorkspace({
             <button aria-label="Close outreach" title="Close" type="button" onClick={closeWorkspace}><X size={17} /></button>
           </div>
         </header>
+
+        {demoOpen && demo?.enabled ? createPortal(
+          <Modal title="Demo" onClose={() => setDemoOpen(false)}>
+            <LeadDemoPanel api={territoryApi} leadId={leadId} demo={demo} onChange={setDemo} />
+          </Modal>,
+          document.body,
+        ) : null}
 
         {markFormOpen ? <OutreachTouchForm
           mode="mark"

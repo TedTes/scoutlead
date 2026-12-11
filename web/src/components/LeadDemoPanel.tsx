@@ -1,46 +1,25 @@
 import { ExternalLink, RotateCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { ApiClient } from "../api/client";
-import type { DemoVisit, LeadDemo, OutreachDraftChannel, OutreachTemplate, VettingReview } from "../types/domain";
+import type { DemoVisit, LeadDemo, VettingReview } from "../types/domain";
 import { AICostEstimate } from "./AICostEstimate";
 
-const channelOptions: { value: OutreachDraftChannel; label: string }[] = [
-  { value: "sms", label: "Text" },
-  { value: "email", label: "Email" },
-  { value: "instagram", label: "Instagram" },
-  { value: "call", label: "Call notes" },
-];
-
 export function LeadDemoPanel({
-  api, leadId, demo, onChange, onGenerate, blocked, generating, generationError,
+  api, leadId, demo, onChange,
 }: {
   api: ApiClient;
   leadId: string;
   demo: LeadDemo;
   onChange: (value: LeadDemo) => void;
-  onGenerate: (channels: OutreachDraftChannel[], templateId: string | null) => Promise<void>;
-  blocked: boolean;
-  generating: boolean;
-  generationError: string;
 }) {
   const [url, setUrl] = useState("");
   const [features, setFeatures] = useState("");
   const [attaching, setAttaching] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [templates, setTemplates] = useState<OutreachTemplate[]>([]);
-  const [templateId, setTemplateId] = useState("");
-  const [channels, setChannels] = useState<OutreachDraftChannel[]>([]);
+  const [emailLink, setEmailLink] = useState("");
+  const [copiedLink, setCopiedLink] = useState(false);
   const running = demo.status === "queued" || demo.status === "building";
-
-  useEffect(() => {
-    if (demo.status !== "approved") return;
-    let current = true;
-    void api.listOutreachTemplates()
-      .then((rows) => { if (current) setTemplates(rows); })
-      .catch(() => { if (current) setError("Saved templates could not be loaded."); });
-    return () => { current = false; };
-  }, [api, demo.status]);
 
   useEffect(() => {
     if (!running) return;
@@ -62,6 +41,23 @@ export function LeadDemoPanel({
     try {
       onChange(await action());
       setAttaching(false);
+      setEmailLink("");
+      setCopiedLink(false);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copyEmailLink = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const url = emailLink || (await api.createDemoTrackingLink(leadId, "email")).url;
+      setEmailLink(url);
+      await navigator.clipboard.writeText(url);
+      setCopiedLink(true);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally {
@@ -106,33 +102,16 @@ export function LeadDemoPanel({
           ) : null}
           {error ? <p className="outreach-generation-error" role="alert">{error}</p> : null}
         </div>
-        {demo.status === "approved" && !attaching ? (
+        {demo.status === "approved" && !attaching && demo.tracking_available ? (
           <div className="lead-demo-body lead-demo-fields">
-            <label><span>Message template</span>
-              <select value={templateId} onChange={(event) => setTemplateId(event.target.value)}>
-                <option value="">Current message structure</option>
-                {templates.map((template) => <option key={template.id} value={template.id}>{template.name}</option>)}
-              </select>
-            </label>
-            <div className="lead-demo-actions" aria-label="Message channels">
-              {channelOptions.map(({ value, label }) => (
-                <label key={value} className="lead-demo-channel">
-                  <input type="checkbox" checked={channels.includes(value)} disabled={generating}
-                    onChange={() => setChannels((current) => current.includes(value)
-                      ? current.filter((item) => item !== value)
-                      : [...current, value])} />
-                  {label}
-                </label>
-              ))}
-            </div>
-            <button type="button" disabled={blocked || busy || generating || !channels.length}
-              onClick={() => void onGenerate(channels, templateId || null)}>
-              {generating ? "Generating…" : "Generate drafts"}
+            {emailLink ? <label><span>Tracked email link</span><input readOnly value={emailLink} /></label> : null}
+            <button type="button" disabled={busy} onClick={() => void copyEmailLink()}>
+              {copiedLink ? "Copied" : "Copy tracked email link"}
             </button>
-            <AICostEstimate api={api} workflow="outreach" />
-            {generationError ? <p className="outreach-generation-error" role="alert">{generationError}</p> : null}
           </div>
         ) : null}
+        {demo.status === "approved" && !attaching && !demo.tracking_available
+          ? <div className="lead-demo-body"><p>Visit tracking is unavailable for this demo.</p></div> : null}
       </section>
     </div>
   );
