@@ -8,6 +8,7 @@ from business_index.eligibility import lead_eligible_business_conditions
 from canonical.business_entity import GOOGLE_PLACES_SOURCES
 from db.models import BusinessAttributeModel, BusinessModel, LeadEvaluationModel, QueueJobModel
 from leads.assessment import MIN_GOOGLE_REVIEWS, POLICY_VERSION
+from leads.opportunity import OPPORTUNITY_SORT_VERSION, make_opportunity_key
 from shared.utils import utcnow
 
 
@@ -77,7 +78,7 @@ def save_evaluation(
     current.website_url = website_url
     current.verdict = review["verdict"]
     current.rubric_version = review["policy_version"]
-    current.review = review
+    update_evaluation_review(current, review)
     now = utcnow()
     current.expires_at = now + timedelta(days=1 if review["verdict"] == "insufficient_evidence" else 30)
     if review["verdict"] == "qualified":
@@ -88,3 +89,9 @@ def save_evaluation(
             if item["key"] in required_keys and item.get("expires_at")
         ]
         current.expires_at = min([current.expires_at, *expirations])
+
+
+def update_evaluation_review(current: LeadEvaluationModel, review: dict) -> None:
+    current.review = review
+    current.opportunity_key = make_opportunity_key(review, stored_url=current.website_url)
+    current.opportunity_sort_version = OPPORTUNITY_SORT_VERSION

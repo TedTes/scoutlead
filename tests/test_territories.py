@@ -29,6 +29,7 @@ from db.models import (
     BusinessNicheMembershipModel,
     AudienceResultModel,
     CampaignModel,
+    ContactModel,
     LeadModel,
     LeadEvaluationModel,
     LeadOutcomeModel,
@@ -75,6 +76,8 @@ from website_capture.contracts import ViewportCapture, WebsiteCaptureResult
 from leads.workspace import WorkspaceLeadService
 from leads.evaluation_scheduler import enqueue_lead_evaluations, enqueue_searches_with_new_evaluations
 from leads.assessment import POLICY_VERSION
+from leads.evaluated import update_evaluation_review
+from leads.opportunity import OPPORTUNITY_FINDING_ORDER, OPPORTUNITY_SORT_VERSION
 from leads.schemas import (
     AgentFitStatus,
     ContactPolicyStatus,
@@ -94,6 +97,8 @@ from territories.folders import AudienceFolderService
 from territories.schemas import AudienceFolderCreate
 from territories.coordinate_backfill import CoordinateBackfillService
 from territories.geocoding import GeocodedMarket, MarketGeocoder
+from suppressions.repository import ContactSuppressionRepository
+from website_scoring.findings import build_checks, check_result
 
 
 def test_resolve_existing_niche_is_read_only() -> None:
@@ -3381,6 +3386,105 @@ def test_workspace_lead_read_model_returns_counts_and_one_page() -> None:
         assert page.evaluations == {}
 
 
+def test_inbox_opportunity_sort_uses_live_contacts_and_orders_before_pagination() -> None:
+    with _session_factory()() as session:
+        workspace = "workspace:first"
+        offer = _offer(session, workspace_id=workspace)
+        campaign = CampaignRepository(session, workspace_id=workspace).create(
+            CampaignCreate(product_id=offer.id, name="Ranked leads", max_leads=10)
+        )
+        leads = LeadRepository(session, workspace_id=workspace)
+        now = utcnow()
+        cases = (
+            ("Mixed findings", "a", "team@a.example", {"C2": "No quote form", "C1": "Plain-text number"}, 2),
+            ("Quote form only", "b", "team@b.example", {"C2": "No quote form"}, 1),
+            ("Email suppressed", "c", "team@c.example", {"C2": "No quote form", "C1": "Plain-text number",
+                                                        "C3": "No clear action"}, 0),
+            ("No public website", "d", "team@d.example", {}, 0),
+            ("Website form only", "e", None, {"T4": "No named testimonials"}, 0),
+        )
+        seeded = []
+        for name, slug, email, findings, age in cases:
+            website_url = f"https://{slug}.example/" if findings else None
+            lead = leads.create_from_seed(
+                campaign.id, offer.id, LeadSeedInput(
+                    company_name=name, source="google_places", geography="Toronto",
+                    website_url=website_url, contact_email=email,
+                    raw={
+                        "id": f"places/{slug}", "businessStatus": "OPERATIONAL",
+                        "displayName": {"text": name}, "websiteUri": website_url,
+                    },
+                ),
+            )
+            _store_google_reviews(session, lead.business_id, 24)
+            business = session.get(BusinessModel, lead.business_id)
+            assert bool(business.website_url) == bool(website_url)
+            review = {
+                "verdict": "qualified", "policy_version": POLICY_VERSION, "website_url": business.website_url,
+                "assessment": {"website_state": "findings" if findings else "missing"},
+                "evidence": [{"key": "website_status", "value": "present" if findings else "missing"}],
+            }
+            if findings:
+                review["website_checks"] = build_checks({
+                    key: check_result("fail", observation, source="code") for key, observation in findings.items()
+                })
+            evaluation = LeadEvaluationModel(
+                workspace_id=workspace, business_id=lead.business_id, job_id=f"job-{slug}",
+                website_url=business.website_url, verdict="qualified", rubric_version=POLICY_VERSION,
+                expires_at=now + timedelta(days=1), updated_at=now - timedelta(days=age),
+            )
+            update_evaluation_review(evaluation, review)
+            session.add(evaluation)
+            seeded.append(lead)
+        session.commit()
+        mixed, quote, suppressed, missing, form = seeded
+        ContactSuppressionRepository(session).set_policy(
+            workspace_id=workspace, product_id=offer.id, identifiers=[("email", suppressed.contact_email)],
+            status=ContactPolicyStatus.SUPPRESSED, reason=None, scope=SuppressionScope.WORKSPACE,
+        )
+        BusinessAttributeRepository(session).upsert(
+            form.business_id,
+            BusinessAttributeValue(
+                key="contact_form_url", value="https://e.example/contact", source_provider="test",
+                evidence_hash="b" * 64, confidence=95, observed_at=now, expires_at=now + timedelta(days=1),
+            ),
+            commit=True,
+        )
+        inbox = WorkspaceLeadService(session, workspace_id=workspace)
+        first = inbox.page(sort="opportunity", limit=1, include_evaluations=True)
+        assert first.total == 5
+        assert [item.company_name for item in first.items] == ["Mixed findings"]
+        assert set(first.opportunities) == set(first.evaluations) == {mixed.business_id}
+        assert [finding.id for finding in first.opportunities[mixed.business_id].reasons] == ["C2", "C1"]
+        second = inbox.page(sort="opportunity", limit=4, offset=1)
+        assert [item.id for item in second.items] == [quote.id, form.id, missing.id, suppressed.id]
+        assert second.evaluations == {}
+        assert second.opportunities[form.business_id].contactable is True
+        assert second.opportunities[suppressed.business_id].contactable is False
+        assert second.opportunities[missing.business_id].reasons[0].id == "website-status"
+        assert [item.id for item in inbox.page(website="no_website").items] == [missing.id]
+        assert inbox.page(website="has_website").total == 4
+        assert inbox.page(website="no_website").counts.leads == 5
+
+        # Current contact changes affect ordering immediately without re-evaluating the website.
+        contact = session.get(ContactModel, mixed.contact_id)
+        contact.verification_status = "invalid"
+        session.commit()
+        assert inbox.page(sort="opportunity", limit=1).items[0].id == quote.id
+
+        # A row written during rollout can be ranked from saved findings under the current version.
+        evaluation = session.get(LeadEvaluationModel, (workspace, quote.business_id))
+        evaluation.opportunity_key = "0"
+        evaluation.opportunity_sort_version = OPPORTUNITY_SORT_VERSION - 1
+        session.commit()
+        assert inbox.page(sort="opportunity", limit=1).items[0].id == quote.id
+
+        business = session.get(BusinessModel, mixed.business_id)
+        business.phone = "+14165550116"
+        session.commit()
+        assert inbox.page(sort="opportunity", limit=1).items[0].id == mixed.id
+
+
 def test_background_evaluation_gates_saved_searches_and_inbox() -> None:
     with _session_factory()() as session:
         workspace = "workspace:first"
@@ -3862,6 +3966,9 @@ def test_evaluation_judges_from_findings_and_rereviews_after_corrections(monkeyp
         assert t8["override"] == {"value": "fail", "evidence": "All six are iStock images.", "by": "user_1",
                                   "at": t8["override"]["at"]}
         assert corrected["verdict_stale"] is True and corrected["verdict"] == "insufficient_evidence"
+        evaluation = session.get(LeadEvaluationModel, (workspace, lead.business_id))
+        assert evaluation.opportunity_sort_version == OPPORTUNITY_SORT_VERSION
+        assert evaluation.opportunity_key[OPPORTUNITY_FINDING_ORDER.index("T8")] == "1"
 
         estimate = service.rejudge_estimate(RejudgeRequest(key=key), ai)
         assert estimate["estimated_micros"] == 0

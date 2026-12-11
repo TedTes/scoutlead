@@ -17,7 +17,13 @@ from leads.evaluation import (
     RejudgeStart,
 )
 from leads.schemas import LeadContactPolicyUpdate, LeadRead, LeadUpdate
-from leads.workspace import WorkspaceLeadPage, WorkspaceLeadService, WorkspaceLeadView
+from leads.workspace import (
+    WorkspaceLeadPage,
+    WorkspaceLeadService,
+    WorkspaceLeadSort,
+    WorkspaceLeadView,
+    WorkspaceLeadWebsiteFilter,
+)
 from leads.service import LeadQualificationService
 from outcomes.schemas import LeadOutcome, LeadOutcomeCreate, OutcomeSource
 from outcomes.service import OutcomeService
@@ -57,12 +63,19 @@ def list_workspace_leads(
     outreach_stage: str | None = Query(default=None, max_length=24),
     sort_due: bool = False,
     include_evaluations: bool = False,
+    sort: Annotated[
+        WorkspaceLeadSort, Query(description="Inbox ordering. Opportunity sorts all eligible leads before pagination."),
+    ] = "recent",
+    website: Annotated[
+        WorkspaceLeadWebsiteFilter, Query(description="Inbox website filter. No website requires a confirmed finding."),
+    ] = "all",
 ):
     return WorkspaceLeadService(
         session,
         workspace_id=auth.workspace_id or "workspace_default",
     ).page(view=view, limit=limit, offset=offset, search=search, follow_up=follow_up,
-           outreach_stage=outreach_stage, sort_due=sort_due, include_evaluations=include_evaluations)
+           outreach_stage=outreach_stage, sort_due=sort_due, include_evaluations=include_evaluations,
+           sort=sort, website=website)
 
 
 @router.post("/leads/evaluations/estimate")

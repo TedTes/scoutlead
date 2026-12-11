@@ -1,18 +1,23 @@
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Literal
+from urllib.parse import urlsplit
 
-from sqlalchemy import func, or_, select
-from sqlalchemy.orm import Session, load_only
+from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy.orm import Session, aliased, load_only
 from pydantic import BaseModel, Field
 
 from audience_runs.schemas import AudienceLeadRead
 from audience_runs.service import AudienceRunService
+from business_attributes.eligibility import DEFAULT_MINIMUM_FACT_CONFIDENCE, eligible_fact_condition
 from db.models import (
     AudienceResultModel,
+    BusinessAttributeModel,
     BusinessModel,
+    ContactModel,
     ContactSuppressionModel,
     LeadEvaluationModel,
     LeadModel,
@@ -21,14 +26,24 @@ from db.models import (
     TerritoryModel,
 )
 from leads.assessment import normalize_review
-from leads.schemas import LeadRead, WorkspaceLeadCounts
 from leads.evaluated import current_evaluation_conditions, reviewable_business_ids
+from leads.opportunity import (
+    EMPTY_OPPORTUNITY_KEY,
+    OPPORTUNITY_SORT_VERSION,
+    make_opportunity_key,
+    opportunity_findings,
+)
+from leads.schemas import ContactVerificationStatus, LeadRead, WorkspaceLeadCounts
 from outcomes.follow_ups import OUTREACH_ZONE, REPLYABLE, display_stage
 from outcomes.policy import CONTACT_ATTEMPT_OUTCOMES
 from shared.utils import utcnow
+from suppressions.repository import SUPPRESSED_STATUSES, normalize_domain, normalize_email, normalize_phone
+from tools.verify import EMAIL_RE
 
 
 WorkspaceLeadView = Literal["inbox", "shortlisted", "contacted", "dismissed", "this_week", "all"]
+WorkspaceLeadSort = Literal["recent", "opportunity"]
+WorkspaceLeadWebsiteFilter = Literal["all", "has_website", "no_website"]
 
 
 def _datetime_key(value: datetime) -> datetime:
@@ -46,6 +61,12 @@ class LeadWebsiteSummary(BaseModel):
     website_detail: str
 
 
+class LeadOpportunitySummary(BaseModel):
+    contactable: bool
+    website: Literal["has_website", "no_website"] | None
+    reasons: list[LeadWebsiteFinding]
+
+
 class WorkspaceLeadPage(BaseModel):
     items: list[LeadRead | AudienceLeadRead]
     total: int
@@ -54,6 +75,7 @@ class WorkspaceLeadPage(BaseModel):
     counts: WorkspaceLeadCounts
     follow_ups_due: int = 0
     evaluations: dict[str, LeadWebsiteSummary] = Field(default_factory=dict)
+    opportunities: dict[str, LeadOpportunitySummary] = Field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +83,7 @@ class _Candidate:
     kind: Literal["lead", "audience_result"]
     model_id: str
     key: str
+    product_id: str
     audience_result_id: str | None
     review_status: str
     shortlisted_at: datetime | None
@@ -71,6 +94,12 @@ class _Candidate:
     searchable: str
     outreach_stage: str | None = None
     due_at: datetime | None = None
+    contact_email: str | None = None
+    email_status: str | None = None
+
+    @property
+    def business_id(self) -> str:
+        return self.key.removeprefix("business:") if self.key.startswith("business:") else ""
 
     @property
     def dismissed(self) -> bool:
@@ -84,6 +113,16 @@ class _Candidate:
             int(self.kind == "audience_result"),
             self.updated_at.timestamp(),
         )
+
+
+@dataclass(frozen=True, slots=True)
+class _Opportunity:
+    key: str
+    evaluated_at: datetime
+    website: Literal["has_website", "no_website"] | None
+    domain: str | None
+    phone: str | None
+    contact_form: str | None
 
 
 class WorkspaceLeadService:
@@ -133,6 +172,8 @@ class WorkspaceLeadService:
         outreach_stage: str | None = None,
         sort_due: bool = False,
         include_evaluations: bool = False,
+        sort: WorkspaceLeadSort = "recent",
+        website: WorkspaceLeadWebsiteFilter = "all",
     ) -> WorkspaceLeadPage:
         canonical = self._visible_candidates()
         filtered = self._filter(canonical, view, search)
@@ -145,11 +186,30 @@ class WorkspaceLeadService:
                 filtered = [item for item in filtered if is_due(item)]
             if outreach_stage:
                 filtered = [item for item in filtered if (item.outreach_stage or "awaiting_reply") == outreach_stage]
-        filtered.sort(key=lambda item: (item.updated_at, item.model_id), reverse=True)
+        by_opportunity = view == "inbox" and sort == "opportunity"
+        opportunity_rows = (
+            self._opportunity_rows(filtered) if view == "inbox" and (by_opportunity or website != "all") else {}
+        )
+        if view == "inbox" and website != "all":
+            filtered = [
+                item for item in filtered
+                if (row := opportunity_rows.get(item.business_id)) and row.website == website
+            ]
+        contactable: set[str] = set()
+        if by_opportunity:
+            contactable = self._contactable_candidates(filtered, opportunity_rows)
+            filtered.sort(key=lambda item: item.model_id)
+            filtered.sort(
+                key=lambda item: self._opportunity_order(item, opportunity_rows, contactable),
+                reverse=True,
+            )
+        else:
+            filtered.sort(key=lambda item: (item.updated_at, item.model_id), reverse=True)
         if view == "contacted" and (sort_due or follow_up):
             filtered.sort(key=lambda item: _datetime_key(item.due_at) if item.due_at else datetime.max.replace(tzinfo=timezone.utc))
         selected = filtered[offset : offset + limit]
         items = self._serialize(selected)
+        reviews = self._page_reviews(items) if view == "inbox" and (include_evaluations or by_opportunity) else {}
         return WorkspaceLeadPage(
             items=items,
             total=len(filtered),
@@ -157,10 +217,27 @@ class WorkspaceLeadService:
             offset=offset,
             counts=self._counts(canonical),
             follow_ups_due=sum(is_due(item) for item in canonical if self._matches_view(item, "contacted")),
-            evaluations=self._page_evaluations(items) if include_evaluations and view == "inbox" else {},
+            evaluations={
+                business_id: LeadWebsiteSummary(
+                    findings=review["findings"], website_detail=review["assessment"]["website_detail"],
+                )
+                for business_id, review in reviews.items()
+            } if include_evaluations else {},
+            opportunities={
+                item.business_id: LeadOpportunitySummary(
+                    contactable=item.model_id in contactable,
+                    website=opportunity_rows[item.business_id].website,
+                    reasons=(
+                        reviews[item.business_id]["findings"]
+                        if opportunity_rows[item.business_id].website == "no_website"
+                        else opportunity_findings(reviews[item.business_id])[:2]
+                    ),
+                )
+                for item in selected if item.business_id in opportunity_rows and item.business_id in reviews
+            } if by_opportunity else {},
         )
 
-    def _page_evaluations(self, items: list[LeadRead | AudienceLeadRead]) -> dict[str, LeadWebsiteSummary]:
+    def _page_reviews(self, items: list[LeadRead | AudienceLeadRead]) -> dict[str, dict]:
         business_ids = {item.business_id for item in items if item.business_id}
         if not business_ids:
             return {}
@@ -174,15 +251,135 @@ class WorkspaceLeadService:
                 *current_evaluation_conditions(),
             )
         )
-        summaries = {}
-        for row in stored:
-            if row.review.get("verdict_stale"):
-                continue
-            review = normalize_review(row.review, stored_url=row.website_url)
-            summaries[row.business_id] = LeadWebsiteSummary(
-                findings=review["findings"], website_detail=review["assessment"]["website_detail"],
+        return {
+            row.business_id: normalize_review(row.review, stored_url=row.website_url)
+            for row in stored if not row.review.get("verdict_stale")
+        }
+
+    @staticmethod
+    def _opportunity_order(item: _Candidate, rows: dict[str, _Opportunity], contactable: set[str]):
+        row = rows.get(item.business_id)
+        return (
+            item.model_id in contactable,
+            row.key if row else EMPTY_OPPORTUNITY_KEY,
+            _datetime_key(row.evaluated_at) if row else datetime.min.replace(tzinfo=timezone.utc),
+        )
+
+    def _opportunity_rows(self, candidates: list[_Candidate]) -> dict[str, _Opportunity]:
+        business_ids = {item.business_id for item in candidates if item.business_id}
+        if not business_ids:
+            return {}
+        evaluation = LeadEvaluationModel
+        form = aliased(BusinessAttributeModel)
+        stale_key = or_(
+            evaluation.opportunity_sort_version.is_distinct_from(OPPORTUNITY_SORT_VERSION),
+            evaluation.opportunity_key.is_(None),
+        )
+        rows = self.session.execute(
+            select(
+                evaluation.business_id, evaluation.website_url, evaluation.opportunity_key,
+                evaluation.updated_at,
+                evaluation.review["assessment"]["website_state"].as_string().label("website_state"),
+                case((stale_key, evaluation.review)).label("review_to_rank"),
+                BusinessModel.domain, BusinessModel.phone, form.value_text.label("contact_form"),
             )
-        return summaries
+            .join(BusinessModel, BusinessModel.id == evaluation.business_id)
+            .outerjoin(form, and_(
+                form.business_id == evaluation.business_id,
+                form.attribute_key == "contact_form_url",
+                eligible_fact_condition(form, minimum_confidence=DEFAULT_MINIMUM_FACT_CONFIDENCE),
+            ))
+            .where(
+                evaluation.workspace_id == self.workspace_id,
+                evaluation.business_id.in_(business_ids),
+                evaluation.verdict == "qualified",
+                *current_evaluation_conditions(),
+            )
+        )
+        return {
+            row.business_id: _Opportunity(
+                key=(
+                    make_opportunity_key(row.review_to_rank, stored_url=row.website_url)
+                    if row.review_to_rank is not None else row.opportunity_key
+                ),
+                evaluated_at=row.updated_at,
+                website="has_website" if row.website_url else "no_website" if row.website_state == "missing" else None,
+                domain=row.domain,
+                phone=row.phone,
+                contact_form=row.contact_form,
+            )
+            for row in rows
+        }
+
+    def _contactable_candidates(self, candidates: list[_Candidate], rows: dict[str, _Opportunity]) -> set[str]:
+        if not rows or not candidates:
+            return set()
+        contacts = self.session.execute(
+            select(ContactModel.business_id, ContactModel.email, ContactModel.phone, ContactModel.verification_status)
+            .where(ContactModel.business_id.in_(rows))
+        )
+        channels: dict[str, set[tuple[str, str]]] = defaultdict(set)
+        invalid_emails: dict[str, set[str]] = defaultdict(set)
+        for contact in contacts:
+            if phone := normalize_phone(contact.phone):
+                channels[contact.business_id].add(("phone", phone))
+            if (email := normalize_email(contact.email)) and EMAIL_RE.fullmatch(email):
+                if contact.verification_status == ContactVerificationStatus.INVALID:
+                    invalid_emails[contact.business_id].add(email)
+                else:
+                    channels[contact.business_id].add(("email", email))
+        blocked: dict[str | None, set[tuple[str, str]]] = defaultdict(set)
+        product_ids = {item.product_id for item in candidates}
+        for suppression in self.session.execute(
+            select(
+                ContactSuppressionModel.scope, ContactSuppressionModel.product_id,
+                ContactSuppressionModel.kind, ContactSuppressionModel.value,
+            ).where(
+                ContactSuppressionModel.status.in_(SUPPRESSED_STATUSES),
+                or_(
+                    ContactSuppressionModel.scope == "global",
+                    and_(ContactSuppressionModel.scope == "workspace", ContactSuppressionModel.workspace_id == self.workspace_id),
+                    and_(ContactSuppressionModel.scope == "product", ContactSuppressionModel.product_id.in_(product_ids)),
+                ),
+            )
+        ):
+            product_id = suppression.product_id if suppression.scope == "product" else None
+            blocked[product_id].add((suppression.kind, suppression.value))
+
+        ranked = set()
+        for item in candidates:
+            if (row := rows.get(item.business_id)) is None:
+                continue
+            suppressed = blocked[None] | blocked[item.product_id]
+            if ("business_id", item.business_id) in suppressed or ("domain", row.domain) in suppressed:
+                continue
+            available = set(channels[item.business_id])
+            bad_emails = set(invalid_emails[item.business_id])
+            if (email := normalize_email(item.contact_email)) and EMAIL_RE.fullmatch(email):
+                if item.email_status == ContactVerificationStatus.INVALID:
+                    bad_emails.add(email)
+                else:
+                    available.add(("email", email))
+            if phone := normalize_phone(row.phone):
+                available.add(("phone", phone))
+            if row.contact_form:
+                try:
+                    url = urlsplit(row.contact_form)
+                except ValueError:
+                    url = None
+                if url and url.scheme in {"http", "https"} and url.hostname and not url.username and not url.password:
+                    available.add(("contact_form", row.contact_form))
+            if any(
+                (kind, value) not in suppressed
+                and (kind != "email" or (
+                    value not in bad_emails
+                    and ("domain", value.rsplit("@", 1)[-1].removeprefix("www.")) not in suppressed
+                ))
+                and (kind != "contact_form" or ("domain", normalize_domain(value)) not in suppressed)
+                for kind, value in available
+            ):
+                ranked.add(item.model_id)
+        return ranked
 
     def _visible_candidates(self) -> list[_Candidate]:
         canonical = self._canonical_candidates()
@@ -392,6 +589,12 @@ class WorkspaceLeadService:
                 AudienceResultModel.id,
                 AudienceResultModel.business_id,
                 AudienceResultModel.outreach_lead_id,
+                TerritoryModel.product_id,
+                case(
+                    (LeadModel.id.is_not(None), LeadModel.contact_email),
+                    else_=AudienceResultModel.match_snapshot["contact_email"].as_string(),
+                ).label("contact_email"),
+                LeadModel.verification_status,
                 AudienceResultModel.created_at,
                 AudienceResultModel.updated_at,
                 AudienceResultModel.match_snapshot["title"].as_string().label("title"),
@@ -430,6 +633,7 @@ class WorkspaceLeadService:
                     kind="audience_result",
                     model_id=item.id,
                     key=f"business:{item.business_id}",
+                    product_id=item.product_id,
                     audience_result_id=item.id,
                     review_status=item.review_status or "unreviewed",
                     shortlisted_at=item.shortlisted_at,
@@ -442,6 +646,8 @@ class WorkspaceLeadService:
                         item.outreach_lead_id, item.outreach_stage, item.latest_outcome, contacted_at,
                     ),
                     due_at=item.next_follow_up_at,
+                    contact_email=item.contact_email,
+                    email_status=item.verification_status,
                 )
             )
         return candidates
@@ -451,6 +657,9 @@ class WorkspaceLeadService:
             select(
                 LeadModel.id,
                 LeadModel.business_id,
+                LeadModel.product_id,
+                LeadModel.contact_email,
+                LeadModel.verification_status,
                 LeadModel.company_name,
                 LeadModel.geography,
                 LeadModel.description,
@@ -497,6 +706,7 @@ class WorkspaceLeadService:
                     if lead.business_id or lead.id in linked_results
                     else f"lead:{lead.id}"
                 ),
+                product_id=lead.product_id,
                 audience_result_id=(
                     linked_results[lead.id].id if lead.id in linked_results else None
                 ),
@@ -510,6 +720,8 @@ class WorkspaceLeadService:
                     lead.id, lead.outreach_stage, lead.latest_outcome, lead.last_contacted_at,
                 ),
                 due_at=lead.next_follow_up_at,
+                contact_email=lead.contact_email,
+                email_status=lead.verification_status,
                 searchable=" ".join(
                     value or "" for value in (lead.company_name, lead.geography, lead.description)
                 ).casefold(),

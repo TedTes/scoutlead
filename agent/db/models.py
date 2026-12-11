@@ -388,6 +388,8 @@ class LeadEvaluationModel(TimestampMixin, Base):
     website_url: Mapped[str | None] = mapped_column(Text)
     verdict: Mapped[str] = mapped_column(String(32), nullable=False)
     rubric_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    opportunity_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    opportunity_sort_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     review: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
 

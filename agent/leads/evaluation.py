@@ -21,7 +21,7 @@ from db.models import BusinessAttributeModel, BusinessModel, LeadEvaluationModel
 from job_queue.repository import QueueRepository
 from job_queue.schemas import JobStatus, JobType
 from leads.assessment import POLICY_VERSION, assess_lead, normalize_review
-from leads.evaluated import save_evaluation
+from leads.evaluated import save_evaluation, update_evaluation_review
 from leads.workspace import WorkspaceLeadService
 from shared.errors import ConfigurationError, ConflictError, ValidationError
 from shared.logger import get_logger
@@ -199,7 +199,7 @@ class LeadEvaluationService:
                 LeadEvaluationModel, (self.workspace_id, data.key.removeprefix("business:"))
             )
             if current is not None:
-                current.review = job.payload["review"]
+                update_evaluation_review(current, job.payload["review"])
                 current.expires_at = utcnow()
         self.session.commit()
         return self.status([data.key])[data.key]

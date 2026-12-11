@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from leads.assessment import assess_lead
+from leads.opportunity import OPPORTUNITY_FINDING_ORDER, OPPORTUNITY_SORT_VERSION, make_opportunity_key
 from website_scoring.code_checks import CodeCheckInput, run_code_checks, stock_image_hints
 from website_scoring.merge import ModelCheck, checks_for_model, merge_results
 from website_scoring.rubric import CATEGORIES, CHECKS
@@ -17,6 +18,71 @@ from website_scoring.findings import (
 
 def _all(value: str) -> dict:
     return {check.id: check_result(value, "evidence", source="code") for check in CHECKS}
+
+
+def test_opportunity_key_ranks_only_documented_opportunities() -> None:
+    url = "https://example.test"
+    review = {
+        "website_url": url,
+        "website_checks": build_checks({
+            "C2": check_result("partial", "Contact page loads and has no form.", source="code"),
+            "C1": check_result("fail", "", source="llm"),
+            "S1": check_result("partial", "HTTPS works but HTTP does not redirect.", source="code"),
+            "S2": check_result("partial", "Phone matches and address is unconfirmed.", source="code"),
+            "F1": check_result("fail", "Footer shows 2018.", source="code"),
+        }),
+    }
+    key = make_opportunity_key(review, stored_url=url)
+    assert key == "1" + "0" * (len(OPPORTUNITY_FINDING_ORDER) - 1)
+
+    review["website_checks"] = apply_override(
+        review["website_checks"], "C1", value="partial", evidence="Phone number is plain text.",
+        actor="reviewer", at="now",
+    )
+    corrected = make_opportunity_key(review, stored_url=url)
+    assert corrected.startswith("11")
+    assert corrected > key
+
+
+def test_opportunity_migration_backfills_and_reuses_saved_evidence(monkeypatch) -> None:
+    from datetime import datetime, timezone
+    from importlib import import_module
+
+    import sqlalchemy as sa
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    migration = import_module("db.migrations.versions.20261211_0112_opportunity_keys")
+    before = datetime(2026, 12, 10, 12, tzinfo=timezone.utc)
+    url = "https://example.test"
+    review = {
+        "website_url": url,
+        "website_checks": build_checks({"C2": check_result("fail", "No form found.", source="code")}),
+    }
+    engine = sa.create_engine("sqlite:///:memory:")
+    with engine.begin() as connection:
+        legacy = sa.Table(
+            "lead_evaluations", sa.MetaData(),
+            sa.Column("workspace_id", sa.String, primary_key=True),
+            sa.Column("business_id", sa.String, primary_key=True),
+            sa.Column("website_url", sa.Text),
+            sa.Column("review", sa.JSON),
+            sa.Column("updated_at", sa.DateTime(timezone=True)),
+        )
+        legacy.create(connection)
+        connection.execute(legacy.insert().values(
+            workspace_id="workspace", business_id="business", website_url=url, review=review, updated_at=before,
+        ))
+        monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(connection)))
+        migration.upgrade()
+        table = sa.Table("lead_evaluations", sa.MetaData(), autoload_with=connection)
+        original = connection.execute(sa.select(table)).mappings().one()
+        assert original.opportunity_sort_version == OPPORTUNITY_SORT_VERSION
+        assert original.opportunity_key == make_opportunity_key(review, stored_url=url)
+        assert original.updated_at.replace(tzinfo=timezone.utc) == before
+        connection.execute(table.update().values(opportunity_key="0", opportunity_sort_version=0))
+        migration._backfill(connection)
+        assert connection.execute(sa.select(table)).mappings().one() == original
 
 
 def test_rubric_has_unique_checks_with_known_categories() -> None:
