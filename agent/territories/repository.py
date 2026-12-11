@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from db.models import TerritoryModel
 from shared.errors import ConflictError, NotFoundError
@@ -127,7 +127,9 @@ class TerritoryRepository:
         return list(
             self.session.scalars(
                 self._scope(
-                    select(TerritoryModel).where(TerritoryModel.status != "archived")
+                    select(TerritoryModel)
+                    .options(joinedload(TerritoryModel.niche))
+                    .where(TerritoryModel.status != "archived")
                 ).order_by(TerritoryModel.created_at.desc())
             )
         )

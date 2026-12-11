@@ -5,7 +5,7 @@ import json
 import re
 from datetime import timedelta
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
 from canonical.semantics import semantic_key
@@ -15,10 +15,10 @@ from db.models import (
     LeadOutcomeModel,
     NicheModel,
     SignalDefinitionModel,
+    TerritoryModel,
     WorkspaceNichePreferenceModel,
 )
 from outcomes.policy import CONTACT_ATTEMPT_OUTCOMES, POSITIVE_OUTCOMES
-from outcomes.schemas import LeadOutcome
 from niches.resolver import resolve_niche
 from products.repository import DEFAULT_WORKSPACE_ID, ProductRepository
 from shared.errors import NotFoundError, ValidationError
@@ -546,14 +546,14 @@ class TerritoryService:
     def profile_service_options(self) -> list[dict]:
         return opportunity_options()
 
-    def list(self):
-        return [self._read(model) for model in self.territories.list()]
+    def list(self) -> list[TerritoryRead]:
+        return self._read_many(self.territories.list())
 
     def get(self, territory_id: str):
         return self.territories.get(territory_id)
 
     def get_read(self, territory_id: str) -> TerritoryRead:
-        return self._read(self.territories.get(territory_id))
+        return self._read_many([self.territories.get(territory_id)])[0]
 
     def update(self, territory_id: str, update: TerritoryUpdate):
         model = self.territories.get(territory_id)
@@ -774,46 +774,57 @@ class TerritoryService:
     def delete(self, territory_id: str) -> None:
         self.territories.delete(territory_id)
 
-    def _read(self, model) -> TerritoryRead:
-        batch_results = list(
-            self.session.scalars(
-                select(AudienceResultModel).where(
-                    AudienceResultModel.audience_id == model.id
+    def _read_many(self, models: list[TerritoryModel]) -> list[TerritoryRead]:
+        if not models:
+            return []
+        territory_ids = [model.id for model in models]
+        batch_counts = {
+            audience_id: (total, unreviewed)
+            for audience_id, total, unreviewed in self.session.execute(
+                select(
+                    AudienceResultModel.audience_id,
+                    func.count(),
+                    func.count().filter(AudienceResultModel.outreach_lead_id.is_(None)),
                 )
+                .where(AudienceResultModel.audience_id.in_(territory_ids))
+                .group_by(AudienceResultModel.audience_id)
             )
-        )
-        outcomes = list(
-            self.session.scalars(
-                select(LeadOutcomeModel).where(
-                    LeadOutcomeModel.workspace_id == self.workspace_id,
-                    LeadOutcomeModel.territory_id == model.id,
-                )
+        }
+        lead_outcomes = (
+            select(
+                LeadOutcomeModel.territory_id,
+                func.max(case((LeadOutcomeModel.outcome.in_(CONTACT_ATTEMPT_OUTCOMES), 1), else_=0)).label("contacted"),
+                func.max(case((LeadOutcomeModel.outcome.in_(POSITIVE_OUTCOMES), 1), else_=0)).label("positive"),
             )
+            .where(
+                LeadOutcomeModel.workspace_id == self.workspace_id,
+                LeadOutcomeModel.territory_id.in_(territory_ids),
+                LeadOutcomeModel.outcome.in_(CONTACT_ATTEMPT_OUTCOMES | POSITIVE_OUTCOMES),
+            )
+            .group_by(LeadOutcomeModel.territory_id, LeadOutcomeModel.lead_id)
+            .subquery()
         )
-        contacted = {
-            outcome.lead_id
-            for outcome in outcomes
-            if LeadOutcome(outcome.outcome) in CONTACT_ATTEMPT_OUTCOMES
+        outcome_counts = {
+            territory_id: (contacted, positive)
+            for territory_id, contacted, positive in self.session.execute(
+                select(
+                    lead_outcomes.c.territory_id,
+                    func.sum(lead_outcomes.c.contacted),
+                    func.sum(lead_outcomes.c.contacted * lead_outcomes.c.positive),
+                ).group_by(lead_outcomes.c.territory_id)
+            )
         }
-        positive = {
-            outcome.lead_id
-            for outcome in outcomes
-            if LeadOutcome(outcome.outcome) in POSITIVE_OUTCOMES
-        }
-        return TerritoryRead.model_validate(model).model_copy(
-            update={
+        results = []
+        for model in models:
+            total, unreviewed = batch_counts.get(model.id, (0, 0))
+            contacted, positive = outcome_counts.get(model.id, (0, 0))
+            results.append(TerritoryRead.model_validate(model).model_copy(update={
                 "niche_label": model.niche.label if model.niche else None,
-                "last_batch_count": len(batch_results),
-                "unreviewed_batch_count": sum(
-                    result.outreach_lead_id is None for result in batch_results
-                ),
-                "positive_outcome_rate": (
-                    round(len(contacted & positive) / len(contacted), 4)
-                    if contacted
-                    else 0.0
-                ),
-            }
-        )
+                "last_batch_count": total,
+                "unreviewed_batch_count": unreviewed,
+                "positive_outcome_rate": round(positive / contacted, 4) if contacted else 0.0,
+            }))
+        return results
 
     def _confirmed_niche(self, data: TerritoryCreate) -> NicheModel:
         if data.niche_id:

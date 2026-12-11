@@ -4026,6 +4026,12 @@ def test_territory_metrics_report_coverage_and_conversion() -> None:
         assert summary[0].contacted_count == 1
         assert summary[0].shortlist_rate == 0.5
         assert summary[0].contact_rate == 0.5
+        service = TerritoryService(session, workspace_id="workspace:first")
+        [saved_search] = service.list()
+        assert saved_search == service.get_read(territory.id)
+        assert saved_search.last_batch_count == 2
+        assert saved_search.unreviewed_batch_count == 1
+        assert saved_search.positive_outcome_rate == 1.0
 
 
 def test_overlapping_radius_audiences_reuse_one_business_with_distinct_distances() -> None:
