@@ -7,6 +7,7 @@ from demo_sites.attribution import TAG_CHANNELS, TOUCH_TAG
 from demo_sites.cloudflare import DemoCloudflare
 from job_queue.repository import QueueRepository
 from job_queue.schemas import JobType
+from outcomes.follow_ups import REPLYABLE
 from outcomes.schemas import LeadOutcome, LeadOutcomeCreate, OutcomeChannel, OutcomeSource
 from outcomes.service import OutcomeService
 from shared.utils import utcnow
@@ -58,7 +59,7 @@ def sync_demo_visits(session, settings, lead_id: str) -> None:
     if tags:
         claims = session.execute(select(
             LeadOutcomeModel.lead_id, LeadOutcomeModel.details["touch_token"].as_string().label("token"),
-        ).where(LeadOutcomeModel.workspace_id == workspace, LeadOutcomeModel.outcome != LeadOutcome.DEMO_VISIT,
+        ).where(LeadOutcomeModel.workspace_id == workspace, LeadOutcomeModel.outcome.in_(REPLYABLE),
                 LeadOutcomeModel.details["touch_token"].as_string().in_(tags)))
         for claim in claims:
             owners.setdefault(claim.token, set()).add(claim.lead_id)
@@ -69,7 +70,7 @@ def sync_demo_visits(session, settings, lead_id: str) -> None:
             if event_key in existing:
                 session.delete(existing[event_key])
             continue
-        channel = TAG_CHANNELS.get(tag[0]) if exact else tag
+        channel = TAG_CHANNELS.get(tag[0]) if exact else TAG_CHANNELS.get(tag, tag)
         visit_class = "tagged" if channel in {"email", "text", "instagram"} else "visit"
         if (row.get("burst") or 0) >= 4:
             visit_class = "likely_automated"

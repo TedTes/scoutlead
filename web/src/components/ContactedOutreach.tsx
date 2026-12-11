@@ -310,20 +310,21 @@ export function ContactedOutreach({ api, lead, onChanged, demo, drafts, onGenera
   const closed = stage === "won" || stage === "lost" || (lead.contact_policy_status && lead.contact_policy_status !== "allowed");
   const timeline = data?.timeline || [];
   // Same rule as the API: only a sent message, voicemail or conversation can be awaiting a reply.
-  const hasOutreach = timeline.some((event) => event.channel !== "other"
+  const outreachTouches = timeline.filter((event) => event.channel !== "other"
     && ["contacted", "message_sent", "reached", "voicemail"].includes(event.outcome));
+  const hasOutreach = outreachTouches.length > 0;
   // The API returns newest first. Open the last used channel on a fresh panel.
   const lastTouch = timeline.find((event): event is LeadOutcomeRecord & { channel: OutreachChannel } =>
     isOutreachChannel(event.channel) && event.outcome !== "reminder" && event.outcome !== "demo_visit");
   const selectedChannel = activeChannel || lastTouch?.channel || channels[0];
-  const touchesByToken = new Map(timeline.flatMap((event) => {
+  const touchesByToken = new Map(outreachTouches.flatMap((event) => {
     const token = event.details?.touch_token;
-    return token && event.outcome !== "demo_visit" ? [[token, event] as const] : [];
+    return token ? [[token, event] as const] : [];
   }));
   const entries = timeline.map((event) => {
     if (event.outcome !== "demo_visit") return { event, channel: event.channel };
     const linkedTouch = touchesByToken.get(event.details?.touch_token || "");
-    return { event, linkedTouch, channel: linkedTouch?.channel };
+    return { event, linkedTouch, channel: linkedTouch?.channel || event.channel };
   });
   const channelEvents = entries.filter((entry) => entry.channel === selectedChannel);
   const unassignedEvents = entries.filter((entry) => !entry.channel || !isOutreachChannel(entry.channel));
