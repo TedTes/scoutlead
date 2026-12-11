@@ -34,6 +34,7 @@ import type { ApiClient } from "../api/client";
 import { AudienceProfileScreen } from "./AudienceProfileScreen";
 import { LeadWebsiteEvaluation } from "../components/LeadWebsiteEvaluation";
 import { LeadDemoPanel } from "../components/LeadDemoPanel";
+import { OpportunityMeter, OpportunityPitch, shortLocation, summarizeOpportunity } from "../components/LeadOpportunity";
 import { AICostEstimate } from "../components/AICostEstimate";
 import { ContactedOutreach, OutreachChannelTabs, OutreachTouchForm, contactDate, followUpDue, outreachStages } from "../components/ContactedOutreach";
 import { searchIntentFromRun } from "../components/SearchIntentChips";
@@ -916,6 +917,9 @@ export function ResultsScreen({
                   selectionChecked={bulkSelectedContactIds.includes(contact.id)}
                   selectionEnabled
                   selected={contact.id === detailContact?.id}
+                  websiteSummary={workflowView === "inbox" && contact.business_id
+                    ? workspaceLeadPage?.evaluations?.[contact.business_id]
+                    : undefined}
                   onOpen={() => {
                     if (
                       outreachDraftDirty
@@ -3936,6 +3940,7 @@ function ContactCard({
   selectionChecked = false,
   selectionEnabled = false,
   selected = false,
+  websiteSummary,
 }: {
   audienceLabel?: string;
   contact: DiscoveryResult;
@@ -3947,7 +3952,9 @@ function ContactCard({
   selectionChecked?: boolean;
   selectionEnabled?: boolean;
   selected?: boolean;
+  websiteSummary?: LeadWebsiteSummary;
 }) {
+  const opportunity = inboxView ? summarizeOpportunity(websiteSummary) : null;
   const category = contactListCategoryLabel(contact);
   const displayCategory = /^(?:local service provider|service contractor)$/i.test(category)
     ? ""
@@ -3959,7 +3966,7 @@ function ContactCard({
     : null;
   const cardClass = [
     "contact-card",
-    inboxView ? "is-compact" : "",
+    inboxView ? "is-compact is-inbox-row" : "",
     isReachableContact(contact) ? "" : "no-contact",
     selectionEnabled && selectionChecked ? "is-bulk-selected" : "",
     selected ? "is-selected" : "",
@@ -4003,8 +4010,9 @@ function ContactCard({
                 {evidenceLine}
               </span>
             ) : null}
+            {inboxView && opportunity ? <OpportunityPitch opportunity={opportunity} /> : null}
             {inboxView ? (
-              <LeadIdentityDetails contact={contact} />
+              <LeadRowMeta contact={contact} />
             ) : displayCategory || geography ? (
               <small className="contact-meta-line">
                 {displayCategory ? <span>{displayCategory}</span> : null}
@@ -4030,6 +4038,8 @@ function ContactCard({
               title={`Last touch ${contactDate((contact.last_touch_at || contact.last_contacted_at)!)}`}>
               {formatLeadAge((contact.last_touch_at || contact.last_contacted_at)!)}
             </time>
+          ) : inboxView ? (
+            opportunity ? <OpportunityMeter opportunity={opportunity} /> : null
           ) : <time dateTime={contact.updated_at || contact.created_at}>{formatLeadAge(contact.updated_at || contact.created_at)}</time>}
           {contactedView ? null : <button
             aria-label={contact.shortlisted_at ? "Remove from shortlist" : "Add to shortlist"}
@@ -5779,6 +5789,37 @@ function contactAudienceLabel(
   const territoryId = contact.territory_id
     || runs.find((run) => run.id === contact.campaign_id)?.territory_id;
   return territories.find((territory) => territory.id === territoryId)?.label || "Unassigned";
+}
+
+function LeadRowMeta({ contact }: { contact: DiscoveryResult }) {
+  const address = contact.geography || contact.research?.geography || getAddress(contact);
+  const location = address ? shortLocation(address) : "";
+  const domain = displayUrl(contact.website_url || contact.research?.website_url || "");
+  const email = contact.contact_email || contact.research?.contact_email || "";
+  const phone = getPhone(contact);
+  const form = getContactUrl(contact);
+  const channels = [
+    { key: "email", present: Boolean(email), icon: <Mail size={12} />, label: email ? "Email found" : "No email" },
+    { key: "phone", present: Boolean(phone), icon: <Phone size={12} />, label: phone ? "Phone found" : "No phone" },
+    { key: "form", present: Boolean(form), icon: <FileText size={12} />, label: form ? "Contact form found" : "No contact form" },
+  ];
+  const reachable = channels.some((channel) => channel.present);
+
+  return (
+    <small className="lead-row-meta">
+      <span className="lead-row-place" title={address || undefined}>
+        {[location, domain].filter(Boolean).join(" · ") || "Location unavailable"}
+      </span>
+      <span
+        className={reachable ? "lead-row-channels" : "lead-row-channels is-unreachable"}
+        aria-label={reachable ? channels.filter((channel) => channel.present).map((channel) => channel.label).join(", ") : "No contact channel found"}
+      >
+        {channels.map((channel) => (
+          <span key={channel.key} className={channel.present ? "is-on" : ""} title={channel.label}>{channel.icon}</span>
+        ))}
+      </span>
+    </small>
+  );
 }
 
 function LeadIdentityDetails({ contact }: { contact: DiscoveryResult }) {
