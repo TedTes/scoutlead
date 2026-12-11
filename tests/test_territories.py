@@ -3610,17 +3610,17 @@ def test_evaluation_uses_the_workspace_inbox_and_reuses_existing_jobs() -> None:
 
 
 @pytest.mark.parametrize(
-    ("website_status", "review_count", "expected_verdict", "website_score"),
+    ("website_status", "review_count", "expected_verdict", "website_state"),
     [
-        ("missing", 10, "qualified", 100),
-        ("missing", 5, "medium_fit", 100),
-        ("missing", None, "insufficient_evidence", 100),
-        ("not_listed", 24, "insufficient_evidence", None),
-        (None, 24, "insufficient_evidence", None),
+        ("missing", 10, "qualified", "missing"),
+        ("missing", 5, "medium_fit", "missing"),
+        ("missing", None, "insufficient_evidence", "missing"),
+        ("not_listed", 24, "insufficient_evidence", "unverified"),
+        (None, 24, "insufficient_evidence", "unverified"),
     ],
 )
-def test_evaluation_scores_review_history_without_changing_lead_workflow(
-    website_status, review_count, expected_verdict, website_score,
+def test_evaluation_uses_confirmed_website_status_and_review_history(
+    website_status, review_count, expected_verdict, website_state,
 ) -> None:
     with _session_factory()() as session:
         workspace = "workspace:first"
@@ -3662,10 +3662,9 @@ def test_evaluation_scores_review_history_without_changing_lead_workflow(
         review = saved["review"]
         assert review["verdict"] == expected_verdict
         assert review["model"] is None
-        assert review["assessment"]["website_score"] == website_score
+        assert review["assessment"]["website_state"] == website_state
         assert review["assessment"]["review_count"] == review_count
-        if review_count is not None:
-            assert review["assessment"]["review_points"] == min(review_count, 10)
+        assert [item["id"] for item in review["findings"]] == (["website-status"] if website_status == "missing" else [])
         if website_status is not None:
             source = next(item for item in review["evidence"] if item["key"] == "website_status")
             assert source["source_url"] == "https://example.test/listing"
@@ -3678,9 +3677,12 @@ def test_evaluation_scores_review_history_without_changing_lead_workflow(
         assert pending["pending"] == (1 if expected_verdict == "insufficient_evidence" else 0)
 
 
-@pytest.mark.parametrize(("capture_available", "finding_value"), [(True, "fail"), (True, "pass"), (False, None)])
+@pytest.mark.parametrize(
+    ("capture_available", "finding_value", "verdict"),
+    [(True, "fail", "qualified"), (True, "pass", "not_qualified"), (False, None, "insufficient_evidence")],
+)
 def test_evaluation_requires_findings_to_support_a_website_opportunity(
-    monkeypatch, capture_available, finding_value,
+    monkeypatch, capture_available, finding_value, verdict,
 ):
     with _session_factory()() as session:
         workspace = "workspace:first"
@@ -3690,7 +3692,10 @@ def test_evaluation_requires_findings_to_support_a_website_opportunity(
         )
         website_url = "https://example.test"
         lead = LeadRepository(session, workspace_id=workspace).create_from_seed(
-            campaign.id, offer.id, LeadSeedInput(company_name="Example"),
+            campaign.id, offer.id, LeadSeedInput(
+                company_name="Example", geography="Toronto", source="google_places",
+                raw={"id": "places/example", "businessStatus": "OPERATIONAL"},
+            ),
         )
         business = session.get(BusinessModel, lead.business_id)
         business.website_url = website_url
@@ -3702,6 +3707,7 @@ def test_evaluation_requires_findings_to_support_a_website_opportunity(
             ),
             commit=True,
         )
+        _store_google_reviews(session, business.id, 24)
         calls = []
         estimate_images = []
 
@@ -3747,9 +3753,11 @@ def test_evaluation_requires_findings_to_support_a_website_opportunity(
         queue.complete(job_id)
         assert calls == (["website_findings"] if capture_available else [])
         status = service.status([f"business:{lead.business_id}"])[f"business:{lead.business_id}"]
-        assert status["review"]["verdict"] == "insufficient_evidence"
+        assert status["review"]["verdict"] == verdict
         assert status["review"]["model"] == ("test" if capture_available else None)
-        assert status["review"]["assessment"]["website_score"] is None
+        assert [item["id"] for item in status["review"]["findings"]] == (["T8"] if finding_value == "fail" else [])
+        inbox = WorkspaceLeadService(session, workspace_id=workspace).page(view="inbox").items
+        assert any(item.business_id == lead.business_id for item in inbox) == (verdict == "qualified")
 
 
 def test_evaluation_judges_from_findings_and_rereviews_after_corrections(monkeypatch):
@@ -3828,7 +3836,7 @@ def test_evaluation_judges_from_findings_and_rereviews_after_corrections(monkeyp
         assert [task for task, _ in calls] == ["website_findings"]
 
         review = service.status([key])[key]["review"]
-        rows = {row["id"]: row for row in review["scorecard"]["checks"]}
+        rows = {row["id"]: row for row in review["website_checks"]["checks"]}
         assert review["verdict"] == "insufficient_evidence" and review["verdict_stale"] is False
         assert rows["T8"]["value"] == "pass" and rows["T8"]["inspected"] == "homepage text"
         assert rows["F1"]["source"] == "code" and "2023" in rows["F1"]["evidence"]
@@ -3839,7 +3847,7 @@ def test_evaluation_judges_from_findings_and_rereviews_after_corrections(monkeyp
             CheckOverride(key=key, check_id="T8", value="fail", evidence="All six are iStock images."),
             actor="user_1",
         )["review"]
-        t8 = next(row for row in corrected["scorecard"]["checks"] if row["id"] == "T8")
+        t8 = next(row for row in corrected["website_checks"]["checks"] if row["id"] == "T8")
         assert t8["evidence"] == "Six original project photos."
         assert t8["override"] == {"value": "fail", "evidence": "All six are iStock images.", "by": "user_1",
                                   "at": t8["override"]["at"]}
@@ -3861,7 +3869,7 @@ def test_evaluation_judges_from_findings_and_rereviews_after_corrections(monkeyp
         assert rereviewed["status"] == "completed"
         assert rereviewed["review"]["verdict"] == "insufficient_evidence"
         assert rereviewed["review"]["verdict_stale"] is False
-        t8 = next(row for row in rereviewed["review"]["scorecard"]["checks"] if row["id"] == "T8")
+        t8 = next(row for row in rereviewed["review"]["website_checks"]["checks"] if row["id"] == "T8")
         assert t8["override"]["value"] == "fail"
 
 

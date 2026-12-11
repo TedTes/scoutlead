@@ -6,11 +6,12 @@ from leads.assessment import assess_lead
 from website_scoring.code_checks import CodeCheckInput, run_code_checks, stock_image_hints
 from website_scoring.merge import ModelCheck, checks_for_model, merge_results
 from website_scoring.rubric import CATEGORIES, CHECKS
-from website_scoring.scorecard import (
+from website_scoring.findings import (
     apply_override,
-    build_scorecard,
+    build_checks,
     check_result,
     unknown,
+    website_issues,
 )
 
 
@@ -18,37 +19,24 @@ def _all(value: str) -> dict:
     return {check.id: check_result(value, "evidence", source="code") for check in CHECKS}
 
 
-def test_rubric_totals_one_hundred_points() -> None:
-    assert sum(category.weight for category in CATEGORIES) == 100
-    assert sum(check.points for check in CHECKS) == 100
+def test_rubric_has_unique_checks_with_known_categories() -> None:
     assert len({check.id for check in CHECKS}) == len(CHECKS)
+    assert {check.category for check in CHECKS} == {category.key for category in CATEGORIES}
 
 
-def test_scorecard_counts_pass_partial_fail_and_leaves_unknown_out() -> None:
+def test_website_findings_show_only_evidenced_issues() -> None:
     results = _all("pass")
-    results["C2"] = check_result("fail", "No form found.", source="code")  # -6
-    results["F1"] = check_result("fail", "Footer shows © 2023.", source="code")  # -1 (weak signal)
-    results["C1"] = check_result("partial", "Phone not tappable.", source="code")  # -2.5
-    results["M3"] = unknown("PageSpeed score not available.")  # left out
-    summary = build_scorecard(results)["summary"]
+    results["C2"] = check_result("fail", "No form found.", source="code")
+    results["C1"] = check_result("partial", "Phone not tappable.", source="code", observation="Desktop only")
+    results["M4"] = unknown("Mobile capture unavailable.")
+    checks = build_checks(results)
 
-    assert summary["coverage"] == 96
-    assert summary["site_score"] == round((96 - 9.5) / 96 * 100)
-    assert summary["opportunity"] == 100 - summary["site_score"]
-    assert [fact["id"] for fact in summary["email_facts"]] == ["C2", "C1", "F1"]
-    assert "shortlist_signal" not in summary
-    assert summary["unknown_count"] == 1
-
-
-def test_category_with_less_than_half_known_is_not_scored() -> None:
-    results = _all("pass")
-    for check_id in ("M1", "M2", "M3"):  # 11 of 15 mobile points unknown
-        results[check_id] = unknown("Mobile capture unavailable.")
-    summary = build_scorecard(results)["summary"]
-    mobile = next(row for row in summary["categories"] if row["key"] == "mobile")
-    assert mobile["enough_data"] is False
-    assert mobile["percent"] is None
-    assert summary["site_score"] == 100
+    assert [(item["id"], item["observation"]) for item in website_issues(checks)] == [
+        ("C1", "Desktop only"), ("C2", "No form found."),
+    ]
+    assert "summary" not in checks
+    assert all("points" not in row for row in checks["checks"])
+    assert all("points" not in item for item in checks_for_model(results))
 
 
 def test_known_value_without_evidence_becomes_unknown() -> None:
@@ -57,19 +45,19 @@ def test_known_value_without_evidence_becomes_unknown() -> None:
     assert row["reason"] == "No evidence given."
 
 
-def test_override_recomputes_summary_and_can_be_cleared() -> None:
+def test_override_updates_findings_and_can_be_cleared() -> None:
     results = _all("pass")
     results["T8"] = check_result("fail", "Only stock photos.", source="llm")
-    scorecard = build_scorecard(results)
-    assert scorecard["summary"]["site_score"] == 96
+    checks = build_checks(results)
+    assert [item["id"] for item in website_issues(checks)] == ["T8"]
 
-    corrected = apply_override(scorecard, "T8", value="pass", evidence="Photos are their own jobs.", actor="u1", at="now")
-    assert corrected["summary"]["site_score"] == 100
+    corrected = apply_override(checks, "T8", value="pass", evidence="Photos are their own jobs.", actor="u1", at="now")
+    assert website_issues(corrected) == []
     row = next(row for row in corrected["checks"] if row["id"] == "T8")
     assert row["value"] == "fail" and row["override"]["value"] == "pass"
 
     cleared = apply_override(corrected, "T8", value=None, evidence=None, actor="u1", at="later")
-    assert cleared["summary"]["site_score"] == 96
+    assert website_issues(cleared) == website_issues(checks)
     assert "override" not in next(row for row in cleared["checks"] if row["id"] == "T8")
 
 
@@ -77,25 +65,31 @@ def test_correction_uses_its_own_evidence_and_keeps_the_original() -> None:
     results = _all("pass")
     results["T8"] = check_result("pass", "Six original project photos.", source="llm", inspected="homepage text")
     corrected = apply_override(
-        build_scorecard(results), "T8", value="fail", evidence="All six are iStock images.", actor="u1", at="now",
+        build_checks(results), "T8", value="fail", evidence="All six are iStock images.", actor="u1", at="now",
     )
     row = next(row for row in corrected["checks"] if row["id"] == "T8")
     assert row["evidence"] == "Six original project photos."  # original kept for reference
-    fact = next(fact for fact in corrected["summary"]["email_facts"] if fact["id"] == "T8")
-    assert fact["evidence"] == "All six are iStock images."
+    assert website_issues(corrected)[0]["observation"] == "All six are iStock images."
 
 
 @pytest.mark.parametrize(
-    ("check_value", "verdict", "website_score"),
-    [("pass", "not_qualified", 0), ("fail", "qualified", 100), ("unknown", "insufficient_evidence", None)],
+    ("results", "verdict", "website_state"),
+    [
+        (_all("pass"), "not_qualified", "no_findings"),
+        ({**_all("pass"), "C1": check_result("partial", "Phone number is plain text.", source="code")},
+         "qualified", "findings"),
+        ({"C1": check_result("partial", "Phone number is plain text.", source="code")}, "qualified", "findings"),
+        ({"C1": check_result("fail", "", source="llm")}, "insufficient_evidence", "unchecked"),
+    ],
 )
-def test_lead_evaluation_uses_the_website_score_and_coverage(check_value, verdict, website_score):
+def test_lead_evaluation_uses_actual_findings(results, verdict, website_state):
     evidence = {"google_review_count": {"value": 24}}
     result, _reason, assessment = assess_lead(
-        evidence, build_scorecard(_all(check_value)), has_recorded_url=True, website_url="https://example.test",
+        evidence, build_checks(results), has_recorded_url=True, website_url="https://example.test",
     )
     assert result == verdict
-    assert assessment["website_score"] == website_score
+    assert assessment["website_state"] == website_state
+    assert assessment["review_count"] == 24
 
 
 def _roofer_page() -> CodeCheckInput:
@@ -130,7 +124,6 @@ def _roofer_page() -> CodeCheckInput:
         business_phone="+1 416-247-2769",
         business_address="2175 Dunwin Dr Unit 6, Mississauga, ON",
         google_review_count=154,
-        performance_score=None,
         trade="home_service_roofing",
         city="Mississauga",
         current_year=2026,
@@ -155,7 +148,7 @@ def test_code_checks_read_captured_facts_with_evidence() -> None:
     assert values["F1"] == "fail" and "2024" in results["F1"]["evidence"]
     assert results["C2"]["inspected"] == "Homepage and linked contact page forms"
     assert values["F2"] == "unknown"
-    assert values["M1"] == "pass" and values["M3"] == "unknown"
+    assert values["M1"] == "pass"
     assert values["M4"] == "partial" and values["M5"] == "fail"
     assert values["S1"] == "pass" and values["S2"] == "pass"
     assert values["S3"] == "partial" and values["S4"] == "partial"
@@ -190,7 +183,7 @@ def test_model_only_fills_checks_it_was_asked_for() -> None:
     assert merged["C2"]["value"] == "pass" and merged["C2"]["source"] == "code"
     assert merged["T3"]["value"] == "unknown"  # no evidence
     assert merged["T4"]["value"] == "unknown"  # not answered
-    rows = {row["id"]: row for row in build_scorecard(merged)["checks"]}
+    rows = {row["id"]: row for row in build_checks(merged)["checks"]}
     assert rows["T8"]["observation"] == "0 project photos"
     assert rows["T3"]["observation"] is None
 
@@ -247,3 +240,66 @@ def test_insurance_not_found_is_unknown_because_only_two_pages_are_crawled() -> 
     page = _roofer_page()
     page.desktop = {**page.desktop, "text_excerpt": "Roof repair in Mississauga. Call (416) 247-2769."}
     assert run_code_checks(page)["T6"]["value"] == "unknown"
+
+
+def test_migration_reuses_legacy_findings_and_keeps_source_expiry(monkeypatch) -> None:
+    from datetime import datetime, timedelta, timezone
+    from importlib import import_module
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import create_engine, select
+
+    from db.models import LeadEvaluationModel
+    from leads.assessment import POLICY_VERSION
+
+    migration = import_module("db.migrations.versions.20261210_0111_website_findings")
+    now = datetime.now(timezone.utc)
+    review_expiry = now + timedelta(days=2)
+    checks = build_checks({
+        **_all("pass"),
+        "C1": check_result("partial", "Phone number is plain text.", source="code"),
+    })
+    checks["summary"] = {"opportunity": 30}
+    for row in checks["checks"]:
+        row["points"] = 4
+    legacy_review = {
+        "verdict": "not_qualified",
+        "policy_version": migration.OLD_POLICY,
+        "website_url": "https://example.test",
+        "scorecard": checks,
+        "evidence": [
+            {"key": "google_review_count", "value": 24, "provider": "google_places",
+             "expires_at": review_expiry.isoformat()},
+            {"key": "website_quality_score", "value": 70},
+        ],
+        "assessment": {"website_score": 30},
+    }
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as connection:
+        table = LeadEvaluationModel.__table__
+        table.create(connection)
+        connection.execute(table.insert(), {
+            "workspace_id": "workspace", "business_id": "business", "job_id": "original-job",
+            "website_url": legacy_review["website_url"], "verdict": legacy_review["verdict"],
+            "rubric_version": migration.OLD_POLICY, "expires_at": now + timedelta(days=30),
+            "review": legacy_review, "created_at": now, "updated_at": now,
+        })
+        monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(connection)))
+        migration.upgrade()
+        migration.upgrade()
+        saved = connection.execute(select(table)).mappings().one()
+
+        assert saved.verdict == "qualified"
+        assert saved.rubric_version == POLICY_VERSION
+        assert saved.job_id == "original-job"
+        assert saved.expires_at.replace(tzinfo=timezone.utc) == review_expiry
+        assert saved.updated_at > now.replace(tzinfo=None)
+        assert saved.review["findings"] == [
+            {"id": "C1", "label": "Tap-to-call on mobile", "observation": "Phone number is plain text."},
+        ]
+        assert "scorecard" not in saved.review
+        assert "website_score" not in saved.review["assessment"]
+        assert "summary" not in saved.review["website_checks"]
+        assert all("points" not in check for check in saved.review["website_checks"]["checks"])
+        assert [item["key"] for item in saved.review["evidence"]] == ["google_review_count"]

@@ -287,8 +287,8 @@
 .admin-rejection-details > div span { color: #5c687a; font-size: 11px; }
 .admin-rejection-details h3 { margin: 0 0 5px; font-size: 13px; }
 .admin-rejection-details p { margin: 0; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
-.admin-rejection-details dl { display: grid; gap: 8px; margin: 0; }
-.admin-rejection-details dl div { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 8px; }
+.admin-rejection-details dl:not(.drawer-source-data) { display: grid; gap: 8px; margin: 0; }
+.admin-rejection-details dl:not(.drawer-source-data) div { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 8px; }
 .admin-rejection-details dt { color: #5c687a; }
 .admin-rejection-details dd { margin: 0; overflow-wrap: anywhere; }
 .admin-rejection-profile { display: grid; gap: 8px; padding: 12px; border: 1px solid #dbe2ea; border-radius: 6px; background: #fff; }

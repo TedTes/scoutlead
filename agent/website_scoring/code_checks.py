@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from website_scoring.scorecard import check_result, unknown
+from website_scoring.findings import check_result, unknown
 
 STOCK_IMAGE_HOSTS = (
     "shutterstock", "istockphoto", "gettyimages", "unsplash", "pexels", "depositphotos",
@@ -59,7 +59,6 @@ class CodeCheckInput:
     business_phone: str | None = None
     business_address: str | None = None
     google_review_count: int | None = None
-    performance_score: float | None = None
     trade: str | None = None
     city: str | None = None
     current_year: int = 2026
@@ -72,7 +71,7 @@ INSPECTED = {
     "C3": "First screen, desktop and mobile", "C5": "Mobile homepage while scrolled",
     "C6": "Homepage and linked contact page forms", "K1": "Homepage H1", "K2": "Homepage text",
     "K5": "Homepage and contact page text", "F1": "Homepage footer", "F2": "Not inspected",
-    "M1": "Mobile homepage layout", "M3": "Stored PageSpeed result", "M4": "Mobile homepage text",
+    "M1": "Mobile homepage layout", "M4": "Mobile homepage text",
     "M5": "Mobile homepage buttons and links", "S1": "Final URL and http:// redirect",
     "S2": "Site text and tel links vs listing", "S3": "Homepage structured data",
     "S4": "Homepage title and meta description",
@@ -429,16 +428,6 @@ def check_m1(data: CodeCheckInput) -> dict[str, Any]:
     return check_result("partial" if overflow <= 20 else "fail", evidence, source="code", observation=observation)
 
 
-def check_m3(data: CodeCheckInput) -> dict[str, Any]:
-    score = data.performance_score
-    if score is None:
-        return unknown("PageSpeed score not available.")
-    evidence = f"PageSpeed performance {round(score)}."
-    if score >= 70:
-        return check_result("pass", evidence, source="code", observation=f"{round(score)}/100")
-    return check_result("partial" if score >= 50 else "fail", evidence, source="code", observation=f"{round(score)}/100")
-
-
 def check_m4(data: CodeCheckInput) -> dict[str, Any]:
     size = data.mobile.get("body_font_px")
     if not isinstance(size, (int, float)) or size <= 0:
@@ -540,7 +529,7 @@ CODE_CHECKS = {
     "C1": check_c1, "C2": check_c2, "C3": check_c3, "C5": check_c5, "C6": check_c6,
     "K1": check_k1, "K2": check_k2, "K5": check_k5,
     "F1": check_f1, "F2": check_f2,
-    "M1": check_m1, "M3": check_m3, "M4": check_m4, "M5": check_m5,
+    "M1": check_m1, "M4": check_m4, "M5": check_m5,
     "S1": check_s1, "S2": check_s2, "S3": check_s3, "S4": check_s4,
 }
 

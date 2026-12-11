@@ -298,7 +298,6 @@ def list_businesses(
     auth: AdminAuth,
     q: str | None = None,
     validation: str | None = None,
-    quality: str | None = None,
     sort: str = "name",
     status: str | None = None,
     niche_slug: str | None = None,
@@ -313,7 +312,6 @@ def list_businesses(
     return _service(session, auth).list_businesses(
         query=q,
         validation=validation,
-        quality=quality,
         sort=sort,
         status=status,
         niche_slug=niche_slug,
@@ -366,11 +364,6 @@ def business_attribute_lineage(business_id: str, session: DbSession, auth: Admin
 @router.get("/businesses/{business_id}/json")
 def business_json(business_id: str, session: DbSession, auth: AdminAuth):
     return _service(session, auth).business_json(business_id)
-
-
-@router.post("/businesses/{business_id}/website-assessment")
-def assess_business_website(business_id: str, session: DbSession, auth: AdminAuth):
-    return _service(session, auth).assess_website(business_id)
 
 
 @router.post(

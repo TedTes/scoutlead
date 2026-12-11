@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { ApiClient } from "../api/client";
-import type { DiscoveryResult, LeadEvaluation } from "../types/domain";
+import type { DiscoveryResult, LeadEvaluation, WebsiteFinding } from "../types/domain";
 
 export function LeadWebsiteEvaluation({ api, contact }: {
   api: ApiClient;
@@ -36,28 +36,6 @@ export function LeadWebsiteEvaluation({ api, contact }: {
     };
   }, [api, evaluationKey, revision]);
 
-  const review = evaluation?.review;
-  const checks = review?.scorecard?.checks ?? [];
-  const issues = checks.filter((check) => {
-    const value = check.override?.value ?? check.value;
-    return value === "fail" || value === "partial";
-  });
-  const findings = issues.flatMap((check) => {
-    const observation = (check.override ? check.override.evidence : check.observation || check.evidence)?.trim();
-    return observation ? [{ id: check.id, label: check.label, observation }] : [];
-  });
-  const noWebsite = !review?.scorecard && review?.evidence?.some(({ key, value }) => (
-    key === "website_status" && value === "missing"
-  ));
-  if (review?.assessment) {
-    const count = review.assessment.review_count;
-    findings.unshift({
-      id: "google-review-count",
-      label: "Google review count",
-      observation: count == null ? "Missing" : count.toLocaleString(),
-    });
-  }
-
   if (failed) {
     return (
       <p role="alert">
@@ -71,24 +49,23 @@ export function LeadWebsiteEvaluation({ api, contact }: {
   }
   if (evaluation === undefined) return <p role="status">Loading website evaluation…</p>;
   const inProgress = evaluation?.status === "queued" || evaluation?.status === "running";
-  const checksCompleted = checks.some((check) => (check.override?.value ?? check.value) !== "unknown");
+  const review = evaluation?.review;
+  const findings = review?.findings ?? [];
+  if (inProgress) return <p role="status">Website evaluation in progress…</p>;
+  if (findings.length > 0) return <WebsiteFindingsList findings={findings} />;
+  return <p>{review?.assessment?.website_detail || "No completed website checks."}</p>;
+}
 
+export function WebsiteFindingsList({ findings }: { findings: WebsiteFinding[] }) {
+  if (findings.length === 0) return null;
   return (
-    <>
-      {inProgress && <p role="status">Website evaluation in progress…</p>}
-      {!inProgress && noWebsite && <p>No website found.</p>}
-      {!inProgress && !noWebsite && !checksCompleted && <p>No completed website checks.</p>}
-      {findings.length > 0 && (
-        <dl className="drawer-source-data drawer-business-attributes" aria-label="Website evaluation">
-          {findings.map(({ id, label, observation }) => (
-            <div key={id}>
-              <dt>{label}</dt>
-              <dd>{observation}</dd>
-            </div>
-          ))}
-        </dl>
-      )}
-      {!inProgress && checksCompleted && !issues.length && <p>Completed website checks found no issues.</p>}
-    </>
+    <dl className="drawer-source-data drawer-business-attributes" aria-label="Website findings">
+      {findings.map(({ id, label, observation }) => (
+        <div key={id}>
+          <dt>{label}</dt>
+          <dd>{observation}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }

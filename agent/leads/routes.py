@@ -100,7 +100,7 @@ def evaluation_rubric(auth: CurrentAuth):
 
 @router.post("/leads/evaluations/check-override")
 def override_evaluation_check(data: CheckOverride, session: DbSession, auth: CurrentAuth):
-    """Correct one website check; the scorecard summary is recomputed from the rows."""
+    """Correct the finding for one website check."""
     return LeadEvaluationService(session, current_workspace_id(auth)).override_check(
         data, actor=auth.user_id,
     )

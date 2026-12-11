@@ -1,30 +1,15 @@
-"""Website scorecard: findings per rubric check, plus a computed summary.
-
-The summary measures website quality and evidence coverage for lead evaluation.
-
-Summary rules:
-1. pass = full points, partial = half, fail = 0, unknown = left out (never a fail).
-2. Category score = earned / known points x weight.  A category with less than half
-   of its points known is "not enough data" and left out of the site score.
-3. Site score = earned / known points in scored categories x 100, shown with coverage.
-4. Average = mean of scored category percentages (weights ignored).
-5. Opportunity = 100 - site score.
-"""
+"""Store website checks and extract their evidenced findings."""
 
 from __future__ import annotations
 
 from typing import Any
 
 from website_scoring.rubric import (
-    CATEGORIES,
     CHECK_VALUES,
     CHECKS,
     CHECKS_BY_ID,
     RUBRIC_VERSION,
 )
-
-VALUE_FACTOR = {"pass": 1.0, "partial": 0.5, "fail": 0.0}
-
 
 def check_result(
     value: str,
@@ -68,13 +53,13 @@ def effective_evidence(row: dict[str, Any]) -> str | None:
     return row.get("evidence")
 
 
-def build_scorecard(
+def build_checks(
     results: dict[str, dict[str, Any]],
     *,
     captured_at: str | None = None,
     page_urls: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Return the stored scorecard: one finding per rubric check plus the summary."""
+    """Store the evidence and outcome of each website check."""
     checks = []
     for check in CHECKS:
         row = dict(results.get(check.id) or unknown("Not checked."))
@@ -82,7 +67,6 @@ def build_scorecard(
             "id": check.id,
             "category": check.category,
             "label": check.label,
-            "points": check.points,
             "rule": {"pass": check.pass_rule, "partial": check.partial_rule, "fail": check.fail_rule},
             "value": row.get("value", "unknown"),
             "observation": row.get("observation"),
@@ -92,72 +76,16 @@ def build_scorecard(
             "inspected": row.get("inspected"),
             **({"override": row["override"]} if isinstance(row.get("override"), dict) else {}),
         })
-    scorecard = {
+    return {
         "rubric_version": RUBRIC_VERSION,
         "captured_at": captured_at,
         "page_urls": list(page_urls or []),
         "checks": checks,
     }
-    scorecard["summary"] = summarize(checks)
-    return scorecard
-
-
-def summarize(checks: list[dict[str, Any]]) -> dict[str, Any]:
-    by_id = {row["id"]: row for row in checks}
-    categories = []
-    earned_total = known_total = 0.0
-    known_points_all = 0
-    for category in CATEGORIES:
-        rows = [by_id[check.id] for check in CHECKS if check.category == category.key and check.id in by_id]
-        known = [(row, effective_value(row)) for row in rows]
-        known = [(row, value) for row, value in known if value != "unknown"]
-        known_points = sum(CHECKS_BY_ID[row["id"]].points for row, _ in known)
-        earned = sum(CHECKS_BY_ID[row["id"]].points * VALUE_FACTOR[value] for row, value in known)
-        known_points_all += known_points
-        enough = known_points * 2 >= category.weight
-        percent = round(earned / known_points * 100) if enough and known_points else None
-        categories.append({
-            "key": category.key,
-            "label": category.label,
-            "weight": category.weight,
-            "known_points": known_points,
-            "earned_points": round(earned, 1),
-            "score": round(earned / known_points * category.weight, 1) if percent is not None else None,
-            "percent": percent,
-            "enough_data": enough,
-        })
-        if enough:
-            earned_total += earned
-            known_total += known_points
-    site_score = round(earned_total / known_total * 100) if known_total else None
-    scored = [row["percent"] for row in categories if row["percent"] is not None]
-    email_facts = []
-    for row in checks:
-        value = effective_value(row)
-        evidence = effective_evidence(row)
-        if value not in {"fail", "partial"} or not evidence:
-            continue
-        email_facts.append({
-            "id": row["id"],
-            "label": row["label"],
-            "value": value,
-            "points_lost": CHECKS_BY_ID[row["id"]].points * (1 - VALUE_FACTOR[value]),
-            "evidence": evidence,
-        })
-    email_facts.sort(key=lambda fact: (-fact["points_lost"], fact["id"]))
-    return {
-        "site_score": site_score,
-        "coverage": known_points_all,
-        "average": round(sum(scored) / len(scored)) if scored else None,
-        "opportunity": 100 - site_score if site_score is not None else None,
-        "categories": categories,
-        "email_facts": email_facts,
-        "unknown_count": sum(1 for row in checks if effective_value(row) == "unknown"),
-    }
 
 
 def apply_override(
-    scorecard: dict[str, Any],
+    website_checks: dict[str, Any],
     check_id: str,
     *,
     value: str | None,
@@ -165,14 +93,14 @@ def apply_override(
     actor: str | None,
     at: str,
 ) -> dict[str, Any]:
-    """Set or clear a reviewer correction on one finding and recompute the summary.
+    """Set or clear a reviewer correction on one finding without changing the original evidence.
 
     The original finding (value, evidence, source) is kept for reference.
     """
     if check_id not in CHECKS_BY_ID:
         raise KeyError(check_id)
     checks = []
-    for row in scorecard.get("checks") or []:
+    for row in website_checks.get("checks") or []:
         row = dict(row)
         if row.get("id") == check_id:
             if value is None:
@@ -185,4 +113,37 @@ def apply_override(
                     "at": at,
                 }
         checks.append(row)
-    return {**scorecard, "checks": checks, "summary": summarize(checks)}
+    return {**website_checks, "checks": checks}
+
+
+def normalize_checks(checks: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Read older stored checks without their retired score fields."""
+    if not isinstance(checks, dict):
+        return None
+    return {
+        "rubric_version": checks.get("rubric_version"),
+        "captured_at": checks.get("captured_at"),
+        "page_urls": checks.get("page_urls") or [],
+        "checks": [
+            {key: value for key, value in row.items() if key != "points"}
+            for row in checks.get("checks") or []
+            if isinstance(row, dict) and row.get("id") in CHECKS_BY_ID
+        ],
+    }
+
+
+def website_issues(checks: dict[str, Any] | None) -> list[dict[str, str]]:
+    issues = []
+    for row in (checks or {}).get("checks") or []:
+        if effective_value(row) not in {"partial", "fail"}:
+            continue
+        evidence = (effective_evidence(row) or "").strip()
+        if not evidence or evidence.casefold() in (*CHECK_VALUES, "weak"):
+            continue
+        observation = evidence if row.get("override") else (row.get("observation") or "").strip()
+        if observation.casefold() in (*CHECK_VALUES, "weak"):
+            observation = ""
+        issues.append({
+            "id": row["id"], "label": CHECKS_BY_ID[row["id"]].label, "observation": observation or evidence,
+        })
+    return issues

@@ -1,3 +1,4 @@
+import { WebsiteFindingsList } from "../components/LeadWebsiteEvaluation";
 import {
   ChevronLeft,
   ChevronRight,
@@ -495,6 +496,7 @@ function WebsiteEvidenceEditor({
   ));
 
   return <div className="admin-inspector-content admin-website-assessment-editor">
+    <WebsiteFindingsList findings={detail.website_findings ?? []} />
     <section className="admin-model-result">
       <div><strong>Browser capture</strong><span>{capture ? "Captured" : "Not captured"}</span></div>
       {capture ? <>

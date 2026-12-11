@@ -12,7 +12,6 @@ from business_attributes.repository import (
 )
 from db.models import BusinessAttributeModel, BusinessModel
 from shared.errors import NotFoundError, ValidationError
-from website_assessments.service import WebsiteAssessmentService
 from website_capture.contracts import (
     ArtifactStore,
     BrowserCaptureProvider,
@@ -64,15 +63,7 @@ class WebsiteCaptureService:
             website_url=website_url,
             freshness_days=self.freshness_days,
         ):
-            assessment = WebsiteAssessmentService(self.session).assess(
-                business_id,
-                commit=commit,
-            )
-            return {
-                "capture": existing_capture,
-                "assessment": assessment,
-                "cached": True,
-            }
+            return {"capture": existing_capture, "cached": True}
 
         result = self.browser.capture(website_url)
         artifact_uris: dict[str, str] = {}
@@ -122,13 +113,9 @@ class WebsiteCaptureService:
             ),
             commit=False,
         )
-        assessment = WebsiteAssessmentService(self.session).assess(
-            business_id,
-            commit=False,
-        )
         if commit:
             self.session.commit()
-        return {"capture": payload, "assessment": assessment, "cached": False}
+        return {"capture": payload, "cached": False}
 
     def _current_capture(self, business_id: str) -> dict[str, Any] | None:
         row = self.session.scalar(

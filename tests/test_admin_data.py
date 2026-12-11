@@ -88,7 +88,8 @@ def test_rejected_businesses_report_stored_decisions_and_no_scores():
             workspace_id=product.workspace_id, business_id=business.id, job_id="job_example",
             verdict="medium_fit", rubric_version=POLICY_VERSION, expires_at=utcnow() + timedelta(days=1),
             review={"reason": "Google review count is below the outreach threshold.",
-                    "assessment": {"review_count": 5, "minimum_reviews": 10, "website_score": 100}},
+                    "assessment": {"review_count": 5, "minimum_reviews": 10, "website_score": 100},
+                    "evidence": [{"key": "website_status", "value": "missing"}]},
         )
         dismissal = LeadModel(
             id=new_id("lead"), product_id=product.id, company_name="Dismissed company", source="test",
@@ -103,6 +104,12 @@ def test_rejected_businesses_report_stored_decisions_and_no_scores():
         assert (row["review_count"], row["minimum_reviews"], row["current"]) == (5, 10, True)
         assert row["reason"] == evaluation.review["reason"]
         assert not any("score" in key for key in row)
+        expected_findings = [{"id": "website-status", "label": "Website", "observation": "No website found."}]
+        assert row["website_findings"] == expected_findings
+        detail = _service(session).detail(business.id)
+        assert detail["website_findings"] == expected_findings
+        assert not any("score" in key for key in detail)
+        assert not any("score" in key for key in detail["lead_assessment"])
         assert list_rejected_businesses(session, query=None, state=None, page=2, page_size=1)["total"] == 2
 
         evaluation.verdict = "qualified"
@@ -362,7 +369,6 @@ def test_admin_lists_business_with_attributes_as_evaluated_and_searchable() -> N
         rows = _service(session).list_businesses(
             query=None,
             validation=None,
-            quality=None,
             sort="name",
             status=None,
             niche_slug=niche.slug,
@@ -426,7 +432,6 @@ def test_admin_attribute_match_reads_canonical_attribute_directly() -> None:
         result = _service(session).list_businesses(
             query=None,
             validation=None,
-            quality=None,
             sort="name",
             status=None,
             niche_slug=None,
@@ -438,7 +443,6 @@ def test_admin_attribute_match_reads_canonical_attribute_directly() -> None:
         all_states = _service(session).list_businesses(
             query=None,
             validation=None,
-            quality=None,
             sort="name",
             status=None,
             niche_slug=None,

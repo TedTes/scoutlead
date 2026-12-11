@@ -21,11 +21,9 @@ from business_attributes.catalog import (
     ATTRIBUTE_SORT_ORDER,
     TRACKED_ATTRIBUTE_KEYS,
 )
-from business_attributes.attribute_scoring import audience_match_config, score_attribute
 from business_attributes.source_payloads import SOURCE_PAYLOAD_PREFIX
 from business_attributes.eligibility import (
     DEFAULT_MINIMUM_FACT_CONFIDENCE,
-    eligible_fact_condition,
 )
 from business_index.eligibility import searchable_business_conditions
 from canonical.normalization import normalize_business_name, normalize_domain, normalize_phone
@@ -37,11 +35,14 @@ from db.models import (
     BusinessModel,
     BusinessNicheMembershipModel,
     ContactModel,
+    LeadEvaluationModel,
     NicheModel,
     QueueJobModel,
     SignalDefinitionModel,
     SourceItemModel,
 )
+from leads.assessment import normalize_review
+from leads.evaluated import current_evaluation_conditions
 from outreach_packages.repository import OutreachPlaybookRepository
 from job_queue.schemas import JobStatus, JobType
 from job_queue.service import QueueService
@@ -60,9 +61,8 @@ from source_items.schemas import (
 )
 from territories.opportunities import (
     OPPORTUNITY_ATTRIBUTE_KEYS,
-    OPPORTUNITY_BY_ATTRIBUTE,
 )
-from website_assessments.service import WebsiteAssessmentService
+from website_assessments.service import ASSESSMENT_KEY, WebsiteAssessmentService
 
 
 SOURCE_PRIORITY = {
@@ -79,10 +79,6 @@ MATCH_ATTRIBUTE_LABELS = {
     "website_status": "Website missing",
     "http_status": "Website unavailable",
     "mobile_viewport_present": "No mobile viewport",
-    "website_quality_score": "Website needs upgrade",
-    "performance_score": "Low PageSpeed performance",
-    "accessibility_score": "Low accessibility score",
-    "best_practices_score": "Low best-practices score",
     "primary_cta_present": "No primary call to action",
     "click_to_call_present": "No click-to-call",
     "public_email_present": "No public email",
@@ -100,18 +96,9 @@ OPPORTUNITY_GROUPS = {
     "website_status": ("website_missing", "Website missing"),
     "http_status": ("website_upgrade", "Website needs upgrade"),
     "mobile_viewport_present": ("website_upgrade", "Website needs upgrade"),
-    "website_quality_score": ("website_upgrade", "Website needs upgrade"),
-    "performance_score": ("website_upgrade", "Website needs upgrade"),
-    "accessibility_score": ("website_upgrade", "Website needs upgrade"),
-    "best_practices_score": ("website_upgrade", "Website needs upgrade"),
     "google_rating": ("reputation", "Reputation gap"),
     "google_review_count": ("reputation", "Reputation gap"),
 }
-
-ESTIMATED_NO_WEBSITE_SCORE = 85.0
-ESTIMATED_WEBSITE_UPGRADE_SCORE = 65.0
-ESTIMATED_ELIGIBILITY_FACTOR = 0.8
-
 
 class AdminDataService:
     def __init__(self, session: Session, auth: AuthContext) -> None:
@@ -133,6 +120,7 @@ class AdminDataService:
         return [
             _signal_definition_dict(definition)
             for definition in SignalDefinitionRepository(self.session).list(status=status)
+            if not definition.key.endswith("_score") and definition.key != ASSESSMENT_KEY
         ]
 
     def list_outreach_playbooks(self):
@@ -721,7 +709,6 @@ class AdminDataService:
         *,
         query: str | None,
         validation: str | None,
-        quality: str | None,
         sort: str,
         status: str | None,
         niche_slug: str | None,
@@ -784,14 +771,7 @@ class AdminDataService:
             niche_slug=niche_slug,
             market_key=market_key,
         )
-        validation_scopes = {
-            business_id: (membership.niche_id, membership.market_key)
-            for business_id, (membership, _niche) in memberships.items()
-        }
-        states = self._validation_states(
-            business_ids,
-            validation_scopes=validation_scopes,
-        )
+        states = self._validation_states(business_ids)
         rows = [
             self._business_summary(
                 business,
@@ -867,40 +847,9 @@ class AdminDataService:
             )
         if validation:
             rows = [row for row in rows if row["validation_state"] == validation]
-        if quality == "reliable":
-            rows = [row for row in rows if row["data_quality_score"] is not None and row["data_quality_score"] >= 85]
-        elif quality == "review":
-            rows = [row for row in rows if row["data_quality_score"] is not None and 65 <= row["data_quality_score"] < 85]
-        elif quality == "poor":
-            rows = [row for row in rows if row["data_quality_score"] is not None and row["data_quality_score"] < 65]
-        elif quality == "refresh_required":
-            rows = [row for row in rows if row["data_quality_label"] == "refresh_required"]
-        elif quality == "missing_evidence":
-            rows = [row for row in rows if row["data_quality_label"] == "missing_evidence"]
-        elif quality == "pending":
-            rows = [row for row in rows if row["data_quality_score"] is None]
-        elif quality:
-            raise ValidationError("Unknown data quality filter", {"quality": quality})
-        if sort in {"candidate_asc", "lead_asc"}:
-            rows.sort(
-                key=lambda row: (
-                    -_lead_sort_rank(row),
-                    row["lead_assessment"]["priority_score"],
-                    row["display_name"].lower(),
-                )
-            )
-        elif sort in {"candidate_desc", "lead_desc"}:
-            rows.sort(
-                key=lambda row: (
-                    _lead_sort_rank(row),
-                    -row["lead_assessment"]["priority_score"],
-                    row["display_name"].lower(),
-                )
-            )
-        elif sort == "score_asc":
-            rows.sort(key=lambda row: (row["data_quality_score"] is not None, row["data_quality_score"] or 0, row["display_name"].lower()))
-        elif sort == "score_desc":
-            rows.sort(key=lambda row: (row["data_quality_score"] is None, -(row["data_quality_score"] or 0), row["display_name"].lower()))
+        if sort in {"candidate_asc", "lead_asc", "candidate_desc", "lead_desc"}:
+            direction = -1 if sort.endswith("_asc") else 1
+            rows.sort(key=lambda row: (direction * _lead_sort_rank(row), row["display_name"].lower()))
         elif sort == "name":
             rows.sort(key=lambda row: row["display_name"].lower())
         elif sort == "recent":
@@ -926,6 +875,7 @@ class AdminDataService:
             select(SignalDefinitionModel)
             .where(
                 SignalDefinitionModel.key.in_(OPPORTUNITY_ATTRIBUTE_KEYS),
+                ~SignalDefinitionModel.key.endswith("_score", autoescape=True),
                 SignalDefinitionModel.status == "active",
                 SignalDefinitionModel.opportunity_direction != "none",
             )
@@ -959,25 +909,14 @@ class AdminDataService:
             ),
             memberships[0] if memberships else None,
         )
-        validation_scopes = (
-            {
-                business_id: (
-                    primary_membership[0].niche_id,
-                    primary_membership[0].market_key,
-                )
-            }
-            if primary_membership is not None
-            else None
-        )
-        state = self._validation_states(
-            [business_id],
-            validation_scopes=validation_scopes,
-        )[business_id]
+        state = self._validation_states([business_id])[business_id]
         attributes = list(
             self.session.scalars(
                 select(BusinessAttributeModel)
                 .where(
                     BusinessAttributeModel.business_id == business_id,
+                    ~BusinessAttributeModel.attribute_key.endswith("_score", autoescape=True),
+                    BusinessAttributeModel.attribute_key != ASSESSMENT_KEY,
                     ~BusinessAttributeModel.attribute_key.startswith(
                         SOURCE_PAYLOAD_PREFIX
                     ),
@@ -985,7 +924,10 @@ class AdminDataService:
                 .order_by(BusinessAttributeModel.attribute_key)
             )
         )
-        active_signals = SignalDefinitionRepository(self.session).list(status="active")
+        active_signals = [
+            definition for definition in SignalDefinitionRepository(self.session).list(status="active")
+            if not definition.key.endswith("_score") and definition.key != ASSESSMENT_KEY
+        ]
         attributes_by_definition = {
             attribute.signal_definition_id: attribute
             for attribute in attributes
@@ -1034,6 +976,13 @@ class AdminDataService:
                 "Unknown audience-match attribute",
                 {"match_attribute": match_attribute},
             )
+        review = self.session.scalar(
+            select(LeadEvaluationModel.review)
+            .join(BusinessModel, BusinessModel.id == LeadEvaluationModel.business_id)
+            .where(BusinessModel.id == business_id, *current_evaluation_conditions())
+            .order_by(LeadEvaluationModel.updated_at.desc(), LeadEvaluationModel.workspace_id)
+            .limit(1)
+        )
         return {
             **self._business_summary(
                 business,
@@ -1042,6 +991,7 @@ class AdminDataService:
                 match_definition=match_definition,
                 match_definitions=all_match_definitions,
             ),
+            "website_findings": normalize_review(review)["findings"] if review else [],
             "normalized_name": business.normalized_name,
             "latitude": business.latitude,
             "longitude": business.longitude,
@@ -1106,7 +1056,6 @@ class AdminDataService:
                     "verification_provider": contact.verification_provider,
                     "verification_checked_at": contact.verification_checked_at,
                     "verification_reason": contact.verification_reason,
-                    "verification_score": contact.verification_score,
                     "first_seen_at": contact.first_seen_at,
                     "last_seen_at": contact.last_seen_at,
                 }
@@ -1134,6 +1083,8 @@ class AdminDataService:
                 select(BusinessAttributeModel)
                 .where(
                     BusinessAttributeModel.business_id == business_id,
+                    ~BusinessAttributeModel.attribute_key.endswith("_score", autoescape=True),
+                    BusinessAttributeModel.attribute_key != ASSESSMENT_KEY,
                     ~BusinessAttributeModel.attribute_key.startswith(
                         SOURCE_PAYLOAD_PREFIX
                     ),
@@ -1187,7 +1138,7 @@ class AdminDataService:
                         else "not_configured"
                     ),
                 }
-                for key in TRACKED_ATTRIBUTE_KEYS
+                for key in TRACKED_ATTRIBUTE_KEYS if not key.endswith("_score")
             ],
             "attributes": [
                 _attribute_lineage_dict(
@@ -1254,10 +1205,6 @@ class AdminDataService:
                 primary_phone=detail.get("phone"),
             ),
         }
-
-    def assess_website(self, business_id: str) -> dict[str, Any]:
-        WebsiteAssessmentService(self.session).assess(business_id)
-        return self.detail(business_id)
 
     def enqueue_website_capture(self, business_id: str) -> QueueJobModel:
         if self.session.get(BusinessModel, business_id) is None:
@@ -1850,41 +1797,18 @@ class AdminDataService:
             return "validating"
         return "completed"
 
-    def _validation_states(
-        self,
-        business_ids: list[str],
-        *,
-        include_quality: bool = True,
-        validation_scopes: dict[str, tuple[str, str]] | None = None,
-    ) -> dict[str, dict[str, Any]]:
-        fact_attributes = self._fact_attribute_scores(business_ids) if include_quality else {}
-        businesses_with_attributes: set[str] = set(fact_attributes)
-        if business_ids and not include_quality:
-            businesses_with_attributes = set(
-                self.session.scalars(
-                    select(BusinessAttributeModel.business_id)
-                    .where(
-                        BusinessAttributeModel.business_id.in_(business_ids),
-                        ~BusinessAttributeModel.attribute_key.startswith(
-                            SOURCE_PAYLOAD_PREFIX
-                        ),
-                    )
-                    .distinct()
-                )
-            )
-        result: dict[str, dict[str, Any]] = {}
-        for business_id in business_ids:
-            attributes = fact_attributes.get(business_id, [])
-            has_attributes = business_id in businesses_with_attributes
-            state = "passed" if has_attributes else "incomplete"
-            result[business_id] = {
-                "state": state,
-                "evaluation_state": "evaluated" if has_attributes else "not_evaluated",
-                "_fact_attributes": attributes,
+    def _validation_states(self, business_ids: list[str]) -> dict[str, dict[str, Any]]:
+        facts = self._fact_attributes(business_ids)
+        return {
+            business_id: {
+                "state": "passed" if business_id in facts else "incomplete",
+                "evaluation_state": "evaluated" if business_id in facts else "not_evaluated",
+                "_fact_attributes": facts.get(business_id, []),
             }
-        return result
+            for business_id in business_ids
+        }
 
-    def _fact_attribute_scores(self, business_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
+    def _fact_attributes(self, business_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
         if not business_ids:
             return {}
         now = utcnow()
@@ -1893,6 +1817,8 @@ class AdminDataService:
                 select(BusinessAttributeModel)
                 .where(
                     BusinessAttributeModel.business_id.in_(business_ids),
+                    ~BusinessAttributeModel.attribute_key.endswith("_score", autoescape=True),
+                    BusinessAttributeModel.attribute_key != ASSESSMENT_KEY,
                     ~BusinessAttributeModel.attribute_key.startswith(
                         SOURCE_PAYLOAD_PREFIX
                     ),
@@ -1923,9 +1849,6 @@ class AdminDataService:
         match_definition: SignalDefinitionModel | None = None,
         match_definitions: list[SignalDefinitionModel] | None = None,
     ) -> dict[str, Any]:
-        quality = _attribute_data_quality_score(
-            state.get("_fact_attributes", []),
-        )
         assessment = _admin_lead_assessment(
             business,
             state.get("_fact_attributes", []),
@@ -1942,11 +1865,8 @@ class AdminDataService:
             "status": business.status,
             "validation_state": state["state"],
             "evaluation_state": state["evaluation_state"],
-            **quality,
             "match_state": match_state,
             "lead_assessment": assessment,
-            "lead_priority_score": assessment["priority_score"],
-            "lead_priority_label": assessment["priority_label"],
             "eligibility_state": assessment["eligibility"]["state"],
             "evidence_coverage_state": assessment["evidence_coverage"]["state"],
             "verified_opportunity_count": assessment["verified_opportunity_count"],
@@ -2141,22 +2061,16 @@ def _admin_lead_assessment(
         if evaluated_count == required_count
         else "partial"
     )
-    considered_opportunities = (
-        [selected_opportunity] if selected_opportunity is not None else opportunities
-    )
-    priority = _website_lead_priority(
-        eligibility_state=eligibility_state,
-        eligibility_reasons=excluded_reasons or review_reasons,
-        facts=facts,
-        opportunities=considered_opportunities,
-        has_website_url=bool(business.website_url),
-    )
+    if eligibility_state == "excluded":
+        lead_state = "excluded"
+    elif verified:
+        lead_state = "candidate"
+    elif coverage_state == "complete":
+        lead_state = "healthy"
+    else:
+        lead_state = "needs_review"
     return {
-        "lead_state": priority["state"],
-        "priority_score": priority["score"],
-        "priority_label": priority["label"],
-        "priority_confidence": priority["confidence"],
-        "priority_reason": priority["reason"],
+        "lead_state": lead_state,
         "eligibility": {
             "state": eligibility_state,
             "checks": checks,
@@ -2184,189 +2098,26 @@ def _opportunity_assessment(
     fact: dict[str, Any] | None,
 ) -> dict[str, Any]:
     label = MATCH_ATTRIBUTE_LABELS.get(definition.key, definition.label)
-    if (
-        fact is None
-        or fact.get("evidence_state") != "usable"
-        or fact.get("score") is None
-    ):
-        return {
-            "key": definition.key,
-            "label": label,
-            "state": "review",
-            "reason": "Website evidence is incomplete; priority is estimated.",
-            "value": fact.get("value") if fact else None,
-            "score": fact.get("score") if fact else None,
-            "evidence_confidence": fact.get("evidence_confidence") if fact else None,
-            "observed_at": fact.get("observed_at") if fact else None,
-        }
-    config = audience_match_config(
-        definition.key,
-        definition.opportunity_direction,
-        definition.config,
-    )
-    minimum_score = float(config.get("audience_min_score", 50.001))
-    matched = float(fact["score"]) >= minimum_score
+    value = fact.get("value") if fact else None
+    usable = fact is not None and fact["evidence_state"] == "usable" and value is not None
     if definition.key == "website_status":
-        matched = matched and fact.get("value") == "missing"
+        usable = usable and value in ("missing", "present", "available")
+    matched = usable and _fact_matches_opportunity(definition, value)
+    if not usable:
+        state, reason = "review", "Website evidence is incomplete."
+    elif matched:
+        state, reason = "gap", "The recorded attribute matches the opportunity."
+    else:
+        state, reason = "healthy", "The recorded attribute does not match the opportunity."
     return {
         "key": definition.key,
         "label": label,
-        "state": "gap" if matched else "healthy",
-        "reason": fact.get("basis") or fact.get("score_reason") or (
-            "Verified website gap." if matched else "Measured website check is healthy."
-        ),
-        "value": fact.get("value"),
-        "score": round(float(fact["score"]), 1),
-        "evidence_confidence": fact.get("evidence_confidence"),
-        "source_evidence_id": fact.get("source_evidence_id"),
-        "observed_at": fact.get("observed_at"),
-    }
-
-
-def _website_lead_priority(
-    *,
-    eligibility_state: str,
-    eligibility_reasons: list[str],
-    facts: dict[str, dict[str, Any]],
-    opportunities: list[dict[str, Any] | None],
-    has_website_url: bool,
-) -> dict[str, Any]:
-    """Prioritize verified, measured, and estimated website potential.
-
-    Incomplete evidence receives a confidence-adjusted estimate rather than a
-    dead-end review state. The estimate affects ranking but never rewrites an
-    unknown fact as a verified website defect.
-    """
-
-    considered = [item for item in opportunities if item is not None]
-    operational = facts.get("business_operational")
-    operational_active = bool(
-        operational
-        and operational.get("evidence_state") == "usable"
-        and operational.get("value") is True
-    )
-    google_profile = facts.get("google_business_profile_present")
-    google_profile_active = bool(
-        google_profile
-        and google_profile.get("evidence_state") == "usable"
-        and google_profile.get("value") is True
-    )
-    website_status = facts.get("website_status")
-    status_value = str(website_status.get("value") or "").strip().lower() if website_status else ""
-    website_ownership = facts.get("website_ownership")
-    ownership_verified = bool(
-        website_ownership
-        and website_ownership.get("evidence_state") == "usable"
-        and str(website_ownership.get("value") or "").strip().lower() == "passed"
-    )
-    eligibility_factor = (
-        1.0 if eligibility_state == "target" else ESTIMATED_ELIGIBILITY_FACTOR
-    )
-
-    def estimated_priority(
-        base_score: float,
-        *,
-        label: str,
-        reason: str,
-    ) -> dict[str, Any]:
-        score = round(base_score * eligibility_factor, 1)
-        eligibility_note = (
-            " " + " ".join(eligibility_reasons)
-            if eligibility_reasons
-            else ""
-        )
-        return {
-            "state": "candidate",
-            "score": score,
-            "label": label,
-            "confidence": "estimated",
-            "reason": f"{reason}{eligibility_note}".strip(),
-        }
-
-    gaps = [item for item in considered if item["state"] == "gap"]
-    missing_gap = next(
-        (item for item in gaps if item["key"] == "website_status"),
-        None,
-    )
-    if missing_gap is not None and operational_active:
-        source = "active Google Business Profile" if google_profile_active else "active business evidence"
-        if eligibility_state != "target":
-            return estimated_priority(
-                100.0,
-                label="Website missing",
-                reason=f"No owned website was found for a business supported by {source}.",
-            )
-        return {
-            "state": "candidate",
-            "score": 100.0,
-            "label": "Website missing",
-            "confidence": "verified",
-            "reason": f"No owned website was found for a business supported by {source}.",
-        }
-
-    if status_value == "not_listed" and operational_active and google_profile_active:
-        return estimated_priority(
-            95.0,
-            label="No website listed",
-            reason="The active Google Business Profile lists no website.",
-        )
-
-    if has_website_url and status_value in {"present", "available"} and not ownership_verified:
-        return estimated_priority(
-            80.0,
-            label="Estimated website potential",
-            reason=(
-                "The attached website has not been verified as belonging to this business; "
-                "its quality result is not trusted yet."
-            ),
-        )
-
-    if gaps:
-        strongest = max(gaps, key=lambda item: float(item.get("score") or 0.0))
-        score = round(float(strongest.get("score") or ESTIMATED_WEBSITE_UPGRADE_SCORE), 1)
-        if eligibility_state != "target" or missing_gap is not None:
-            return estimated_priority(
-                score,
-                label=strongest["label"],
-                reason=strongest["reason"],
-            )
-        return {
-            "state": "candidate",
-            "score": score,
-            "label": strongest["label"],
-            "confidence": "verified",
-            "reason": strongest["reason"],
-        }
-
-    needs_review = [item for item in considered if item["state"] == "review"]
-    if eligibility_state != "target" or needs_review or not considered:
-        reasons = [item["reason"] for item in needs_review]
-        no_website_signal = not has_website_url or status_value in {"", "not_listed", "missing"}
-        return estimated_priority(
-            ESTIMATED_NO_WEBSITE_SCORE
-            if no_website_signal
-            else ESTIMATED_WEBSITE_UPGRADE_SCORE,
-            label=(
-                "Estimated missing-website potential"
-                if no_website_signal
-                else "Estimated website-upgrade potential"
-            ),
-            reason=" ".join(reasons)
-            or "Website evidence is incomplete; priority is estimated from the available footprint.",
-        )
-
-    measured_scores = [
-        float(item["score"])
-        for item in considered
-        if item.get("score") is not None
-    ]
-    score = round(max(measured_scores, default=0.0), 1)
-    return {
-        "state": "healthy",
-        "score": score,
-        "label": "Website appears healthy",
-        "confidence": "measured",
-        "reason": "Available website checks did not cross the upgrade threshold.",
+        "state": state,
+        "reason": reason,
+        "value": value,
+        "evidence_confidence": fact.get("evidence_confidence") if fact else None,
+        "source_evidence_id": fact.get("source_evidence_id") if fact else None,
+        "observed_at": fact.get("observed_at") if fact else None,
     }
 
 
@@ -2426,197 +2177,6 @@ def _opportunity_groups(opportunities: list[dict[str, Any]]) -> list[dict[str, A
     return result
 
 
-def _admin_evidence_freshness(observed_at, expires_at) -> float:
-    if expires_at is None:
-        return 1.0
-    now = utcnow()
-    observed = observed_at
-    expiry = expires_at
-    if isinstance(observed, str):
-        observed = datetime.fromisoformat(observed)
-    if isinstance(expiry, str):
-        expiry = datetime.fromisoformat(expiry)
-    if observed is not None and observed.tzinfo is None:
-        observed = observed.replace(tzinfo=timezone.utc)
-    if expiry.tzinfo is None:
-        expiry = expiry.replace(tzinfo=timezone.utc)
-    if expiry <= now:
-        return 0.0
-    if observed is None or expiry <= observed:
-        return 1.0
-    lifetime = (expiry - observed).total_seconds()
-    remaining = (expiry - now).total_seconds()
-    return max(0.0, min(1.0, remaining / lifetime))
-
-
-def _attribute_data_quality_score(
-    fact_attributes: list[dict[str, Any]],
-) -> dict[str, Any]:
-    """Summarize evidence quality directly from consolidated attributes."""
-    operational_fact = next(
-        (item for item in fact_attributes if item["key"] == "business_operational"),
-        None,
-    )
-    operational_status = (
-        "missing"
-        if operational_fact is None
-        else "passed"
-        if operational_fact["value"] is True
-        and operational_fact["evidence_state"] == "usable"
-        else "failed"
-        if operational_fact["value"] is False
-        and operational_fact["evidence_state"] == "usable"
-        else "refresh_required"
-        if operational_fact["evidence_state"] == "expired"
-        else "uncertain"
-    )
-    operational_score = (
-        100
-        if operational_status == "passed"
-        else 0
-        if operational_status == "failed"
-        else None
-    )
-    operational_component = {
-        "key": "business_operational",
-        "label": "Operational status",
-        "score": operational_score,
-        "status": operational_status,
-        "confidence": (
-            operational_fact["evidence_confidence"]
-            if operational_fact is not None
-            else None
-        ),
-        "required": False,
-    }
-    usable_attributes = [
-        item for item in fact_attributes if item["evidence_state"] == "usable"
-    ]
-    score = (
-        0
-        if operational_status == "failed"
-        else round(
-            sum(int(item["evidence_confidence"]) for item in usable_attributes)
-            / len(usable_attributes)
-        )
-        if usable_attributes
-        else None
-    )
-    if score is not None:
-        score = min(max(score, 0), 100)
-    label = (
-        "refresh_required"
-        if score is None and operational_status == "refresh_required"
-        else "missing_evidence"
-        if score is None
-        else "reliable"
-        if score >= 85
-        else "review"
-        if score >= 65
-        else "poor"
-    )
-    limitations = []
-    quality_reasons = []
-    for component in [operational_component]:
-        component_key = str(component["key"]).upper()
-        if component["status"] == "passed":
-            quality_reasons.append(
-                {
-                    "code": f"{component_key}_PASSED",
-                    "impact": "positive",
-                    "severity": "info",
-                    "check": component["key"],
-                    "score": component["score"],
-                    "message": (
-                        f'{component["label"]} passed'
-                        + (
-                            f' with {component["confidence"]}% confidence.'
-                            if component["confidence"] is not None
-                            else "."
-                        )
-                    ),
-                }
-            )
-            continue
-        if component["key"] == "business_operational" and component["status"] != "failed":
-            quality_reasons.append(
-                {
-                    "code": "BUSINESS_OPERATIONAL_UNKNOWN",
-                    "impact": "neutral",
-                    "severity": "info",
-                    "check": component["key"],
-                    "score": None,
-                    "message": "Operational status is unverified; no closure was reported.",
-                }
-            )
-            continue
-        if component["status"] == "refresh_required":
-            message = f'{component["label"]} evidence requires refresh.'
-            limitations.append(message.removesuffix("."))
-            severity = "warning"
-        elif component["status"] == "missing":
-            message = f'{component["label"]} evidence is missing.'
-            limitations.append(message.removesuffix("."))
-            severity = "critical"
-        else:
-            message = f'{component["label"]} evidence is {component["status"]}.'
-            limitations.append(message.removesuffix("."))
-            severity = "critical" if component["status"] == "failed" else "warning"
-        quality_reasons.append(
-            {
-                "code": f'{component_key}_{str(component["status"]).upper()}',
-                "impact": "negative",
-                "severity": severity,
-                "check": component["key"],
-                "score": component["score"],
-                "message": message,
-            }
-        )
-    limitations.extend(
-        f'{item["label"]} evidence is {item["evidence_state"]}'
-        for item in fact_attributes
-        if item["evidence_state"] != "usable"
-        and item["key"] != "business_operational"
-    )
-    return {
-        "data_quality_score": score,
-        "data_quality_label": label,
-        "data_quality_breakdown": {
-            "informational_checks": [operational_component],
-            "opportunity_scores": fact_attributes,
-            "scored_attribute_count": sum(
-                item["score"] is not None for item in fact_attributes
-            ),
-            "attribute_count": len(fact_attributes),
-            "limitations": limitations,
-            "quality_reasons": quality_reasons,
-        },
-    }
-
-
-def _attribute_component(
-    key: str,
-    label: str,
-    score: int | None,
-    weight: float,
-    basis: str,
-) -> dict[str, Any]:
-    bounded = min(max(int(score), 0), 100) if score is not None else None
-    return {
-        "key": key,
-        "label": label,
-        "score": bounded,
-        "weight": weight,
-        "basis": basis,
-        "label_state": (
-            "unscored" if bounded is None
-            else "strong" if bounded >= 80
-            else "moderate" if bounded >= 50
-            else "low"
-        ),
-    }
-
-
 def _fact_attribute_component(
     fact: BusinessAttributeModel,
     *,
@@ -2632,9 +2192,6 @@ def _fact_attribute_component(
     is_fresh = comparable_expiry is None or comparable_expiry >= now
     is_confirmed = fact.confidence > 0
     confidence = min(max(int(fact.confidence), 0), 100)
-    score = fact.attribute_score
-    if score is None:
-        score = score_attribute(fact.attribute_key, _attribute_value(fact)).score
     evidence_state = (
         "usable"
         if has_source and is_fresh and is_confirmed
@@ -2648,37 +2205,14 @@ def _fact_attribute_component(
         if not is_confirmed
         else "staged"
     )
-    basis = ", ".join(
-        [
-            fact.score_reason or "opportunity score",
-            f"{confidence}% evidence confidence",
-            "source linked" if has_source else "source missing",
-            "fresh" if is_fresh else "expired",
-            "current attribute" if is_confirmed else "rejected attribute",
-        ]
-    )
-    component = _attribute_component(
-        fact.attribute_key,
-        fact.attribute_key.replace("_", " ").title(),
-        round(score) if score is not None else None,
-        0,
-        basis,
-    )
-    component.update(
-        {
-            "value": _attribute_value(fact),
-            "evidence_confidence": confidence,
-            "evidence_state": evidence_state,
-            "quality_state": "usable" if evidence_state == "usable" else evidence_state,
-            "source_evidence_id": fact.id,
-            "source_provider": fact.source_provider,
-            "source_url": fact.source_url,
-            "evidence_hash": fact.evidence_hash,
-            "observed_at": fact.observed_at,
-            "expires_at": fact.expires_at,
-        }
-    )
-    return component
+    return {
+        "key": fact.attribute_key,
+        "value": _attribute_value(fact),
+        "evidence_confidence": confidence,
+        "evidence_state": evidence_state,
+        "source_evidence_id": fact.id,
+        "observed_at": fact.observed_at,
+    }
 
 
 def _business_dict(business: BusinessModel) -> dict[str, Any]:
@@ -2823,9 +2357,6 @@ def _attribute_lineage_dict(
         "key": attribute.attribute_key,
         "value": value,
         "value_type": attribute.value_type,
-        "opportunity_score": attribute.attribute_score,
-        "score_version": attribute.score_version,
-        "score_reason": attribute.score_reason,
         "evidence_confidence": attribute.confidence,
         "confidence": attribute.confidence,
         "evidence_state": "usable" if eligible else "insufficient",
@@ -2850,20 +2381,6 @@ def _attribute_lineage_dict(
                 "opportunity_direction": definition.opportunity_direction,
                 "matches_opportunity_value": matches_opportunity,
                 "eligible_for_matching": eligible,
-                "opportunity": (
-                    {
-                        "key": criterion.key,
-                        "label": criterion.label,
-                        "weight": criterion.weight,
-                    }
-                    if (
-                        criterion := OPPORTUNITY_BY_ATTRIBUTE.get(
-                            attribute.attribute_key
-                        )
-                    )
-                    is not None
-                    else None
-                ),
             }
             if definition is not None
             else None

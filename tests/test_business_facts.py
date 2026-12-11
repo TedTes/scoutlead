@@ -117,7 +117,7 @@ def test_repeated_provider_fetches_reuse_unchanged_observation_and_preserve_iden
         ) == 1
 
 
-def test_canonical_business_attributes_are_materialized_and_scored() -> None:
+def test_canonical_business_attributes_are_materialized_without_scores() -> None:
     factory = _session_factory()
     with factory() as session:
         _add_painting_niche(session)
@@ -175,8 +175,7 @@ def test_canonical_business_attributes_are_materialized_and_scored() -> None:
         assert attribute_value(facts["region"]) == "Ontario"
         assert attribute_value(facts["postal_code"]) == "M5V 1A1"
         assert attribute_value(facts["google_business_profile_present"]) is True
-        assert facts["business_name"].attribute_score == 0
-        assert facts["google_business_profile_present"].attribute_score == 0
+        assert all(fact.attribute_score is None for fact in facts.values())
         assert facts["business_name"].confidence == 95
 
 
@@ -408,7 +407,7 @@ def test_completed_independent_search_resolves_missing_website_fact() -> None:
         facts = BusinessAttributeRepository(session).map_for_businesses([link.business_id])
         website = facts[link.business_id][BusinessAttributeKey.WEBSITE_STATUS.value]
         assert attribute_value(website) == "missing"
-        assert website.attribute_score == 100
+        assert website.attribute_score is None
 
 
 def test_unverified_no_website_found_remains_listing_gap() -> None:

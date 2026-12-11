@@ -12,7 +12,6 @@ from db.models import (
     BusinessAttributeDefinitionModel,
     BusinessAttributeModel,
 )
-from business_attributes.attribute_scoring import score_attribute
 from business_attributes.freshness import attribute_expires_at, fact_is_current
 from business_attributes.source_payloads import SOURCE_PAYLOAD_PREFIX
 from canonical.business_entity import GOOGLE_PLACES_SOURCES
@@ -108,12 +107,6 @@ class BusinessAttributeRepository:
             fact.value
         )
         definition = self._attribute_definition(attribute_key)
-        scored = score_attribute(
-            attribute_key,
-            fact.value,
-            opportunity_direction=(definition.opportunity_direction if definition else None),
-            config=(definition.config if definition else None),
-        )
         source_evidence = (
             self.session.get(BusinessAttributeModel, fact.source_evidence_id)
             if fact.source_evidence_id
@@ -150,9 +143,6 @@ class BusinessAttributeRepository:
                 value_boolean=value_boolean,
                 value_json=value_json,
                 confidence=fact.confidence,
-                opportunity_score=scored.score,
-                score_version=scored.version,
-                score_reason=scored.reason,
                 observed_at=fact.observed_at,
                 expires_at=expires_at,
                 source_provider=source_provider,
@@ -172,9 +162,6 @@ class BusinessAttributeRepository:
             existing.value_boolean = value_boolean
             existing.value_json = value_json
             existing.confidence = fact.confidence
-            existing.opportunity_score = scored.score
-            existing.score_version = scored.version
-            existing.score_reason = scored.reason
             existing.observed_at = fact.observed_at
             existing.expires_at = expires_at
             if source_provider is not None:

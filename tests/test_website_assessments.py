@@ -176,7 +176,7 @@ class _FakeBrowserCapture:
         )
 
 
-def test_capture_service_stores_local_artifacts_and_updates_assessment(tmp_path) -> None:
+def test_capture_service_stores_local_artifacts_without_scoring(tmp_path) -> None:
     with _session_factory()() as session:
         business = _business(session)
         result = WebsiteCaptureService(
@@ -195,7 +195,7 @@ def test_capture_service_stores_local_artifacts_and_updates_assessment(tmp_path)
         assert capture["capture_provider"] == "fake_browser"
         assert capture["artifacts"]["desktop"]["uri"].startswith("file:")
         assert "screenshot" not in capture["viewports"][0]
-        assert result["assessment"]["features"]["values"]["mobile_overflow_gap"] == 1.0
+        assert "assessment" not in result
 
 
 def test_capture_service_reuses_fresh_capture_unless_forced(tmp_path) -> None:

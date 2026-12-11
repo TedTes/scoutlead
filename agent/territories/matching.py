@@ -221,8 +221,7 @@ class ProfileMatchService:
             statement = statement.where(or_(field.is_(False), field.is_(None)))
 
         selected_signals = _selected_profile_signals(profile)
-        website_upgrade_selected = "website_upgrade" in set(profile.service_keys or [])
-        signal_specs = self._signal_specs(selected_signals, website_upgrade_selected)
+        signal_specs = self._signal_specs(selected_signals)
         matches = {}
         missing_website = []
         for index, spec in enumerate(signal_specs):
@@ -372,9 +371,7 @@ class ProfileMatchService:
             contacts_by_business,
         )
 
-    def _signal_specs(
-        self, selected_signals: list[str], website_upgrade_selected: bool,
-    ) -> list[SignalMatchSpec]:
+    def _signal_specs(self, selected_signals: list[str]) -> list[SignalMatchSpec]:
         definitions = {
             definition.key: definition
             for definition in self.session.scalars(
@@ -390,7 +387,7 @@ class ProfileMatchService:
             config = (definition.config or {}) if definition is not None else {}
             if key in {"website_status", "website_unavailable"}:
                 specs.append(SignalMatchSpec(key, "website_status", "website_missing", config))
-            elif key == "website_quality_score" and website_upgrade_selected:
+            elif key in WEBSITE_UPGRADE_SIGNAL_KEYS:
                 specs.append(SignalMatchSpec(key, key, "website_present", config))
             elif key == "reviews_under_15":
                 specs.append(SignalMatchSpec(

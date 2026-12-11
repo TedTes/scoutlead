@@ -12,7 +12,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator
 
 from website_scoring.rubric import CHECKS
-from website_scoring.scorecard import check_result, unknown
+from website_scoring.findings import check_result, unknown
 
 
 class ModelCheck(BaseModel):
@@ -65,7 +65,6 @@ def checks_for_model(code_results: dict[str, dict[str, Any]]) -> list[dict[str, 
         specs.append({
             "id": check.id,
             "check": check.label,
-            "points": check.points,
             "pass": check.pass_rule,
             **({"partial": check.partial_rule} if check.partial_rule else {}),
             "fail": check.fail_rule,

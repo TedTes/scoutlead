@@ -1,1 +1,1 @@
-"""Website scoring rubric v1: check registry, code checks and scorecard math."""
+"""Website evidence checks and findings."""

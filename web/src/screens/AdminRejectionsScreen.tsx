@@ -1,3 +1,4 @@
+import { WebsiteFindingsList } from "../components/LeadWebsiteEvaluation";
 import { ChevronLeft, ChevronRight, ExternalLink, Search, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { ApiClient } from "../api/client";
@@ -121,6 +122,7 @@ export function AdminRejectionsScreen({ api }: { api: ApiClient }) {
               <h3>Reason</h3>
               <p>{selected.reason?.trim() || "No reason recorded"}</p>
             </section>
+            <WebsiteFindingsList findings={selected.website_findings ?? []} />
             <dl>
               {selected.review_count != null ? <div>
                 <dt>Reviews at evaluation</dt>

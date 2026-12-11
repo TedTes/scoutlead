@@ -20,7 +20,7 @@ from canonical.business_entity import GOOGLE_PLACES_SOURCES
 from db.models import BusinessAttributeModel, BusinessModel, LeadEvaluationModel, QueueJobModel, WorkspaceModel
 from job_queue.repository import QueueRepository
 from job_queue.schemas import JobStatus, JobType
-from leads.assessment import POLICY_VERSION, assess_lead
+from leads.assessment import POLICY_VERSION, assess_lead, normalize_review
 from leads.evaluated import save_evaluation
 from leads.workspace import WorkspaceLeadService
 from shared.errors import ConfigurationError, ConflictError, ValidationError
@@ -34,16 +34,15 @@ from website_capture.playwright_provider import (
 )
 from website_capture.service import CAPTURE_ATTRIBUTE_KEY
 from website_scoring.code_checks import CodeCheckInput, run_code_checks, stock_image_hints
+from website_scoring.findings import apply_override, build_checks, normalize_checks
 from website_scoring.merge import WebsiteFindings, checks_for_model, merge_results
 from website_scoring.rubric import CHECK_VALUES, CHECKS_BY_ID, RUBRIC_VERSION
-from website_scoring.scorecard import apply_override, build_scorecard
 
 ACTIVE_STATUSES = {JobStatus.QUEUED, JobStatus.RUNNING}
-QUALITY_KEYS = ("website_quality_score", "performance_score", "accessibility_score", "best_practices_score")
 CAPTURE_METRICS = ("mobile_horizontal_overflow_px", "mobile_small_tap_target_ratio", "broken_image_count")
 EVIDENCE_KEYS = (
     "business_operational", "website_status", "website_ownership",
-    "google_rating", "google_review_count", *QUALITY_KEYS,
+    "google_rating", "google_review_count",
 )
 logger = get_logger(__name__)
 
@@ -87,7 +86,7 @@ class LeadEvaluationService:
         status = {
             key: {
                 "status": job.status,
-                "review": job.payload.get("review"),
+                "review": normalize_review(job.payload["review"]) if job.payload.get("review") else None,
                 "error": job.payload.get("public_error"),
             }
             for key, job in self._latest_jobs(keys).items()
@@ -101,7 +100,7 @@ class LeadEvaluationService:
             for row in stored:
                 key = f"business:{row.business_id}"
                 if (status.get(key) or {}).get("status") not in ACTIVE_STATUSES:
-                    status[key] = {"status": "completed", "review": row.review}
+                    status[key] = {"status": "completed", "review": normalize_review(row.review, stored_url=row.website_url)}
         return status
 
     def prepare(self, scope: EvaluationScope, ai: AIControl) -> tuple[dict, list[str]]:
@@ -168,10 +167,10 @@ class LeadEvaluationService:
         business = self.session.get(BusinessModel, business_id)
         if (
             current and business and current.review.get("verdict_stale")
-            and (current.review.get("scorecard") or {}).get("rubric_version") == RUBRIC_VERSION
+            and (normalize_review(current.review).get("website_checks") or {}).get("rubric_version") == RUBRIC_VERSION
             and current.website_url == ((business.website_url or "").strip() or None)
         ):
-            payload.update(mode="rejudge", review=current.review, scored_website_url=current.website_url)
+            payload.update(mode="rejudge", review=current.review, checked_website_url=current.website_url)
         queue.enqueue_once(
             JobType.LEAD_EVALUATION, payload, dedupe_key=correlation, parent_run_id=correlation,
             max_attempts=1, commit=False,
@@ -180,8 +179,7 @@ class LeadEvaluationService:
     def override_check(self, data: CheckOverride, *, actor: str | None) -> dict:
         """Record a reviewer correction on one finding.
 
-        The original finding is kept for reference, the summary is recomputed, and the
-        verdict is flagged out of date until the corrected findings are scored.
+        Keep the original evidence and mark eligibility stale until the correction is applied.
         """
         if data.check_id not in CHECKS_BY_ID:
             raise ValidationError("Unknown website check.")
@@ -190,12 +188,12 @@ class LeadEvaluationService:
         evidence = (data.evidence or "").strip()
         if data.value in {"pass", "partial", "fail"} and len(evidence) < 3:
             raise ValidationError("Add the evidence for this correction.")
-        job, review, scorecard = self._completed_review(data.key)
+        job, review, website_checks = self._completed_review(data.key)
         updated = apply_override(
-            scorecard, data.check_id, value=data.value, evidence=evidence or None,
+            website_checks, data.check_id, value=data.value, evidence=evidence or None,
             actor=actor, at=utcnow().isoformat(),
         )
-        job.payload = {**job.payload, "review": {**review, "scorecard": updated, "verdict_stale": True}}
+        job.payload = {**job.payload, "review": {**review, "website_checks": updated, "verdict_stale": True}}
         if data.key.startswith("business:"):
             current = self.session.get(
                 LeadEvaluationModel, (self.workspace_id, data.key.removeprefix("business:"))
@@ -207,12 +205,12 @@ class LeadEvaluationService:
         return self.status([data.key])[data.key]
 
     def rejudge_estimate(self, data: RejudgeRequest, _ai: AIControl) -> dict:
-        job, _review, scorecard = self._completed_review(data.key)
+        job, _review, website_checks = self._completed_review(data.key)
         return {
             "model": None,
             "label": None,
             "estimated_micros": 0,
-            "confirmation": _digest((self.workspace_id, data.key, job.id, scorecard, "rejudge")),
+            "confirmation": _digest((self.workspace_id, data.key, job.id, website_checks, "rejudge")),
         }
 
     def rejudge(self, data: RejudgeStart, ai: AIControl) -> dict:
@@ -223,21 +221,21 @@ class LeadEvaluationService:
         estimate = self.rejudge_estimate(data, ai)
         if data.confirmation != estimate["confirmation"]:
             raise ConflictError("The findings changed. Try again.")
-        job, review, _scorecard = self._completed_review(data.key)
-        scored_url = review.get("website_url")
-        if not scored_url and data.key.startswith("business:"):
+        job, review, _website_checks = self._completed_review(data.key)
+        checked_url = review.get("website_url")
+        if not checked_url and data.key.startswith("business:"):
             current = self.session.get(
                 LeadEvaluationModel, (self.workspace_id, data.key.removeprefix("business:")),
             )
             if current is not None and current.job_id == job.id:
-                scored_url = current.website_url
+                checked_url = current.website_url
         correlation = self._correlation(data.key)
         QueueRepository(self.session).enqueue(
             JobType.LEAD_EVALUATION,
             {
                 "workspace_id": self.workspace_id, "target": data.key,
                 "mode": "rejudge", "review": review,
-                "scored_website_url": scored_url,
+                "checked_website_url": checked_url,
             },
             idempotency_key=f"{JobType.LEAD_EVALUATION.value}:{correlation}",
             parent_run_id=correlation, max_attempts=1, commit=False, flush=False,
@@ -251,13 +249,13 @@ class LeadEvaluationService:
 
     def _completed_review(self, key: str) -> tuple[QueueJobModel, dict, dict]:
         job = self._latest_jobs([key]).get(key)
-        review = (job.payload.get("review") or {}) if job is not None else {}
-        scorecard = review.get("scorecard")
+        review = normalize_review(job.payload.get("review") or {}) if job is not None else {}
+        website_checks = review.get("website_checks")
         if job is not None and job.status in ACTIVE_STATUSES:
             raise ConflictError("Wait for the current evaluation to finish.")
-        if job is None or not isinstance(scorecard, dict) or not review.get("verdict"):
+        if job is None or not isinstance(website_checks, dict) or not review.get("verdict"):
             raise ConflictError("Evaluate this lead before correcting its website findings.")
-        return job, review, scorecard
+        return job, review, website_checks
 
     def _correlation(self, key: str) -> str:
         return _digest((self.workspace_id, key))
@@ -336,7 +334,7 @@ def evaluate_lead(session: Session, ai: AIControl, job: QueueJobModel) -> None:
     now = utcnow()
     evidence = {}
     context: dict = {}
-    scoring_inputs: dict = {}
+    check_inputs: dict = {}
     website_url = None
     if business is not None:
         rows = BusinessAttributeRepository(session).map_for_businesses([business.id]).get(business.id, {})
@@ -352,8 +350,6 @@ def evaluate_lead(session: Session, ai: AIControl, job: QueueJobModel) -> None:
                 continue
             value = attribute_value(row)
             if value is None or not isinstance(value, (str, int, float, bool)):
-                continue
-            if key in QUALITY_KEYS and (type(value) not in {int, float} or not 0 <= value <= 100):
                 continue
             evidence[key] = _evidence_entry(row, key, value)
         capture_row = rows.get(CAPTURE_ATTRIBUTE_KEY)
@@ -380,7 +376,7 @@ def evaluate_lead(session: Session, ai: AIControl, job: QueueJobModel) -> None:
         })
         city_row = rows.get("city")
         city_value = attribute_value(city_row) if city_row is not None else None
-        scoring_inputs.update({
+        check_inputs.update({
             "business_name": business.display_name,
             "business_phone": business.phone,
             "business_address": business.address,
@@ -398,21 +394,23 @@ def evaluate_lead(session: Session, ai: AIControl, job: QueueJobModel) -> None:
     session.rollback()  # Release the database connection before rendering or calling the model.
 
     previous = payload.get("review") if payload.get("mode") == "rejudge" else None
+    legacy_checked_url = payload.pop("scored_website_url", None)
+    checked_url = payload.pop("checked_website_url", None) or legacy_checked_url
     model_id = None
-    scorecard = None
+    website_checks = None
     if (
-        website_url and payload.get("scored_website_url") == website_url
-        and isinstance(previous, dict) and isinstance(previous.get("scorecard"), dict)
+        website_url and checked_url == website_url
+        and isinstance(previous, dict)
     ):
-        scorecard = previous["scorecard"]
+        website_checks = normalize_checks(previous.get("website_checks") or previous.get("scorecard"))
         model_id = previous.get("model")
     elif website_url and payload.get("ai_model") and evidence.get("website_ownership", {}).get("value") != "failed":
-        scorecard, model_id = _website_findings(
-            ai, payload, website_url, scoring_inputs, evidence, context,
+        website_checks, model_id = _website_findings(
+            ai, payload, website_url, check_inputs, evidence, context,
         )
 
     verdict, reason, assessment = assess_lead(
-        evidence, scorecard, has_recorded_url=bool(stored_url), website_url=website_url,
+        evidence, website_checks, has_recorded_url=bool(stored_url), website_url=website_url,
     )
     payload["review"] = {
         "verdict": verdict, "reason": reason, "model": model_id,
@@ -422,10 +420,9 @@ def evaluate_lead(session: Session, ai: AIControl, job: QueueJobModel) -> None:
         "assessment": assessment,
         "evidence": list(evidence.values()),
         "verdict_stale": False,
-        **({"scorecard": scorecard} if scorecard else {}),
+        **({"website_checks": website_checks} if website_checks else {}),
     }
     payload.pop("mode", None)
-    payload.pop("scored_website_url", None)
     row = session.get(QueueJobModel, job_id)
     if row is not None and row.status == JobStatus.RUNNING:
         row.payload = payload
@@ -438,12 +435,12 @@ def evaluate_lead(session: Session, ai: AIControl, job: QueueJobModel) -> None:
 
 FINDINGS_SYSTEM_PROMPT = (
     "Fill only the website attributes the supplied material supports. For each supported "
-    "website_checks entry, return its id, an observation, the scoring value, a short evidence quote "
+    "website_checks entry, return its id, an observation, the check status, a short evidence quote "
     "or visual observation, and the inspected source. The observation is the concise attribute "
     "value, such as '2 named testimonials', 'First name only', 'Desktop only', or 'Missing'. "
     "Use measured counts or units when available, and a short factual phrase otherwise. "
     "Use 'Missing' only for a feature confirmed absent in the inspected material. "
-    "Set the scoring value to pass, partial or fail using the supplied check rules. "
+    "Set the check status to pass, partial or fail using the supplied check rules. "
     "Omit any check the material cannot settle. A failed capture or an unseen part of the site "
     "does not establish that a feature is absent. Screenshots show only the first screen; use "
     "page_text and image_hints for photos, reviews and services. Return only structured checks. "
@@ -451,10 +448,10 @@ FINDINGS_SYSTEM_PROMPT = (
 )
 
 
-def _website_findings(ai, payload, website_url, scoring_inputs, evidence, context) -> tuple[dict, str | None]:
+def _website_findings(ai, payload, website_url, check_inputs, evidence, context) -> tuple[dict, str | None]:
     """Use the model only for website checks that need interpretation."""
     images, capture = _capture_website(website_url, ai.settings.website_capture_timeout_seconds, evidence)
-    check_input = _code_check_input(capture, scoring_inputs, evidence, website_url)
+    check_input = _code_check_input(capture, check_inputs, evidence, website_url)
     code_results = run_code_checks(check_input)
     page_loaded = bool(check_input.desktop or check_input.mobile or images)
     model_specs = checks_for_model(code_results) if page_loaded else []
@@ -500,7 +497,7 @@ def _website_findings(ai, payload, website_url, scoring_inputs, evidence, contex
         model_available=page_loaded,
     )
     contact_url = (check_input.desktop.get("contact_page") or {}).get("url")
-    return build_scorecard(
+    return build_checks(
         merged,
         captured_at=capture.captured_at if capture is not None else None,
         page_urls=[url for url in (capture.final_url if capture is not None else None, contact_url) if url],
@@ -517,12 +514,11 @@ def _code_check_input(
     if capture is not None:
         for viewport in capture.viewports:
             status = viewport.metrics.get("status_code")
-            # Facts from an error page would score the error page, not the site.
+            # Ignore error pages when collecting website evidence.
             if type(status) is int and 200 <= status < 300:
                 by_name[viewport.name] = viewport
     desktop, mobile = by_name.get("desktop"), by_name.get("mobile")
     review_count = (evidence.get("google_review_count") or {}).get("value")
-    performance = (evidence.get("performance_score") or {}).get("value")
     return CodeCheckInput(
         desktop=dict(desktop.facts) if desktop else {},
         mobile=dict(mobile.facts) if mobile else {},
@@ -537,7 +533,6 @@ def _code_check_input(
         business_phone=inputs.get("business_phone"),
         business_address=inputs.get("business_address"),
         google_review_count=int(review_count) if type(review_count) in {int, float} else None,
-        performance_score=float(performance) if type(performance) in {int, float} else None,
         trade=inputs.get("trade"),
         city=inputs.get("city"),
         current_year=utcnow().year,

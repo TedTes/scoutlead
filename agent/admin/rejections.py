@@ -1,13 +1,14 @@
 from typing import Literal
 from urllib.parse import urlsplit
 
-from sqlalchemy import String, and_, case, cast, func, literal, null, select, union_all
+from sqlalchemy import JSON, String, and_, case, cast, func, literal, null, select, union_all
 from sqlalchemy.orm import Session
 
 from business_attributes.source_payloads import source_payload_attribute_key
 from canonical.business_entity import GOOGLE_PLACES_SOURCES
 from canonical.normalization import first_raw_text, nested_raw
 from db.models import BusinessAttributeModel, BusinessModel, LeadEvaluationModel, LeadModel, ProductModel, WorkspaceModel
+from leads.assessment import normalize_review
 from leads.evaluated import current_evaluation_conditions
 
 
@@ -27,6 +28,7 @@ def list_rejected_businesses(
             business.website_url.label("website_url"), business.address.label("address"), business.phone.label("phone"),
             WorkspaceModel.name.label("workspace"), evaluation.verdict.label("state"),
             evaluation.review["reason"].as_string().label("reason"),
+            evaluation.review.label("website_review"),
             evaluation.review["assessment"]["review_count"].as_integer().label("review_count"),
             evaluation.review["assessment"]["minimum_reviews"].as_integer().label("minimum_reviews"),
             evaluation.updated_at.label("decided_at"),
@@ -38,7 +40,7 @@ def list_rejected_businesses(
             manual.id, business.id, func.coalesce(business.display_name, manual.company_name),
             func.coalesce(business.geography, business.market_key, manual.geography),
             func.coalesce(business.website_url, manual.website_url), business.address, business.phone, WorkspaceModel.name,
-            literal("dismissed"), manual.review_note, null(), null(),
+            literal("dismissed"), manual.review_note, cast(null(), JSON), null(), null(),
             func.coalesce(manual.reviewed_at, manual.updated_at), literal(True),
         ).select_from(manual).outerjoin(business, business.id == manual.business_id)
         .join(ProductModel, ProductModel.id == manual.product_id)
@@ -49,7 +51,7 @@ def list_rejected_businesses(
             func.coalesce(business.geography, business.market_key), business.website_url, business.address, business.phone,
             cast(null(), String),
             literal("closed"), literal("The business record is marked closed."),
-            null(), null(), business.updated_at, literal(True),
+            cast(null(), JSON), null(), null(), business.updated_at, literal(True),
         ).where(business.status == "closed"),
     ).subquery()
     statement = select(records)
@@ -64,6 +66,8 @@ def list_rejected_businesses(
     ).mappings()]
     places = _saved_google_places(session, {row["business_id"] for row in rows if row["business_id"]})
     for row in rows:
+        review = row.pop("website_review")
+        row["website_findings"] = normalize_review(review, stored_url=row["website_url"])["findings"] if review else []
         row["google_places"] = places.get(row["business_id"])
         row["website_url"] = _http_url(row["website_url"])
     return {"items": rows, "total": total, "page": page, "page_size": page_size}

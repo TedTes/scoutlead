@@ -314,46 +314,10 @@ export type VettingReview = {
   reason: string;
 };
 
-export type WebsiteCheckValue = "pass" | "partial" | "fail" | "unknown";
-
-export type WebsiteCheck = {
+export type WebsiteFinding = {
   id: string;
-  category: string;
   label: string;
-  points: number;
-  rule: { pass: string; partial: string | null; fail: string };
-  value: WebsiteCheckValue;
-  observation?: string | null;
-  evidence: string | null;
-  source: "code" | "llm";
-  reason: string | null;
-  inspected: string | null;
-  override?: { value: WebsiteCheckValue; evidence: string | null; by: string | null; at: string };
-};
-
-export type WebsiteScorecard = {
-  rubric_version: string;
-  captured_at: string | null;
-  page_urls: string[];
-  checks: WebsiteCheck[];
-  summary: {
-    site_score: number | null;
-    coverage: number;
-    average: number | null;
-    opportunity: number | null;
-    unknown_count: number;
-    categories: {
-      key: string;
-      label: string;
-      weight: number;
-      known_points: number;
-      earned_points: number;
-      score: number | null;
-      percent: number | null;
-      enough_data: boolean;
-    }[];
-    email_facts: { id: string; label: string; value: WebsiteCheckValue; points_lost: number; evidence: string }[];
-  };
+  observation: string;
 };
 
 export type LeadEvaluation = {
@@ -374,16 +338,10 @@ export type LeadEvaluation = {
     rubric_version?: string;
     verdict_stale?: boolean;
     assessment?: {
-      website_score: number | null;
+      website_state: "missing" | "findings" | "no_findings" | "unchecked" | "unverified";
       website_detail: string;
-      website_coverage: number | null;
-      minimum_website_coverage: number;
-      minimum_website_score: number;
-      review_count: number | null;
-      review_points: number | null;
-      minimum_reviews: number;
     };
-    scorecard?: WebsiteScorecard | null;
+    findings: WebsiteFinding[];
   } | null;
 };
 
@@ -1332,7 +1290,6 @@ export type AdminLeadOpportunity = {
   state: "gap" | "healthy" | "review" | "verified" | "no_gap" | "not_evaluated";
   reason: string;
   value: unknown;
-  score?: number | null;
   evidence_confidence?: number | null;
   source_evidence_id?: string | null;
   observed_at?: string | null;
@@ -1340,10 +1297,6 @@ export type AdminLeadOpportunity = {
 
 export type AdminLeadAssessment = {
   lead_state: "candidate" | "healthy" | "excluded" | "qualified" | "human_review" | "needs_review" | "no_opportunity" | "not_evaluated";
-  priority_score?: number;
-  priority_label?: string;
-  priority_confidence?: "verified" | "estimated" | "provisional" | "measured" | "excluded";
-  priority_reason?: string;
   eligibility: {
     state: "target" | "estimated" | "needs_review" | "excluded";
     checks: Array<{
@@ -1376,7 +1329,6 @@ export type AdminLeadAssessment = {
     state: "gap" | "healthy" | "review" | "verified" | "no_gap" | "not_evaluated";
     reason: string;
     value: unknown;
-    score?: number | null;
     evidence_confidence?: number | null;
     source_evidence_id?: string | null;
   } | null;
@@ -1395,58 +1347,11 @@ export type AdminBusinessSummary = {
   status: string;
   validation_state: "passed" | "attention" | "incomplete";
   evaluation_state?: "validated" | "not_evaluated" | "not_validated" | "not_valid";
-  data_quality_score: number | null;
-  data_quality_label: "reliable" | "review" | "poor" | "refresh_required" | "missing_evidence";
   match_state?: "matched" | "not_evaluated" | "not_validated" | "does_not_match" | "not_qualified" | "not_scoped";
   lead_assessment: AdminLeadAssessment;
-  lead_priority_score?: number;
-  lead_priority_label?: string;
   eligibility_state: "target" | "estimated" | "needs_review" | "excluded";
   evidence_coverage_state: "complete" | "partial" | "missing";
   verified_opportunity_count: number;
-  data_quality_breakdown: {
-    validation_scores?: Array<{
-      key: string;
-      label: string;
-      score: number | null;
-      status: string;
-      confidence: number | null;
-    }>;
-    informational_checks?: Array<{
-      key: string;
-      label: string;
-      score: number | null;
-      status: string;
-      confidence: number | null;
-      required?: boolean;
-    }>;
-    opportunity_scores: Array<{
-      key: string;
-      label: string;
-      score: number | null;
-      weight: number;
-      basis: string;
-      label_state: "strong" | "moderate" | "low" | "unscored";
-      evidence_confidence?: number | null;
-      evidence_state?: string;
-      resolution_state?: string;
-      quality_state?: string;
-      source_evidence_id?: string | null;
-      observed_at?: string | null;
-      expires_at?: string | null;
-    }>;
-    scored_attribute_count: number;
-    attribute_count: number;
-    limitations: string[];
-    quality_reasons: Array<{
-      code: string;
-      impact: "positive" | "negative";
-      severity: "info" | "warning" | "critical";
-      check: string;
-      score: number | null;
-      message: string;
-    }>;
-  };
   website_url?: string | null;
   domain?: string | null;
   phone?: string | null;
@@ -1482,6 +1387,7 @@ export type AdminRejection = {
     observed_at: string;
   } | null;
   workspace: string | null;
+  website_findings: WebsiteFinding[];
   state: AdminRejectionState;
   reason: string | null;
   review_count: number | null;
@@ -1493,6 +1399,7 @@ export type AdminRejection = {
 export type AdminWorkerFailure = Pick<QueueJob, "id" | "type" | "status" | "attempts" | "last_error" | "updated_at">;
 
 export type AdminBusinessDetail = AdminBusinessSummary & {
+  website_findings: WebsiteFinding[];
   normalized_name: string;
   latitude?: number | null;
   longitude?: number | null;
@@ -1515,7 +1422,6 @@ export type AdminBusinessDetail = AdminBusinessSummary & {
     verification_provider?: string | null;
     verification_checked_at?: string | null;
     verification_reason?: string | null;
-    verification_score?: number | null;
     first_seen_at: string;
     last_seen_at: string;
   }>;
@@ -1538,12 +1444,6 @@ export type AdminBusinessSignal = {
   expires_at?: string | null;
 };
 
-export type AdminAttributeLineageOpportunity = {
-  key: string;
-  label: string;
-  weight: number;
-};
-
 export type AdminAttributeLineageSignal = {
   definition_id: string;
   key: string;
@@ -1553,7 +1453,6 @@ export type AdminAttributeLineageSignal = {
   opportunity_direction: string;
   matches_opportunity_value: boolean;
   eligible_for_matching: boolean;
-  opportunity?: AdminAttributeLineageOpportunity | null;
 };
 
 export type AdminAttributeLineageValue = {
@@ -1561,9 +1460,6 @@ export type AdminAttributeLineageValue = {
   key: string;
   value: unknown;
   value_type: string;
-  opportunity_score?: number | null;
-  score_version?: number | null;
-  score_reason?: string | null;
   evidence_confidence?: number | null;
   confidence: number;
   resolution_state: string;
