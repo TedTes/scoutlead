@@ -107,6 +107,7 @@ type BulkReview = {
   error?: string;
   initialChannel?: OutreachDraftChannel;
 };
+type BatchDraftResult = { package: OutreachPackage; channel: OutreachDraftChannel };
 const bulkOutreachDefaultSubject = "Quick question for {{business_name}}";
 const bulkOutreachDefaultBody = `Hello {{recipient_name}},
 
@@ -223,7 +224,7 @@ export function ResultsScreen({
   const [scheduleResolution, setScheduleResolution] = useState<TerritoryResolution | null>(null);
   const [scheduleBusy, setScheduleBusy] = useState(false);
   const [pendingExport, setPendingExport] = useState<PendingBusinessExport | null>(null);
-  const [generatedPackages, setGeneratedPackages] = useState<Record<string, OutreachPackage>>({});
+  const [generatedPackages, setGeneratedPackages] = useState<Record<string, BatchDraftResult>>({});
 
   const selectedTerritory = selectedDiscoveryRun?.territory_id
     ? territories.find((territory) => territory.id === selectedDiscoveryRun.territory_id)
@@ -1112,7 +1113,15 @@ export function ResultsScreen({
               contacts={bulkReview.contacts}
               allMatching={bulkReview.allMatching}
               initialChannel={bulkReview.initialChannel}
-              onGenerated={(resultId, outreachPackage) => setGeneratedPackages((current) => ({ ...current, [resultId]: outreachPackage }))}
+              onGenerated={(resultId, draftResult) => setGeneratedPackages((current) => ({ ...current, [resultId]: draftResult }))}
+              onCompleted={(contactIds) => {
+                setBulkReview(null);
+                const ready = visibleContacts.find((contact) => contactIds.has(contact.id));
+                if (ready && (!detailContact || !contactIds.has(detailContact.id))) {
+                  setSelectedContactId(ready.id);
+                  setDetailPanelOpen(true);
+                }
+              }}
               onGeneratingChange={setGeneratingBulkDrafts}
               onClose={closeBulkReview}
             />
@@ -1422,7 +1431,7 @@ function OutreachWorkspace({
   persistent = false,
 }: {
   contact: DiscoveryResult;
-  bulkGeneratedPackage?: OutreachPackage;
+  bulkGeneratedPackage?: BatchDraftResult;
   mode?: "shortlisted" | "contacted";
   onClose: () => void;
   onGetPackage: () => Promise<OutreachPackage | null>;
@@ -1479,7 +1488,7 @@ function OutreachWorkspace({
       const existing = await onGetPackage();
       setOutreachPackage(existing);
       setDraft(existing?.content || null);
-      setActiveGeneratedChannel(firstDraftChannel(existing));
+      setActiveGeneratedChannel(bulkGeneratedPackage?.channel ?? firstDraftChannel(existing));
       setDirty(false);
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : String(error));
@@ -1502,9 +1511,9 @@ function OutreachWorkspace({
   useEffect(() => {
     if (loading || dirty || !bulkGeneratedPackage || bulkGeneratedPackage === lastBulkGeneratedPackage.current) return;
     lastBulkGeneratedPackage.current = bulkGeneratedPackage;
-    setOutreachPackage(bulkGeneratedPackage);
-    setDraft(bulkGeneratedPackage.content);
-    setActiveGeneratedChannel(firstDraftChannel(bulkGeneratedPackage));
+    setOutreachPackage(bulkGeneratedPackage.package);
+    setDraft(bulkGeneratedPackage.package.content);
+    setActiveGeneratedChannel(bulkGeneratedPackage.channel);
     setLoadError("");
   }, [bulkGeneratedPackage, loading, dirty]);
 
@@ -2926,13 +2935,15 @@ function PersonalizedBulkOutreachPanel({
   allMatching,
   initialChannel,
   onGenerated,
+  onCompleted,
   onGeneratingChange,
   onClose,
 }: {
   contacts: DiscoveryResult[];
   allMatching: boolean;
   initialChannel?: OutreachDraftChannel;
-  onGenerated: (resultId: string, outreachPackage: OutreachPackage) => void;
+  onGenerated: (resultId: string, draftResult: BatchDraftResult) => void;
+  onCompleted: (contactIds: Set<string>) => void;
   onGeneratingChange: (generating: boolean) => void;
   onClose: () => void;
 }) {
@@ -2952,6 +2963,12 @@ function PersonalizedBulkOutreachPanel({
   const [generating, setGenerating] = useState(false);
   const [generationState, setGenerationState] = useState<Record<string, "pending" | "working" | "generated" | "failed">>({});
   const [generationErrors, setGenerationErrors] = useState<Record<string, string>>({});
+  const mounted = useRef(false);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -3107,20 +3124,22 @@ function PersonalizedBulkOutreachPanel({
   const generateSelected = async () => {
     const selected = targetContacts;
     if (!selected.length || !selectedChannels.length || generating) return;
+    const previewChannel = selectedChannels.includes(activePreviewChannel) ? activePreviewChannel : selectedChannels[0];
     setGenerating(true);
     onGeneratingChange(true);
     setGenerationErrors({});
     setGenerationState(Object.fromEntries(selected.map((contact) => [contact.id, "pending"])));
 
+    const readyIds = new Set<string>();
     let cursor = 0;
     const worker = async () => {
       while (cursor < selected.length) {
         const contact = selected[cursor];
         cursor += 1;
         const resultId = contact.audience_result_id || (contact.id.startsWith("audience_result_") ? contact.id : "");
-        if (!resultId) continue;
         setGenerationState((current) => ({ ...current, [contact.id]: "working" }));
         try {
+          if (!resultId) throw new Error("Drafts unavailable for this business.");
           const existing = await territoryApi.getOutreachPackage(resultId);
           const previous = existing?.content.outreach_input;
           const generated = await territoryApi.generateOutreachPackage(resultId, {
@@ -3135,7 +3154,8 @@ function PersonalizedBulkOutreachPanel({
             example_message: null,
           });
           setGeneratedPackages((current) => ({ ...current, [contact.id]: generated }));
-          onGenerated(resultId, generated);
+          onGenerated(resultId, { package: generated, channel: previewChannel });
+          readyIds.add(contact.id);
           setGenerationState((current) => ({ ...current, [contact.id]: "generated" }));
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
@@ -3151,16 +3171,19 @@ function PersonalizedBulkOutreachPanel({
       setGenerating(false);
       onGeneratingChange(false);
     }
-  };
-
-  useEffect(() => {
-    if (generating || !Object.keys(generationState).length || completedCount !== Object.keys(generationState).length) return;
+    if (!mounted.current) return;
+    const failures = selected.length - readyIds.size;
     showToast({
-      title: generatedCount ? "Outreach generated" : "Generation failed",
-      message: `${generatedCount} prepared${failedCount ? ` · ${failedCount} failed` : ""}`,
-      tone: generatedCount ? "green" : "red",
+      title: readyIds.size ? "Outreach generated" : "Generation failed",
+      message: `${readyIds.size} prepared${failures ? ` · ${failures} failed` : ""}`,
+      tone: failures ? readyIds.size ? "amber" : "red" : "green",
     });
-  }, [completedCount, failedCount, generatedCount, generating, generationState, showToast]);
+    if (!failures) {
+      onCompleted(readyIds);
+      return;
+    }
+    readyIds.forEach((id) => selection.toggle(id));
+  };
 
   return (
     <section className="bulk-outreach-panel personalized-bulk-panel" role="dialog" aria-modal="true" aria-label="Generate drafts">
@@ -3334,7 +3357,7 @@ function PersonalizedBulkOutreachPanel({
         {failedCount ? <span className="bulk-warning">{failedCount} failed</span> : null}
         <button className="runbtn bulk-send-selected" type="button" disabled={generating || !targetContacts.length || !selectedChannels.length} onClick={() => void generateSelected()}>
           {generating ? <RotateCw className="spin" size={14} /> : <Sparkles size={14} />}
-          <span>{generating ? `${completedCount} of ${targetContacts.length}` : "Generate drafts"}</span>
+          <span>{generating ? `${completedCount} of ${targetContacts.length}` : failedCount ? "Retry selected" : "Generate drafts"}</span>
         </button>
       </footer>
     </section>
