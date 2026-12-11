@@ -48,6 +48,7 @@ import type {
   ContactVerificationStatus,
   DiscoveryRun,
   DiscoveryResult,
+  FollowUpDraftChannel,
   GeneratedOutreach,
   LeadContactPolicyInput,
   LeadDemo,
@@ -1451,6 +1452,8 @@ function OutreachWorkspace({
   const [demo, setDemo] = useState<LeadDemo | null>(null);
   const [generatingDemoDrafts, setGeneratingDemoDrafts] = useState(false);
   const [demoGenerationError, setDemoGenerationError] = useState("");
+  const [generatingFollowUp, setGeneratingFollowUp] = useState<FollowUpDraftChannel | null>(null);
+  const [followUpError, setFollowUpError] = useState<{ channel: FollowUpDraftChannel; message: string }>();
   const [markingSent, setMarkingSent] = useState(false);
   const [outreachPackage, setOutreachPackage] = useState<OutreachPackage | null>(null);
   const [draft, setDraft] = useState<OutreachPackageContent | null>(null);
@@ -1573,6 +1576,26 @@ function OutreachWorkspace({
     }
   };
 
+  const generateFollowUp = async (channel: FollowUpDraftChannel) => {
+    if (!outreachPackage) return;
+    const updated = await territoryApi.generateOutreachFollowUp(outreachPackage.id, channel);
+    setOutreachPackage(updated);
+    setDraft(updated.content);
+  };
+
+  const requestFollowUp = async (channel: FollowUpDraftChannel) => {
+    if (generatingFollowUp || generatingDemoDrafts || dirty || saveState === "saving") return;
+    setGeneratingFollowUp(channel);
+    setFollowUpError(undefined);
+    try {
+      await generateFollowUp(channel);
+    } catch (error) {
+      setFollowUpError({ channel, message: error instanceof Error ? error.message : "Could not generate the follow-up." });
+    } finally {
+      setGeneratingFollowUp(null);
+    }
+  };
+
   const markChannelSent = async () => {
     if (!outreachPackage || markingSent) return;
     setMarkingSent(true);
@@ -1589,6 +1612,9 @@ function OutreachWorkspace({
     ? undefined
     : draft?.generated_outreach;
   const channelDraft = generatedOutreach?.channels[activeGeneratedChannel];
+  const followUpChannel = activeGeneratedChannel === "call" ? null : activeGeneratedChannel;
+  const hasFollowUp = followUpChannel === "email" ? generatedOutreach?.channels.email?.follow_up_body
+    : followUpChannel ? generatedOutreach?.channels[followUpChannel]?.follow_up : null;
   const channelCopy = generatedChannelText(generatedOutreach?.channels, activeGeneratedChannel);
   const contactPhone = getPhone(contact) || undefined;
   const touchContacts = {
@@ -1641,7 +1667,7 @@ function OutreachWorkspace({
     field: string,
     value: string,
   ) => {
-    if (!draft?.generated_outreach || generatingDemoDrafts) return;
+    if (!draft?.generated_outreach || generatingDemoDrafts || generatingFollowUp) return;
     const current = draft.generated_outreach;
     const channelValue = current.channels[channel];
     const nextChannel = field === "talking_points"
@@ -1747,7 +1773,9 @@ function OutreachWorkspace({
           <div className="outreach-tab-layout">
             <ContactedOutreach api={territoryApi}
               lead={{ ...contact, contact_phone: contactPhone }} onChanged={onOutreachChanged}
-              demo={demo} drafts={generatedOutreach?.channels} businessJson={businessJsonPanel} />
+              demo={demo} drafts={generatedOutreach?.channels}
+              onGenerateFollowUp={outreachPackage && generatedOutreach ? generateFollowUp : undefined}
+              businessJson={businessJsonPanel} />
           </div>
         ) : (
           <div className="outreach-tab-layout">
@@ -1786,13 +1814,17 @@ function OutreachWorkspace({
                     {activeGeneratedChannel === "instagram" && generatedOutreach.channels.instagram ? (
                       <>
                         <label><span>Initial message</span><AutoGrowTextarea ariaLabel="Instagram initial message" value={generatedOutreach.channels.instagram.initial} onChange={(value) => updateGeneratedChannel("instagram", "initial", value)} /></label>
-                        <label><span>Follow-up</span><AutoGrowTextarea ariaLabel="Instagram follow-up" value={generatedOutreach.channels.instagram.follow_up} onChange={(value) => updateGeneratedChannel("instagram", "follow_up", value)} /></label>
+                        {generatedOutreach.channels.instagram.follow_up != null ? (
+                          <label><span>Follow-up</span><AutoGrowTextarea ariaLabel="Instagram follow-up" value={generatedOutreach.channels.instagram.follow_up} onChange={(value) => updateGeneratedChannel("instagram", "follow_up", value)} /></label>
+                        ) : null}
                       </>
                     ) : null}
                     {activeGeneratedChannel === "sms" && generatedOutreach.channels.sms ? (
                       <>
                         <label><span>Initial text</span><AutoGrowTextarea ariaLabel="Text initial message" value={generatedOutreach.channels.sms.initial} onChange={(value) => updateGeneratedChannel("sms", "initial", value)} /></label>
-                        <label><span>Follow-up</span><AutoGrowTextarea ariaLabel="Text follow-up" value={generatedOutreach.channels.sms.follow_up} onChange={(value) => updateGeneratedChannel("sms", "follow_up", value)} /></label>
+                        {generatedOutreach.channels.sms.follow_up != null ? (
+                          <label><span>Follow-up</span><AutoGrowTextarea ariaLabel="Text follow-up" value={generatedOutreach.channels.sms.follow_up} onChange={(value) => updateGeneratedChannel("sms", "follow_up", value)} /></label>
+                        ) : null}
                       </>
                     ) : null}
                     {activeGeneratedChannel === "email" && generatedOutreach.channels.email ? (
@@ -1800,8 +1832,12 @@ function OutreachWorkspace({
                         <p className="gmail-draft-recipient">To {touchContacts.email || "Email unavailable"}</p>
                         <label><span>Subject</span><input value={generatedOutreach.channels.email.subject} onChange={(event) => updateGeneratedChannel("email", "subject", event.target.value)} /></label>
                         <label><span>Email</span><AutoGrowTextarea ariaLabel="Email body" value={generatedOutreach.channels.email.body} onChange={(value) => updateGeneratedChannel("email", "body", value)} /></label>
-                        <label><span>Follow-up subject</span><input value={generatedOutreach.channels.email.follow_up_subject} onChange={(event) => updateGeneratedChannel("email", "follow_up_subject", event.target.value)} /></label>
-                        <label><span>Follow-up</span><AutoGrowTextarea ariaLabel="Email follow-up" value={generatedOutreach.channels.email.follow_up_body} onChange={(value) => updateGeneratedChannel("email", "follow_up_body", value)} /></label>
+                        {generatedOutreach.channels.email.follow_up_body != null ? (
+                          <>
+                            <label><span>Follow-up subject</span><input value={generatedOutreach.channels.email.follow_up_subject ?? ""} onChange={(event) => updateGeneratedChannel("email", "follow_up_subject", event.target.value)} /></label>
+                            <label><span>Follow-up</span><AutoGrowTextarea ariaLabel="Email follow-up" value={generatedOutreach.channels.email.follow_up_body} onChange={(value) => updateGeneratedChannel("email", "follow_up_body", value)} /></label>
+                          </>
+                        ) : null}
                       </>
                     ) : null}
                     {activeGeneratedChannel === "call" && generatedOutreach.channels.call ? (
@@ -1812,6 +1848,7 @@ function OutreachWorkspace({
                       </>
                     ) : null}
                     {loadError || demoGenerationError ? <p className="outreach-generation-error"><AlertTriangle size={14} />{loadError || demoGenerationError}</p> : null}
+                    {followUpError?.channel === activeGeneratedChannel ? <p role="alert" className="outreach-generation-error">{followUpError.message}</p> : null}
                     {activeGeneratedChannel === "email" && gmailDraftError ? (
                       <p role="alert" className="outreach-generation-error">{gmailDraftError}</p>
                     ) : null}
@@ -1820,6 +1857,13 @@ function OutreachWorkspace({
                   <footer className="generated-channel-footer">
                     {saveState !== "idle" ? <em className={`is-${saveState}`}>{saveState === "saving" ? "Saving…" : saveState === "saved" ? "Saved" : "Save failed"}</em> : null}
                     {saveState === "error" ? <button className="secondary" type="button" onClick={() => setSaveState("idle")}>Retry save</button> : null}
+                    {followUpChannel && !hasFollowUp ? (
+                      <button className="secondary" type="button"
+                        disabled={dirty || Boolean(generatingFollowUp) || generatingDemoDrafts || saveState === "saving"}
+                        onClick={() => void requestFollowUp(followUpChannel)}>
+                        <Sparkles size={14} />{generatingFollowUp === followUpChannel ? "Generating follow-up…" : "Generate follow-up"}
+                      </button>
+                    ) : null}
                     {channelCopy ? <button type="button" onClick={() => void copyChannel()}>{channelCopied ? <Check size={14} /> : <Copy size={14} />}{channelCopied ? "Copied" : "Copy"}</button> : null}
                     {activeGeneratedChannel === "email" && touchContacts.email && gmailDraftConnected ? (
                       gmailDraftLink ? (
@@ -1844,7 +1888,7 @@ function OutreachWorkspace({
                         }} />
                     ) : null}
                     {demo?.status === "approved" ? (
-                      <button className="secondary" type="button" disabled={dirty || generatingDemoDrafts || saveState === "saving"}
+                      <button className="secondary" type="button" disabled={dirty || generatingDemoDrafts || Boolean(generatingFollowUp) || saveState === "saving"}
                         onClick={() => void regenerateDemoDraft()}>
                         {generatingDemoDrafts ? "Generating…" : channelCopy ? "Regenerate" : "Generate"}
                       </button>

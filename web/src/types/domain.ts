@@ -832,6 +832,8 @@ export type OutreachTemplate = {
   updated_at: string;
 };
 
+export type FollowUpDraftChannel = "instagram" | "sms" | "email";
+
 export type GeneratedOutreach = {
   proposal: {
     positive_detail: string;
@@ -840,9 +842,9 @@ export type GeneratedOutreach = {
     proof_url?: string | null;
   };
   channels: {
-    instagram?: { initial: string; follow_up: string } | null;
-    sms?: { initial: string; follow_up: string } | null;
-    email?: { subject: string; body: string; follow_up_subject: string; follow_up_body: string } | null;
+    instagram?: { initial: string; follow_up?: string | null } | null;
+    sms?: { initial: string; follow_up?: string | null } | null;
+    email?: { subject: string; body: string; follow_up_subject?: string | null; follow_up_body?: string | null } | null;
     call?: { opener: string; talking_points: string[]; close: string } | null;
   };
   prompt_version: number;

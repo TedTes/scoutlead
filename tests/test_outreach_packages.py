@@ -358,6 +358,55 @@ def test_save_generated_email_to_gmail_then_sync_sent_message(monkeypatch, strea
         assert lead.last_contacted_at is not None
 
 
+def test_follow_up_is_requested_separately_and_preserved_when_regenerating_initial_draft() -> None:
+    from outcomes.schemas import LeadOutcome, LeadOutcomeCreate, OutcomeChannel
+    from outcomes.service import OutcomeService
+
+    class FollowUpLLM(_StructuredLLM):
+        def generate_object(self, **kwargs):
+            if kwargs["task"] == "outreach_follow_up_generation":
+                self.calls.append(kwargs)
+                return kwargs["response_model"].model_validate({
+                    "subject": "Following up",
+                    "body": "Would it be helpful if I sent over a short example?",
+                })
+            return super().generate_object(**kwargs)
+
+    with _session_factory()() as session:
+        result = _seed_result(session, confirmed=True)
+        llm = FollowUpLLM()
+        workspace = "workspace:first"
+        service = OutreachPackageService(session, workspace_id=workspace, llm=llm)
+        request = OutreachGenerateRequest(outreach_input=OutreachGenerationInput(channels=["email", "sms"]))
+        package = service.generate(result.id, request)
+        initial = package.content.generated_outreach.channels
+        assert initial.email.follow_up_body is None
+        assert initial.sms.follow_up is None
+        assert "follow_up" not in str(llm.calls[0]["response_model"].model_json_schema())
+
+        OutcomeService(session, workspace_id=workspace).record(
+            result.outreach_lead_id,
+            LeadOutcomeCreate(
+                channel=OutcomeChannel.EMAIL, outcome=LeadOutcome.MESSAGE_SENT,
+                details={"subject": "Actual sent subject", "body": "This is the message we sent."},
+            ),
+        )
+        followed_up = service.generate_follow_up(package.id, "email")
+        channels = followed_up.content.generated_outreach.channels
+        assert channels.email.body == initial.email.body
+        assert channels.email.follow_up_subject == "Following up"
+        assert channels.sms.follow_up is None
+        assert llm.calls[-1]["context"]["previous_message"]["body"] == "This is the message we sent."
+        assert llm.calls[-1]["context"]["was_sent"] is True
+        assert service.generate_follow_up(package.id, "email").content.generated_outreach.channels == channels
+        assert len(llm.calls) == 2
+        regenerated = service.generate(result.id, request)
+        assert regenerated.content.generated_outreach.channels.email.follow_up_body == channels.email.follow_up_body
+        assert [call["task"] for call in llm.calls] == [
+            "outreach_channel_generation", "outreach_follow_up_generation", "outreach_channel_generation",
+        ]
+
+
 def test_saving_context_does_not_generate_or_replace_existing_drafts() -> None:
     with _session_factory()() as session:
         result = _seed_result(session, confirmed=True)

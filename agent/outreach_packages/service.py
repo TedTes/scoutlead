@@ -23,6 +23,7 @@ from db.models import (
     WorkspaceModel,
 )
 from outreach_packages.schemas import (
+    FollowUpDraftChannel,
     OutreachAnalyticsRead,
     OutreachEvidence,
     OutreachEventCreate,
@@ -208,6 +209,7 @@ class OutreachPackageService:
                     outreach_input=data.outreach_input,
                     generate_channels=True,
                 )
+                self.session.refresh(existing, with_for_update=True)
                 if existing.provider != "template":
                     generated = _merge_generated_channels(
                         OutreachPackageContent.model_validate(existing.content),
@@ -554,6 +556,57 @@ class OutreachPackageService:
         self.session.refresh(row)
         return self._read(row, business, result)
 
+    def generate_follow_up(
+        self, package_id: str, channel: FollowUpDraftChannel,
+    ) -> OutreachPackageRead:
+        row = self._owned(package_id, write=True)
+        result, _, _, business, _ = self._context(row.audience_result_id)
+        lead = self.session.get(LeadModel, row.lead_id)
+        if (
+            not lead or not (lead.shortlisted_at or lead.last_contacted_at)
+            or lead.review_status == "not_fit" or lead.contact_policy_status != "allowed"
+            or lead.outreach_stage in {"won", "lost"}
+        ):
+            raise WorkflowBoundaryError("This business is unavailable for follow-up.")
+        content = OutreachPackageContent.model_validate(row.content)
+        outreach = content.generated_outreach
+        channel_draft = getattr(outreach.channels, channel) if outreach else None
+        if channel_draft is None:
+            raise WorkflowBoundaryError("Generate an initial draft for this channel first.")
+        follow_up_field = "follow_up_body" if channel == "email" else "follow_up"
+        if getattr(channel_draft, follow_up_field):
+            return self._read(row, business, result)
+
+        prior_message = (
+            {"subject": channel_draft.subject, "body": channel_draft.body}
+            if channel == "email" else {"body": channel_draft.initial}
+        )
+        latest_sent = next(
+            (
+                event.details
+                for event in OutcomeService(self.session, workspace_id=self.workspace_id).list_for_lead(lead.id)
+                if event.channel == _outcome_channel(channel)
+                and event.outcome in {LeadOutcome.MESSAGE_SENT, LeadOutcome.CONTACTED}
+                and (event.details or {}).get("body")
+            ),
+            None,
+        )
+        if latest_sent:
+            prior_message = {"subject": latest_sent.get("subject"), "body": latest_sent["body"]}
+        follow_up = StructuredOutreachGenerator(llm=self.llm).generate_follow_up(channel, {
+            "business_name": business.display_name,
+            "previous_message": prior_message,
+            "was_sent": latest_sent is not None,
+        })
+        merged = outreach.channels.model_copy(update={
+            channel: channel_draft.model_copy(update=follow_up),
+        })
+        content.generated_outreach = outreach.model_copy(update={"channels": merged})
+        row.content = content.model_dump()
+        self.session.commit()
+        self.session.refresh(row)
+        return self._read(row, business, result)
+
     def classify_response(
         self,
         package_id: str,
@@ -783,7 +836,7 @@ class OutreachPackageService:
         )
 
     def _owned(self, package_id: str, *, write: bool = False) -> MessageModel:
-        row = self.session.get(MessageModel, package_id, with_for_update=write)
+        row = self.session.get(MessageModel, package_id, with_for_update=write, populate_existing=write)
         if row is None or row.channel != "outreach_package":
             raise NotFoundError("outreach package not found", {"package_id": package_id})
         if self.workspace_id is not None:
@@ -1090,15 +1143,15 @@ def _merge_generated_channels(
         return generated
 
     channel_names = ("instagram", "sms", "email", "call")
-    merged_channels = generated_outreach.channels.model_copy(
-        update={
-            channel: (
-                getattr(generated_outreach.channels, channel)
-                or getattr(previous_outreach.channels, channel)
-            )
-            for channel in channel_names
-        }
-    )
+    merged_drafts = {}
+    for channel in channel_names:
+        initial = getattr(generated_outreach.channels, channel)
+        previous_draft = getattr(previous_outreach.channels, channel)
+        if initial is not None and previous_draft is not None:
+            follow_up = previous_draft.model_dump(include={"follow_up", "follow_up_subject", "follow_up_body"})
+            initial = initial.model_copy(update=follow_up)
+        merged_drafts[channel] = initial or previous_draft
+    merged_channels = generated_outreach.channels.model_copy(update=merged_drafts)
     selected_channels = [
         channel for channel in channel_names if getattr(merged_channels, channel) is not None
     ]

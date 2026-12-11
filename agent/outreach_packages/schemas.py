@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field, model_validator
 
 OutreachChannel = Literal["message", "call", "form", "email"]
 OutreachDraftChannel = Literal["instagram", "sms", "email", "call"]
+FollowUpDraftChannel = Literal["instagram", "sms", "email"]
 OutreachEventChannel = Literal[
     "instagram",
     "sms",
@@ -96,19 +97,19 @@ class OutreachProposal(BaseModel):
 
 class SocialChannelDraft(BaseModel):
     initial: str = Field(min_length=20, max_length=1200)
-    follow_up: str = Field(min_length=10, max_length=600)
+    follow_up: str | None = Field(default=None, min_length=10, max_length=600)
 
 
 class SmsChannelDraft(BaseModel):
     initial: str = Field(min_length=20, max_length=320)
-    follow_up: str = Field(min_length=10, max_length=240)
+    follow_up: str | None = Field(default=None, min_length=10, max_length=240)
 
 
 class EmailChannelDraft(BaseModel):
     subject: str = Field(min_length=2, max_length=120)
     body: str = Field(min_length=20, max_length=1600)
-    follow_up_subject: str = Field(min_length=2, max_length=120)
-    follow_up_body: str = Field(min_length=20, max_length=1000)
+    follow_up_subject: str | None = Field(default=None, min_length=2, max_length=120)
+    follow_up_body: str | None = Field(default=None, min_length=20, max_length=1000)
 
 
 class CallChannelDraft(BaseModel):
@@ -119,34 +120,57 @@ class CallChannelDraft(BaseModel):
 
 class GeneratedSocialChannelDraft(BaseModel):
     initial: str = Field(min_length=20, max_length=700)
-    follow_up: str = Field(min_length=10, max_length=320)
 
     @model_validator(mode="after")
     def enforce_word_limits(self):
         if len(self.initial.split()) > 110:
             raise ValueError("Instagram initial message must be 110 words or fewer")
-        if len(self.follow_up.split()) > 45:
-            raise ValueError("Instagram follow-up must be 45 words or fewer")
         return self
 
 
 class GeneratedSmsChannelDraft(BaseModel):
     initial: str = Field(min_length=20, max_length=160)
-    follow_up: str = Field(min_length=10, max_length=160)
 
 
 class GeneratedEmailChannelDraft(BaseModel):
     subject: str = Field(min_length=2, max_length=120)
     body: str = Field(min_length=20, max_length=1200)
-    follow_up_subject: str = Field(min_length=2, max_length=120)
-    follow_up_body: str = Field(min_length=20, max_length=700)
 
     @model_validator(mode="after")
     def enforce_word_limits(self):
         if len(self.body.split()) > 180:
             raise ValueError("Email body must be 180 words or fewer")
-        if len(self.follow_up_body.split()) > 90:
+        return self
+
+
+class GeneratedEmailFollowUp(BaseModel):
+    subject: str = Field(min_length=2, max_length=120)
+    body: str = Field(min_length=20, max_length=700)
+
+    @model_validator(mode="after")
+    def enforce_word_limit(self):
+        if len(self.body.split()) > 90:
             raise ValueError("Email follow-up must be 90 words or fewer")
+        return self
+
+
+class GeneratedInstagramFollowUp(BaseModel):
+    body: str = Field(min_length=10, max_length=320)
+
+    @model_validator(mode="after")
+    def enforce_word_limit(self):
+        if len(self.body.split()) > 45:
+            raise ValueError("Instagram follow-up must be 45 words or fewer")
+        return self
+
+
+class GeneratedSmsFollowUp(BaseModel):
+    body: str = Field(min_length=10, max_length=160)
+
+    @model_validator(mode="after")
+    def enforce_segment_limit(self):
+        if not self.body.isascii() or len(self.body) + sum(char in "^{}\\[~]|" for char in self.body) > 160:
+            raise ValueError("SMS follow-up must fit in one text segment")
         return self
 
 
@@ -314,6 +338,10 @@ class OutreachPackageUpdate(BaseModel):
 
 class OutreachMarkSentRequest(BaseModel):
     channel: OutreachDraftChannel
+
+
+class OutreachFollowUpRequest(BaseModel):
+    channel: FollowUpDraftChannel
 
 
 class OutreachGenerateRequest(BaseModel):

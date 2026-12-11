@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { Ellipsis, ExternalLink, Plus } from "lucide-react";
 import type { ApiClient } from "../api/client";
 import type {
-  DiscoveryResult, FollowUpInput, GeneratedOutreach, LeadDemo, LeadOutcomeChannel, LeadOutcomeRecord, LeadOutcomeValue,
+  DiscoveryResult, FollowUpDraftChannel, FollowUpInput, GeneratedOutreach, LeadDemo, LeadOutcomeChannel, LeadOutcomeRecord, LeadOutcomeValue,
   OutreachStage, OutreachStatus, TouchDetails, TouchInput,
 } from "../types/domain";
 import { Modal } from "../shared-ui";
@@ -255,12 +255,13 @@ function ContactTimeline({ entries }: { entries: { event: LeadOutcomeRecord; lin
   );
 }
 
-export function ContactedOutreach({ api, lead, onChanged, demo, drafts, businessJson }: {
+export function ContactedOutreach({ api, lead, onChanged, demo, drafts, onGenerateFollowUp, businessJson }: {
   api: ApiClient;
   lead: DiscoveryResult;
   onChanged?: () => Promise<void>;
   demo?: LeadDemo | null;
   drafts?: GeneratedOutreach["channels"];
+  onGenerateFollowUp?: (channel: FollowUpDraftChannel) => Promise<void>;
   businessJson?: ReactNode;
 }) {
   const leadId = lead.outreach_lead_id || lead.id;
@@ -277,6 +278,8 @@ export function ContactedOutreach({ api, lead, onChanged, demo, drafts, business
   const [activeChannel, setActiveChannel] = useState<OutreachChannel>();
   const [openDetails, setOpenDetails] = useState<"json" | "history" | "status" | "follow-up">();
   const [smsNotice, setSmsNotice] = useState("");
+  const [generatingFollowUp, setGeneratingFollowUp] = useState(false);
+  const [expandedFollowUp, setExpandedFollowUp] = useState<FollowUpDraftChannel>();
   const tabId = useId();
   const moreMenu = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
@@ -325,11 +328,25 @@ export function ContactedOutreach({ api, lead, onChanged, demo, drafts, business
   const channelEvents = entries.filter((entry) => entry.channel === selectedChannel);
   const unassignedEvents = entries.filter((entry) => !entry.channel || !isOutreachChannel(entry.channel));
   const due = reminder ? followUpDue(reminder.due_at) : null;
-  const nextChannel = reminder?.channel;
-  const followUpSubject = nextChannel === "email" ? drafts?.email?.follow_up_subject : undefined;
-  const followUpBody = nextChannel === "email" ? drafts?.email?.follow_up_body
-    : nextChannel === "text" ? drafts?.sms?.follow_up
-    : nextChannel === "instagram" ? drafts?.instagram?.follow_up : undefined;
+  const followUpChannel = selectedChannel === "text" ? "sms"
+    : selectedChannel === "email" || selectedChannel === "instagram" ? selectedChannel : undefined;
+  const followUpSubject = followUpChannel === "email" ? drafts?.email?.follow_up_subject ?? undefined : undefined;
+  const followUpBody = followUpChannel === "email" ? drafts?.email?.follow_up_body
+    : followUpChannel ? drafts?.[followUpChannel]?.follow_up : undefined;
+
+  const requestFollowUp = async (draftChannel: FollowUpDraftChannel) => {
+    if (!onGenerateFollowUp || generatingFollowUp) return;
+    setGeneratingFollowUp(true);
+    setError("");
+    try {
+      await onGenerateFollowUp(draftChannel);
+      setExpandedFollowUp(draftChannel);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not generate the follow-up.");
+    } finally {
+      setGeneratingFollowUp(false);
+    }
+  };
 
   const saveTouch = async (input: TouchInput) => {
     await api.recordOutreachTouch(leadId, input);
@@ -396,7 +413,7 @@ export function ContactedOutreach({ api, lead, onChanged, demo, drafts, business
                 ? <a href={`${selectedChannel === "text" ? "sms" : "tel"}:${lead.contact_phone}`}>{formatPhone(lead.contact_phone)}</a> : null}
               <div className="contacted-actions">
                 {selectedChannel === "text" ? <SmsSendControl api={api} leadId={leadId} recipient={lead.contact_phone}
-                  draft={drafts?.sms?.follow_up} onSent={(status) => {
+                  draft={drafts?.sms?.follow_up ?? undefined} onSent={(status) => {
                     setSmsNotice(smsStatusLabels[status]);
                     void update();
                   }} /> : null}
@@ -409,9 +426,9 @@ export function ContactedOutreach({ api, lead, onChanged, demo, drafts, business
             {channelEvents.length ? <ContactTimeline entries={channelEvents} /> : data ? (
               <p className="contacted-empty">No activity logged for {channelLabels[selectedChannel]}.</p>
             ) : null}
-            {reminder?.channel === selectedChannel && followUpBody ? (
-              <details className="contacted-follow-up-draft">
-                <summary>{channelLabels[reminder.channel]} follow-up draft</summary>
+            {followUpBody ? (
+              <details className="contacted-follow-up-draft" open={expandedFollowUp === followUpChannel}>
+                <summary>{channelLabels[selectedChannel]} follow-up draft</summary>
                 {followUpSubject ? <strong>{followUpSubject}</strong> : null}
                 <p className="contacted-message">{followUpBody}</p>
                 <div className="contacted-actions">
@@ -423,6 +440,13 @@ export function ContactedOutreach({ api, lead, onChanged, demo, drafts, business
                   }}>Log follow-up</button>
                 </div>
               </details>
+            ) : followUpChannel && onGenerateFollowUp && drafts?.[followUpChannel] && !closed ? (
+              <div className="contacted-actions contacted-follow-up-draft">
+                <button type="button" className="secondary" disabled={generatingFollowUp}
+                  onClick={() => void requestFollowUp(followUpChannel)}>
+                  {generatingFollowUp ? "Generating follow-up…" : "Generate follow-up"}
+                </button>
+              </div>
             ) : null}
           </section>
         </div>

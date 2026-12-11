@@ -8,6 +8,7 @@ from outreach_packages.schemas import (
     OutreachAnalyticsRead,
     OutreachEventCreate,
     OutreachEventRead,
+    OutreachFollowUpRequest,
     OutreachGenerateRequest,
     OutreachMarkSentRequest,
     OutreachPackageRead,
@@ -129,6 +130,20 @@ def update_package(
     services: Services,
 ):
     return _service(session, auth.workspace_id, services).update(package_id, data)
+
+
+@router.post(
+    "/{package_id}/follow-up",
+    response_model=OutreachPackageRead,
+)
+def generate_follow_up(
+    package_id: str, data: OutreachFollowUpRequest, session: DbSession,
+    control: AIControls, workspace_id: CurrentWorkspaceId,
+):
+    llm = control.client("outreach", workspace_id=workspace_id)
+    return OutreachPackageService(session, workspace_id=workspace_id, llm=llm).generate_follow_up(
+        package_id, data.channel,
+    )
 
 
 @router.post(

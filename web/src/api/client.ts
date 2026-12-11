@@ -589,6 +589,12 @@ export class ApiClient {
     });
   }
 
+  generateOutreachFollowUp(packageId: string, channel: import("../types/domain").FollowUpDraftChannel) {
+    return this.request<OutreachPackage>(`/outreach-packages/${packageId}/follow-up`, {
+      method: "POST", body: { channel },
+    });
+  }
+
   saveOutreachContext(resultId: string, outreachInput: import("../types/domain").OutreachGenerationInput) {
     return this.request<OutreachPackage>(`/outreach-packages/from-result/${resultId}/context`, {
       method: "PUT",
