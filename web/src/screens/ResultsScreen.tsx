@@ -3953,7 +3953,6 @@ function ContactCard({
   const evidenceLine = !inboxView
     ? needsVerification ? "Not yet verified against the saved-search criteria" : contactListPrimarySignal(contact)
     : null;
-  const inboxDetails = inboxView ? leadListDetails(contact, geography) : null;
   const cardClass = [
     "contact-card",
     inboxView ? "is-compact" : "",
@@ -4001,12 +4000,7 @@ function ContactCard({
               </span>
             ) : null}
             {inboxView ? (
-              inboxDetails && (inboxDetails.website || inboxDetails.address) ? (
-                <small className="contact-inbox-subtitle">
-                  {inboxDetails.website ? <span>{inboxDetails.website}</span> : null}
-                  {inboxDetails.address ? <span>{inboxDetails.address}</span> : null}
-                </small>
-              ) : null
+              <LeadIdentityDetails contact={contact} />
             ) : displayCategory || geography ? (
               <small className="contact-meta-line">
                 {displayCategory ? <span>{displayCategory}</span> : null}
@@ -4437,15 +4431,19 @@ function ContactDrawer({
                   Shortlisted
                 </span>
               ) : null}
-              <p className="drawer-subtitle">
-                <span>{drawerCategory}</span>
-                {drawerGeography ? (
-                  <>
-                    <MapPin size={12} />
-                    <span>{drawerGeography}</span>
-                  </>
-                ) : null}
-              </p>
+              {showEvaluation ? (
+                <LeadIdentityDetails contact={contact} />
+              ) : (
+                <p className="drawer-subtitle">
+                  <span>{drawerCategory}</span>
+                  {drawerGeography ? (
+                    <>
+                      <MapPin size={12} />
+                      <span>{drawerGeography}</span>
+                    </>
+                  ) : null}
+                </p>
+              )}
             </div>
           </div>
           <div className="drawer-header-actions">
@@ -5772,12 +5770,18 @@ function contactAudienceLabel(
   return territories.find((territory) => territory.id === territoryId)?.label || "Unassigned";
 }
 
-function leadListDetails(contact: DiscoveryResult, geography: string) {
-  const website = displayUrl(contact.website_url || contact.research?.website_url || "");
-  return {
-    website: website || (contactResolvedWebsiteStatus(contact) === "missing" ? "No website found" : ""),
-    address: geography || getAddress(contact),
-  };
+function LeadIdentityDetails({ contact }: { contact: DiscoveryResult }) {
+  const address = contact.geography || contact.research?.geography || getAddress(contact);
+  const domain = displayUrl(contact.website_url || contact.research?.website_url || "");
+  const website = domain || (contactResolvedWebsiteStatus(contact) === "missing" ? "No website found" : "");
+  if (!address && !website) return null;
+
+  return (
+    <small className="lead-identity-details">
+      {address ? <span>{address}</span> : null}
+      {website ? <span>{website}</span> : null}
+    </small>
+  );
 }
 
 function formatLeadAge(value: string) {

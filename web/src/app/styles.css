@@ -13255,7 +13255,7 @@ button.bulk-recipient-select:hover {
   padding-block: 9px;
 }
 
-.contact-inbox-subtitle {
+.lead-identity-details {
   color: var(--muted);
   display: block;
   font-size: 11px;
@@ -13265,7 +13265,7 @@ button.bulk-recipient-select:hover {
   white-space: normal;
 }
 
-.contact-inbox-subtitle span {
+.lead-identity-details span {
   display: block;
 }
 
