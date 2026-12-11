@@ -329,7 +329,7 @@ function AppShell({
   const railStyle = {
     "--rail-width": `${railWidth}px`,
   } as CSSProperties;
-  const isGlobalResultsView = activeScreen === "results" && !isTraceRoute && products.length > 0
+  const isGlobalResultsView = activeScreen === "results" && !isTraceRoute && (loading || products.length > 0)
     && !selectedProfileId && !selectedDiscoveryRunId;
   const mobileAccountLabel = accountName || accountEmail;
   const resultsAccountControl = (
@@ -537,7 +537,7 @@ function AppShell({
             <AccountControl accountSlot={accountSlot} placement="desktop" />
           </header>
         ) : null}
-        {loading ? (
+        {loading && !isGlobalResultsView ? (
           <div className="loading-overlay" aria-live="polite">
             <div className="loading-indicator">
               <span className="sl-spin" />
@@ -548,7 +548,7 @@ function AppShell({
         <main className="content">
           {isTraceRoute ? (
             <TraceDebugScreen onExit={returnToApp} />
-          ) : !products.length && activeScreen !== "product" ? (
+          ) : !products.length && activeScreen !== "product" && !isGlobalResultsView ? (
             <FirstRunWorkspace
               onOpenDemo={() => window.open("/#lead-proof", "_blank", "noopener,noreferrer")}
               onSetUp={() => setIsCreatingProduct(true)}

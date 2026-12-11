@@ -505,14 +505,13 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
       } else if (mutationEpoch === leadMutationEpochRef.current) {
         setSnapshot({ ...emptySnapshot, results: nextBatch?.leads || [] });
       }
-      await refreshGmailConnection(nextProductId);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       if (showLoading) setLoading(false);
     }
     await overviewRequest;
-  }, [api, refreshGmailConnection, refreshSnapshot, refreshWorkspaceOverview]);
+  }, [api, refreshSnapshot, refreshWorkspaceOverview]);
 
   const mutate = useCallback(
     async (action: () => Promise<unknown>) => {
@@ -531,9 +530,10 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
     void refreshAll();
   }, [refreshAll]);
 
+  const gmailProductId = selectedProduct?.id;
   useEffect(() => {
-    void refreshGmailConnection(selectedProductIdState);
-  }, [refreshGmailConnection, selectedProductIdState]);
+    void refreshGmailConnection(gmailProductId ?? "");
+  }, [refreshGmailConnection, gmailProductId]);
 
   useEffect(() => {
     if (!selectedProductIdState) {
