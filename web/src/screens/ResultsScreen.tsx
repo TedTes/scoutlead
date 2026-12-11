@@ -3953,7 +3953,7 @@ function ContactCard({
   const evidenceLine = !inboxView
     ? needsVerification ? "Not yet verified against the saved-search criteria" : contactListPrimarySignal(contact)
     : null;
-  const inboxSubtitle = inboxView ? leadListSubtitle(contact, geography) : "";
+  const inboxDetails = inboxView ? leadListDetails(contact, geography) : null;
   const cardClass = [
     "contact-card",
     inboxView ? "is-compact" : "",
@@ -4001,7 +4001,12 @@ function ContactCard({
               </span>
             ) : null}
             {inboxView ? (
-              inboxSubtitle ? <small className="contact-inbox-subtitle" title={inboxSubtitle}>{inboxSubtitle}</small> : null
+              inboxDetails && (inboxDetails.website || inboxDetails.address) ? (
+                <small className="contact-inbox-subtitle">
+                  {inboxDetails.website ? <span>{inboxDetails.website}</span> : null}
+                  {inboxDetails.address ? <span>{inboxDetails.address}</span> : null}
+                </small>
+              ) : null
             ) : displayCategory || geography ? (
               <small className="contact-meta-line">
                 {displayCategory ? <span>{displayCategory}</span> : null}
@@ -5767,10 +5772,12 @@ function contactAudienceLabel(
   return territories.find((territory) => territory.id === territoryId)?.label || "Unassigned";
 }
 
-function leadListSubtitle(contact: DiscoveryResult, geography: string) {
+function leadListDetails(contact: DiscoveryResult, geography: string) {
   const website = displayUrl(contact.website_url || contact.research?.website_url || "");
-  const websiteLabel = website || (contactResolvedWebsiteStatus(contact) === "missing" ? "No website found" : "");
-  return [websiteLabel, geography || getAddress(contact)].filter(Boolean).join(" · ");
+  return {
+    website: website || (contactResolvedWebsiteStatus(contact) === "missing" ? "No website found" : ""),
+    address: geography || getAddress(contact),
+  };
 }
 
 function formatLeadAge(value: string) {

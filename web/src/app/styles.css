@@ -13265,6 +13265,10 @@ button.bulk-recipient-select:hover {
   white-space: normal;
 }
 
+.contact-inbox-subtitle span {
+  display: block;
+}
+
 .contact-select-control {
   align-items: center;
   cursor: pointer;
