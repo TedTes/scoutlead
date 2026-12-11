@@ -19861,15 +19861,28 @@ button:disabled { cursor: not-allowed; opacity: .5; }
   white-space: nowrap;
 }
 
+.lead-row-signals {
+  align-items: flex-end;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 .lead-row-channels {
   color: var(--line-strong, #c8cdd4);
   display: inline-flex;
   flex: 0 0 auto;
-  gap: 4px;
+  gap: 6px;
+  padding-right: 2px;
 }
 
 .lead-row-channels span {
   display: inline-flex;
+}
+
+.lead-row-channels svg {
+  height: 13px;
+  width: 13px;
 }
 
 .lead-row-channels .is-on {

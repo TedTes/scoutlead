@@ -4039,7 +4039,10 @@ function ContactCard({
               {formatLeadAge((contact.last_touch_at || contact.last_contacted_at)!)}
             </time>
           ) : inboxView ? (
-            opportunity ? <OpportunityMeter opportunity={opportunity} /> : null
+            <span className="lead-row-signals">
+              {opportunity ? <OpportunityMeter opportunity={opportunity} /> : null}
+              <LeadContactChannels contact={contact} />
+            </span>
           ) : <time dateTime={contact.updated_at || contact.created_at}>{formatLeadAge(contact.updated_at || contact.created_at)}</time>}
           {contactedView ? null : <button
             aria-label={contact.shortlisted_at ? "Remove from shortlist" : "Add to shortlist"}
@@ -5795,6 +5798,17 @@ function LeadRowMeta({ contact }: { contact: DiscoveryResult }) {
   const address = contact.geography || contact.research?.geography || getAddress(contact);
   const location = address ? shortLocation(address) : "";
   const domain = displayUrl(contact.website_url || contact.research?.website_url || "");
+
+  return (
+    <small className="lead-row-meta">
+      <span className="lead-row-place" title={address || undefined}>
+        {[location, domain].filter(Boolean).join(" · ") || "Location unavailable"}
+      </span>
+    </small>
+  );
+}
+
+function LeadContactChannels({ contact }: { contact: DiscoveryResult }) {
   const email = contact.contact_email || contact.research?.contact_email || "";
   const phone = getPhone(contact);
   const form = getContactUrl(contact);
@@ -5806,19 +5820,15 @@ function LeadRowMeta({ contact }: { contact: DiscoveryResult }) {
   const reachable = channels.some((channel) => channel.present);
 
   return (
-    <small className="lead-row-meta">
-      <span className="lead-row-place" title={address || undefined}>
-        {[location, domain].filter(Boolean).join(" · ") || "Location unavailable"}
-      </span>
-      <span
-        className={reachable ? "lead-row-channels" : "lead-row-channels is-unreachable"}
-        aria-label={reachable ? channels.filter((channel) => channel.present).map((channel) => channel.label).join(", ") : "No contact channel found"}
-      >
-        {channels.map((channel) => (
-          <span key={channel.key} className={channel.present ? "is-on" : ""} title={channel.label}>{channel.icon}</span>
-        ))}
-      </span>
-    </small>
+    <span
+      className={reachable ? "lead-row-channels" : "lead-row-channels is-unreachable"}
+      aria-label={reachable ? channels.filter((channel) => channel.present).map((channel) => channel.label).join(", ") : "No contact channel found"}
+      title={reachable ? undefined : "No contact channel found"}
+    >
+      {channels.map((channel) => (
+        <span key={channel.key} className={channel.present ? "is-on" : ""} title={channel.label}>{channel.icon}</span>
+      ))}
+    </span>
   );
 }
 

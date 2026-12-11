@@ -53,6 +53,8 @@ export function summarizeOpportunity(summary: LeadWebsiteSummary | undefined): L
 }
 
 export function findingShortLabel(finding: WebsiteFinding) {
+  // A partial S1 means HTTPS works but http doesn't redirect to it.
+  if (finding.id === "S1" && /redirect/i.test(finding.observation)) return "No HTTPS redirect";
   return SHORT_LABEL_BY_ID.get(finding.id) || finding.label;
 }
 
