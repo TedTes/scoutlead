@@ -13250,6 +13250,22 @@ button.bulk-recipient-select:hover {
   padding: 13px 12px;
 }
 
+.contact-card.is-compact {
+  min-height: 0;
+  padding-block: 9px;
+}
+
+.contact-inbox-subtitle {
+  color: var(--muted);
+  display: block;
+  font-size: 11px;
+  line-height: 1.4;
+  margin-top: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .contact-select-control {
   align-items: center;
   cursor: pointer;

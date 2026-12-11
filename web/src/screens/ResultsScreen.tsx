@@ -909,7 +909,7 @@ export function ResultsScreen({
                     : undefined}
                   contact={contact}
                   contactedView={workflowView === "contacted"}
-                  showEvidenceLine={workflowView !== "inbox"}
+                  inboxView={workflowView === "inbox"}
                   key={contact.id}
                   selectionChecked={bulkSelectedContactIds.includes(contact.id)}
                   selectionEnabled
@@ -3911,24 +3911,24 @@ function ContactCard({
   audienceLabel,
   contact,
   contactedView,
+  inboxView,
   onOpen,
   onToggleSelection,
   onToggleShortlist,
   selectionChecked = false,
   selectionEnabled = false,
   selected = false,
-  showEvidenceLine,
 }: {
   audienceLabel?: string;
   contact: DiscoveryResult;
   contactedView?: boolean;
+  inboxView: boolean;
   onOpen: () => void;
   onToggleSelection: () => void;
   onToggleShortlist: () => void;
   selectionChecked?: boolean;
   selectionEnabled?: boolean;
   selected?: boolean;
-  showEvidenceLine: boolean;
 }) {
   const category = contactListCategoryLabel(contact);
   const displayCategory = /^(?:local service provider|service contractor)$/i.test(category)
@@ -3936,11 +3936,13 @@ function ContactCard({
     : category;
   const geography = contact.geography || contact.research?.geography || "";
   const needsVerification = searchMatchStatus(contact) === "unknown";
-  const evidenceLine = showEvidenceLine
+  const evidenceLine = !inboxView
     ? needsVerification ? "Not yet verified against the saved-search criteria" : contactListPrimarySignal(contact)
     : null;
+  const inboxSubtitle = inboxView ? leadListSubtitle(contact, geography) : "";
   const cardClass = [
     "contact-card",
+    inboxView ? "is-compact" : "",
     isReachableContact(contact) ? "" : "no-contact",
     selectionEnabled && selectionChecked ? "is-bulk-selected" : "",
     selected ? "is-selected" : "",
@@ -3984,7 +3986,9 @@ function ContactCard({
                 {evidenceLine}
               </span>
             ) : null}
-            {displayCategory || geography ? (
+            {inboxView ? (
+              inboxSubtitle ? <small className="contact-inbox-subtitle" title={inboxSubtitle}>{inboxSubtitle}</small> : null
+            ) : displayCategory || geography ? (
               <small className="contact-meta-line">
                 {displayCategory ? <span>{displayCategory}</span> : null}
                 {geography ? (
@@ -5747,6 +5751,12 @@ function contactAudienceLabel(
   const territoryId = contact.territory_id
     || runs.find((run) => run.id === contact.campaign_id)?.territory_id;
   return territories.find((territory) => territory.id === territoryId)?.label || "Unassigned";
+}
+
+function leadListSubtitle(contact: DiscoveryResult, geography: string) {
+  const website = displayUrl(contact.website_url || contact.research?.website_url || "");
+  const websiteLabel = website || (contactResolvedWebsiteStatus(contact) === "missing" ? "No website found" : "");
+  return [websiteLabel, geography || getAddress(contact)].filter(Boolean).join(" · ");
 }
 
 function formatLeadAge(value: string) {
