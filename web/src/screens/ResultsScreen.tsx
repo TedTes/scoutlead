@@ -4039,10 +4039,7 @@ function ContactCard({
               {formatLeadAge((contact.last_touch_at || contact.last_contacted_at)!)}
             </time>
           ) : inboxView ? (
-            <span className="lead-row-signals">
-              {opportunity ? <OpportunityMeter opportunity={opportunity} /> : null}
-              <LeadContactChannels contact={contact} />
-            </span>
+            opportunity ? <OpportunityMeter opportunity={opportunity} /> : null
           ) : <time dateTime={contact.updated_at || contact.created_at}>{formatLeadAge(contact.updated_at || contact.created_at)}</time>}
           {contactedView ? null : <button
             aria-label={contact.shortlisted_at ? "Remove from shortlist" : "Add to shortlist"}
@@ -5798,37 +5795,20 @@ function LeadRowMeta({ contact }: { contact: DiscoveryResult }) {
   const address = contact.geography || contact.research?.geography || getAddress(contact);
   const location = address ? shortLocation(address) : "";
   const domain = displayUrl(contact.website_url || contact.research?.website_url || "");
+  const channels = [
+    (contact.contact_email || contact.research?.contact_email) ? "Email" : "",
+    getPhone(contact) ? "Phone" : "",
+    getContactUrl(contact) ? "Form" : "",
+  ].filter(Boolean);
 
   return (
     <small className="lead-row-meta">
-      <span className="lead-row-place" title={address || undefined}>
-        {[location, domain].filter(Boolean).join(" · ") || "Location unavailable"}
-      </span>
+      <span className="lead-row-place" title={address || undefined}>{location || "Location unavailable"}</span>
+      {domain ? <span className="lead-row-domain">{domain}</span> : null}
+      {channels.length
+        ? <span className="lead-row-reach">{channels.join(" · ")}</span>
+        : <span className="lead-row-reach is-unreachable">No contact found</span>}
     </small>
-  );
-}
-
-function LeadContactChannels({ contact }: { contact: DiscoveryResult }) {
-  const email = contact.contact_email || contact.research?.contact_email || "";
-  const phone = getPhone(contact);
-  const form = getContactUrl(contact);
-  const channels = [
-    { key: "email", present: Boolean(email), icon: <Mail size={12} />, label: email ? "Email found" : "No email" },
-    { key: "phone", present: Boolean(phone), icon: <Phone size={12} />, label: phone ? "Phone found" : "No phone" },
-    { key: "form", present: Boolean(form), icon: <FileText size={12} />, label: form ? "Contact form found" : "No contact form" },
-  ];
-  const reachable = channels.some((channel) => channel.present);
-
-  return (
-    <span
-      className={reachable ? "lead-row-channels" : "lead-row-channels is-unreachable"}
-      aria-label={reachable ? channels.filter((channel) => channel.present).map((channel) => channel.label).join(", ") : "No contact channel found"}
-      title={reachable ? undefined : "No contact channel found"}
-    >
-      {channels.map((channel) => (
-        <span key={channel.key} className={channel.present ? "is-on" : ""} title={channel.label}>{channel.icon}</span>
-      ))}
-    </span>
   );
 }
 

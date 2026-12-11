@@ -19853,44 +19853,36 @@ button:disabled { cursor: not-allowed; opacity: .5; }
   min-width: 0;
 }
 
-.lead-row-place {
-  flex: 1 1 auto;
+.lead-row-meta > span {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.lead-row-signals {
-  align-items: flex-end;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+.lead-row-meta > span + span::before {
+  color: var(--faint);
+  content: "·";
+  margin-right: 8px;
 }
 
-.lead-row-channels {
-  color: var(--line-strong, #c8cdd4);
-  display: inline-flex;
-  flex: 0 0 auto;
-  gap: 6px;
-  padding-right: 2px;
+.lead-row-place {
+  flex-shrink: 0;
 }
 
-.lead-row-channels span {
-  display: inline-flex;
+.lead-row-reach {
+  color: var(--text);
+  flex-shrink: 0;
 }
 
-.lead-row-channels svg {
-  height: 13px;
-  width: 13px;
-}
-
-.lead-row-channels .is-on {
-  color: var(--muted);
-}
-
-.lead-row-channels.is-unreachable {
+.lead-row-reach.is-unreachable {
   color: var(--amber);
+}
+
+/* With a lead open the list is narrow; the domain is in the panel header. */
+.results-body.has-detail .lead-row-domain {
+  display: none;
 }
 
 .lead-opportunity-meter {
@@ -19946,4 +19938,45 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .lead-opportunity-meter.is-no-website {
   background: #eef0fb;
   color: #4f46b8;
+}
+
+/* Full-width Leads list: lay row details out in aligned columns. */
+.results-body:not(.has-detail) .contact-card.is-inbox-row .contact-identity {
+  align-items: center;
+  column-gap: 24px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 130px minmax(0, 190px) 120px;
+  row-gap: 3px;
+}
+
+.results-body:not(.has-detail) .contact-card.is-inbox-row .contact-title-line {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.results-body:not(.has-detail) .contact-card.is-inbox-row .lead-opportunity-pitch {
+  grid-column: 1;
+  grid-row: 2;
+}
+
+.results-body:not(.has-detail) .contact-card.is-inbox-row .lead-row-meta {
+  display: contents;
+}
+
+.results-body:not(.has-detail) .contact-card.is-inbox-row .lead-row-meta > span {
+  font-size: 12px;
+  grid-row: 1 / span 2;
+}
+
+.results-body:not(.has-detail) .contact-card.is-inbox-row .lead-row-meta > span + span::before {
+  content: none;
+}
+
+.results-body:not(.has-detail) .contact-card.is-inbox-row .lead-row-place { grid-column: 2; }
+.results-body:not(.has-detail) .contact-card.is-inbox-row .lead-row-domain { grid-column: 3; }
+.results-body:not(.has-detail) .contact-card.is-inbox-row .lead-row-reach { grid-column: 4; }
+
+.results-body:not(.has-detail) .contact-card.is-inbox-row .contact-actions {
+  justify-content: flex-end;
+  min-width: 84px;
 }
