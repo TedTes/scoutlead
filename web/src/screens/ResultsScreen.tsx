@@ -5796,18 +5796,26 @@ function LeadRowMeta({ contact }: { contact: DiscoveryResult }) {
   const location = address ? shortLocation(address) : "";
   const domain = displayUrl(contact.website_url || contact.research?.website_url || "");
   const channels = [
-    (contact.contact_email || contact.research?.contact_email) ? "Email" : "",
-    getPhone(contact) ? "Phone" : "",
-    getContactUrl(contact) ? "Form" : "",
-  ].filter(Boolean);
+    { label: "Email", Icon: Mail, available: contact.contact_email || contact.research?.contact_email },
+    { label: "Phone", Icon: Phone, available: getPhone(contact) },
+    { label: "Contact form", Icon: FileText, available: getContactUrl(contact) },
+  ].filter(({ available }) => available);
 
   return (
     <small className="lead-row-meta">
-      <span className="lead-row-place" title={address || undefined}>{location || "Location unavailable"}</span>
+      {location ? <span className="lead-row-place" title={address}>{location}</span> : null}
       {domain ? <span className="lead-row-domain">{domain}</span> : null}
-      {channels.length
-        ? <span className="lead-row-reach">{channels.join(" · ")}</span>
-        : <span className="lead-row-reach is-unreachable">No contact found</span>}
+      {channels.length ? (
+        <span
+          className="lead-row-reach"
+          role="img"
+          aria-label={`Contact channels: ${channels.map(({ label }) => label).join(", ")}`}
+        >
+          {channels.map(({ label, Icon }) => (
+            <span key={label} title={label} aria-hidden="true"><Icon size={14} /></span>
+          ))}
+        </span>
+      ) : <span className="lead-row-reach is-unreachable">No contact found</span>}
     </small>
   );
 }

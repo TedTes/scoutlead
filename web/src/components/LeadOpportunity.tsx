@@ -89,9 +89,7 @@ export function OpportunityMeter({ opportunity }: { opportunity: LeadOpportunity
 }
 
 export function OpportunityPitch({ opportunity, max = 2 }: { opportunity: LeadOpportunitySummary; max?: number }) {
-  if (opportunity.strength === "no_website") {
-    return <span className="lead-opportunity-pitch">No website found — build a new site</span>;
-  }
+  if (opportunity.strength === "no_website") return null;
   const shown = opportunity.ranked.slice(0, max);
   const remaining = opportunity.ranked.length - shown.length + opportunity.otherCount;
   if (!shown.length) {

@@ -13185,6 +13185,7 @@ button.bulk-recipient-select:hover {
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 8px;
+  container: lead-feed / inline-size;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -19788,54 +19789,42 @@ button:disabled { cursor: not-allowed; opacity: .5; }
   }
 }
 
-/* Leads inbox rows: opportunity first, identity second. */
+/* Keep the business and its findings readable in the split and mobile lists. */
 .contact-card.is-inbox-row {
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
   padding: 10px 12px;
 }
 
+.contact-card.is-inbox-row .contact-main {
+  flex: 1 1 0;
+}
+
 .contact-card.is-inbox-row .contact-identity {
   display: grid;
-  gap: 3px;
+  gap: 4px;
+  grid-template-columns: minmax(0, 1fr);
 }
 
-.contact-card.is-inbox-row .contact-select-control {
-  opacity: 0;
-  transition: opacity 100ms ease;
-}
-
-.contact-card.is-inbox-row:hover .contact-select-control,
-.contact-card.is-inbox-row:focus-within .contact-select-control,
-.contact-card.is-inbox-row.is-bulk-selected .contact-select-control,
-.contact-card-list:has(.contact-select-control input:checked) .contact-select-control {
-  opacity: 1;
+.contact-card.is-inbox-row .contact-identity strong {
+  font-size: 14px;
+  line-height: 1.35;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .contact-card.is-inbox-row .contact-actions {
-  align-items: center;
-  display: flex;
-  gap: 6px;
+  align-items: end;
+  gap: 2px;
   max-width: none;
-}
-
-.contact-card.is-inbox-row .lead-star {
-  opacity: 0;
-}
-
-.contact-card.is-inbox-row:hover .lead-star,
-.contact-card.is-inbox-row:focus-within .lead-star,
-.contact-card.is-inbox-row .lead-star.active {
-  opacity: 1;
 }
 
 .lead-opportunity-pitch {
   color: var(--text);
   font-size: 12px;
   line-height: 1.35;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .lead-opportunity-pitch.is-minor,
@@ -19844,45 +19833,31 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 }
 
 .lead-row-meta {
-  align-items: center;
   color: var(--muted);
   display: flex;
+  flex-wrap: wrap;
   font-size: 11px;
-  gap: 8px;
+  gap: 2px 12px;
   line-height: 1.35;
-  min-width: 0;
 }
 
 .lead-row-meta > span {
-  flex: 0 1 auto;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.lead-row-meta > span + span::before {
-  color: var(--faint);
-  content: "·";
-  margin-right: 8px;
-}
-
-.lead-row-place {
-  flex-shrink: 0;
+  overflow-wrap: anywhere;
 }
 
 .lead-row-reach {
-  color: var(--text);
-  flex-shrink: 0;
+  align-items: center;
+  display: inline-flex;
+  gap: 8px;
+}
+
+.lead-row-reach svg {
+  display: block;
 }
 
 .lead-row-reach.is-unreachable {
   color: var(--amber);
-}
-
-/* With a lead open the list is narrow; the domain is in the panel header. */
-.results-body.has-detail .lead-row-domain {
-  display: none;
 }
 
 .lead-opportunity-meter {
@@ -19940,43 +19915,44 @@ button:disabled { cursor: not-allowed; opacity: .5; }
   color: #4f46b8;
 }
 
-/* Full-width Leads list: lay row details out in aligned columns. */
-.results-body:not(.has-detail) .contact-card.is-inbox-row .contact-identity {
-  align-items: center;
-  column-gap: 24px;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 130px minmax(0, 190px) 120px;
-  row-gap: 3px;
-}
+/* Align metadata in columns only when the list can spare the width. */
+@container lead-feed (min-width: 900px) {
+  .contact-card.is-inbox-row {
+    align-items: center;
+  }
 
-.results-body:not(.has-detail) .contact-card.is-inbox-row .contact-title-line {
-  grid-column: 1;
-  grid-row: 1;
-}
+  .contact-card.is-inbox-row .contact-identity {
+    align-items: center;
+    column-gap: 16px;
+    grid-template-columns: minmax(0, 1fr) minmax(100px, 0.35fr) minmax(135px, 0.55fr) minmax(90px, 0.35fr);
+  }
 
-.results-body:not(.has-detail) .contact-card.is-inbox-row .lead-opportunity-pitch {
-  grid-column: 1;
-  grid-row: 2;
-}
+  .contact-card.is-inbox-row .contact-title-line {
+    grid-area: 1 / 1;
+  }
 
-.results-body:not(.has-detail) .contact-card.is-inbox-row .lead-row-meta {
-  display: contents;
-}
+  .lead-opportunity-pitch {
+    grid-area: 2 / 1;
+  }
 
-.results-body:not(.has-detail) .contact-card.is-inbox-row .lead-row-meta > span {
-  font-size: 12px;
-  grid-row: 1 / span 2;
-}
+  .lead-row-meta {
+    display: contents;
+  }
 
-.results-body:not(.has-detail) .contact-card.is-inbox-row .lead-row-meta > span + span::before {
-  content: none;
-}
+  .lead-row-meta > span {
+    font-size: 12px;
+    grid-row: 1 / span 2;
+  }
 
-.results-body:not(.has-detail) .contact-card.is-inbox-row .lead-row-place { grid-column: 2; }
-.results-body:not(.has-detail) .contact-card.is-inbox-row .lead-row-domain { grid-column: 3; }
-.results-body:not(.has-detail) .contact-card.is-inbox-row .lead-row-reach { grid-column: 4; }
+  .lead-row-place { grid-column: 2; }
+  .lead-row-domain { grid-column: 3; }
+  .lead-row-reach { grid-column: 4; }
 
-.results-body:not(.has-detail) .contact-card.is-inbox-row .contact-actions {
-  justify-content: flex-end;
-  min-width: 84px;
+  .contact-card.is-inbox-row .contact-actions {
+    align-items: center;
+    display: flex;
+    gap: 6px;
+    justify-content: flex-end;
+    min-width: 110px;
+  }
 }
