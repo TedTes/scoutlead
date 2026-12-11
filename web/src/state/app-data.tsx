@@ -170,6 +170,8 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
   const [productContacts, setProductContacts] = useState<DiscoveryResult[]>([]);
   const [workspaceOverview, setWorkspaceOverview] = useState<WorkspaceAudienceOverview | null>(null);
   const [workspaceLeadPage, setWorkspaceLeadPage] = useState<WorkspaceLeadPage | null>(null);
+  const latestLeadPage = useRef<WorkspaceLeadPage | null>(null);
+  const leadPageRequest = useRef(0);
   const [territories, setTerritories] = useState<Territory[]>([]);
   const [audienceFolders, setAudienceFolders] = useState<AudienceFolder[]>([]);
   const [profileBatch, setProfileBatch] = useState<ProfileBatch | null>(null);
@@ -240,8 +242,12 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
   );
 
   const refreshWorkspaceOverview = useCallback(async () => {
+    const previousLeadPage = latestLeadPage.current;
     const overview = await api.getWorkspaceOverview();
-    setWorkspaceOverview(overview);
+    const currentLeadPage = latestLeadPage.current;
+    setWorkspaceOverview(currentLeadPage && currentLeadPage !== previousLeadPage
+      ? { ...overview, counts: currentLeadPage.counts }
+      : overview);
     return overview;
   }, [api]);
 
@@ -251,7 +257,12 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
     search = "",
     contacted?: import("../types/domain").ContactedFilters,
   ) => {
-    const page = await api.getWorkspaceLeads({ view, limit: 25, offset, search, contacted });
+    const request = ++leadPageRequest.current;
+    const page = await api.getWorkspaceLeads({
+      view, limit: 25, offset, search, contacted, includeEvaluations: view === "inbox",
+    });
+    if (request !== leadPageRequest.current) return page;
+    latestLeadPage.current = page;
     setWorkspaceLeadPage(page);
     setProductContacts(page.items);
     setWorkspaceOverview((current) => current ? { ...current, counts: page.counts } : current);
@@ -421,8 +432,11 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
     const mutationEpoch = leadMutationEpochRef.current;
     if (showLoading) setLoading(true);
     setError("");
+    const overviewRequest = refreshWorkspaceOverview().catch((err) => {
+      setError(err instanceof Error ? err.message : String(err));
+    });
     try {
-      const [health, nextProducts, nextRuns, nextSourceProviders, nextTerritories, nextOverview] = await Promise.all([
+      const [health, nextProducts, nextRuns, nextSourceProviders, nextTerritories] = await Promise.all([
         api.getHealth().then(
           () => true,
           () => false,
@@ -431,14 +445,12 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
         api.getDiscoveryRuns(),
         api.getSourceProviders().catch(() => []),
         api.getTerritories().catch(() => []),
-        api.getWorkspaceOverview(),
       ]);
       setApiHealthy(health);
       setProducts(nextProducts);
       setDiscoveryRuns(nextRuns);
       setSourceProviders(nextSourceProviders);
       setTerritories(nextTerritories);
-      setWorkspaceOverview(nextOverview);
       const nextActiveSourceIds = normalizeActiveSourceIds(readStoredActiveSourceIds(), nextSourceProviders);
       localStorage.setItem(activeSourcesStorageKey, JSON.stringify(nextActiveSourceIds));
       setActiveSourceIdsState(nextActiveSourceIds);
@@ -499,7 +511,8 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
     } finally {
       if (showLoading) setLoading(false);
     }
-  }, [api, refreshGmailConnection, refreshSnapshot]);
+    await overviewRequest;
+  }, [api, refreshGmailConnection, refreshSnapshot, refreshWorkspaceOverview]);
 
   const mutate = useCallback(
     async (action: () => Promise<unknown>) => {

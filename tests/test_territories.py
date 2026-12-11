@@ -3378,6 +3378,7 @@ def test_workspace_lead_read_model_returns_counts_and_one_page() -> None:
         assert counts.all == 2
         assert page.total == 1
         assert page.items[0].id == active.id
+        assert page.evaluations == {}
 
 
 def test_background_evaluation_gates_saved_searches_and_inbox() -> None:
@@ -3434,7 +3435,14 @@ def test_background_evaluation_gates_saved_searches_and_inbox() -> None:
             runs.process(refresh.payload["audience_run_id"])
             queue.complete(refresh.id)
         assert all(runs.lead_count(profile.id) == 1 for profile in profiles)
-        assert [item.business_id for item in inbox.page(limit=1).items] == [candidate.id]
+        page = inbox.page(limit=1, include_evaluations=True)
+        assert [item.business_id for item in page.items] == [candidate.id]
+        assert {key: summary.model_dump() for key, summary in page.evaluations.items()} == {
+            candidate.id: {
+                "findings": [{"id": "website-status", "label": "Website", "observation": "No website found."}],
+                "website_detail": "No website found.",
+            },
+        }
         review = LeadEvaluationService(session, workspace).status([f"business:{candidate.id}"])
         evaluated = review[f"business:{candidate.id}"]["review"]
         assert next(item["value"] for item in evaluated["evidence"] if item["key"] == "website_status") == "missing"
@@ -3444,7 +3452,9 @@ def test_background_evaluation_gates_saved_searches_and_inbox() -> None:
         candidate = session.get(BusinessModel, candidate.id)
         candidate.website_url = "https://candidate.example"
         session.commit()
-        assert inbox.page().total == 0
+        updated_page = inbox.page(include_evaluations=True)
+        assert updated_page.total == 0
+        assert updated_page.evaluations == {}
         assert runs.latest_lead_page(profiles[0].id) == ([], None)
 
         candidate.website_url = None

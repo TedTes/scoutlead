@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import type { ApiClient } from "../api/client";
-import type { DiscoveryResult, LeadEvaluation, WebsiteFinding } from "../types/domain";
+import type { DiscoveryResult, LeadEvaluation, LeadWebsiteSummary, WebsiteFinding } from "../types/domain";
 
-export function LeadWebsiteEvaluation({ api, contact }: {
+export function LeadWebsiteEvaluation({ api, contact, savedEvaluation }: {
   api: ApiClient;
   contact: DiscoveryResult;
+  savedEvaluation?: LeadWebsiteSummary;
 }) {
   const evaluationKey = contact.business_id ? `business:${contact.business_id}` : `lead:${contact.id}`;
   const [evaluation, setEvaluation] = useState<LeadEvaluation | null>();
@@ -12,6 +13,7 @@ export function LeadWebsiteEvaluation({ api, contact }: {
   const [revision, setRevision] = useState(0);
 
   useEffect(() => {
+    if (savedEvaluation) return;
     let canceled = false;
     let timer: number | undefined;
 
@@ -34,8 +36,13 @@ export function LeadWebsiteEvaluation({ api, contact }: {
       canceled = true;
       window.clearTimeout(timer);
     };
-  }, [api, evaluationKey, revision]);
+  }, [api, evaluationKey, revision, savedEvaluation]);
 
+  if (savedEvaluation) {
+    return savedEvaluation.findings.length > 0
+      ? <WebsiteFindingsList findings={savedEvaluation.findings} />
+      : <p>{savedEvaluation.website_detail}</p>;
+  }
   if (failed) {
     return (
       <p role="alert">

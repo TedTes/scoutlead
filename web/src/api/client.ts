@@ -384,7 +384,14 @@ export class ApiClient {
     );
   }
 
-  getWorkspaceLeads(input: { view?: string; limit?: number; offset?: number; search?: string; contacted?: import("../types/domain").ContactedFilters } = {}) {
+  getWorkspaceLeads(input: {
+    view?: string;
+    limit?: number;
+    offset?: number;
+    search?: string;
+    contacted?: import("../types/domain").ContactedFilters;
+    includeEvaluations?: boolean;
+  } = {}) {
     const params = new URLSearchParams();
     if (input.view) params.set("view", input.view);
     if (input.limit !== undefined) params.set("limit", String(input.limit));
@@ -393,6 +400,7 @@ export class ApiClient {
     if (input.contacted?.due) params.set("follow_up", "true");
     if (input.contacted?.stage) params.set("outreach_stage", input.contacted.stage);
     if (input.contacted?.sortDue) params.set("sort_due", "true");
+    if (input.includeEvaluations) params.set("include_evaluations", "true");
     const query = params.toString();
     return this.request<import("../types/domain").WorkspaceLeadPage>(
       `/leads${query ? `?${query}` : ""}`,

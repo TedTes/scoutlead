@@ -5,8 +5,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from sqlalchemy import func, or_, select
-from sqlalchemy.orm import Session
-from pydantic import BaseModel
+from sqlalchemy.orm import Session, load_only
+from pydantic import BaseModel, Field
 
 from audience_runs.schemas import AudienceLeadRead
 from audience_runs.service import AudienceRunService
@@ -14,13 +14,15 @@ from db.models import (
     AudienceResultModel,
     BusinessModel,
     ContactSuppressionModel,
+    LeadEvaluationModel,
     LeadModel,
     LeadOutcomeModel,
     ProductModel,
     TerritoryModel,
 )
+from leads.assessment import normalize_review
 from leads.schemas import LeadRead, WorkspaceLeadCounts
-from leads.evaluated import reviewable_business_ids
+from leads.evaluated import current_evaluation_conditions, reviewable_business_ids
 from outcomes.follow_ups import OUTREACH_ZONE, REPLYABLE, display_stage
 from outcomes.policy import CONTACT_ATTEMPT_OUTCOMES
 from shared.utils import utcnow
@@ -33,6 +35,17 @@ def _datetime_key(value: datetime) -> datetime:
     return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
 
 
+class LeadWebsiteFinding(BaseModel):
+    id: str
+    label: str
+    observation: str
+
+
+class LeadWebsiteSummary(BaseModel):
+    findings: list[LeadWebsiteFinding]
+    website_detail: str
+
+
 class WorkspaceLeadPage(BaseModel):
     items: list[LeadRead | AudienceLeadRead]
     total: int
@@ -40,6 +53,7 @@ class WorkspaceLeadPage(BaseModel):
     offset: int
     counts: WorkspaceLeadCounts
     follow_ups_due: int = 0
+    evaluations: dict[str, LeadWebsiteSummary] = Field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +132,7 @@ class WorkspaceLeadService:
         follow_up: bool = False,
         outreach_stage: str | None = None,
         sort_due: bool = False,
+        include_evaluations: bool = False,
     ) -> WorkspaceLeadPage:
         canonical = self._visible_candidates()
         filtered = self._filter(canonical, view, search)
@@ -142,7 +157,32 @@ class WorkspaceLeadService:
             offset=offset,
             counts=self._counts(canonical),
             follow_ups_due=sum(is_due(item) for item in canonical if self._matches_view(item, "contacted")),
+            evaluations=self._page_evaluations(items) if include_evaluations and view == "inbox" else {},
         )
+
+    def _page_evaluations(self, items: list[LeadRead | AudienceLeadRead]) -> dict[str, LeadWebsiteSummary]:
+        business_ids = {item.business_id for item in items if item.business_id}
+        if not business_ids:
+            return {}
+        stored = self.session.execute(
+            select(LeadEvaluationModel.business_id, LeadEvaluationModel.review, LeadEvaluationModel.website_url)
+            .join(BusinessModel, BusinessModel.id == LeadEvaluationModel.business_id)
+            .where(
+                LeadEvaluationModel.workspace_id == self.workspace_id,
+                LeadEvaluationModel.business_id.in_(business_ids),
+                LeadEvaluationModel.verdict == "qualified",
+                *current_evaluation_conditions(),
+            )
+        )
+        summaries = {}
+        for row in stored:
+            if row.review.get("verdict_stale"):
+                continue
+            review = normalize_review(row.review, stored_url=row.website_url)
+            summaries[row.business_id] = LeadWebsiteSummary(
+                findings=review["findings"], website_detail=review["assessment"]["website_detail"],
+            )
+        return summaries
 
     def _visible_candidates(self) -> list[_Candidate]:
         canonical = self._canonical_candidates()
@@ -185,59 +225,38 @@ class WorkspaceLeadService:
             for candidate in selected
             if candidate.kind == "audience_result"
         ]
-        legacy_lead_ids = [
+        legacy_lead_ids = {
             candidate.model_id for candidate in selected if candidate.kind == "lead"
-        ]
+        }
         audience_results = {
-            result.id: result
-            for result in (
-                self.session.scalars(
-                    select(AudienceResultModel).where(
-                        AudienceResultModel.id.in_(audience_result_ids)
+            result.id: (result, audience, business, lead)
+            for result, audience, business, lead in (
+                self.session.execute(
+                    select(AudienceResultModel, TerritoryModel, BusinessModel, LeadModel)
+                    .join(TerritoryModel, AudienceResultModel.audience_id == TerritoryModel.id)
+                    .outerjoin(BusinessModel, AudienceResultModel.business_id == BusinessModel.id)
+                    .outerjoin(LeadModel, AudienceResultModel.outreach_lead_id == LeadModel.id)
+                    .options(
+                        load_only(TerritoryModel.id, TerritoryModel.workspace_id, TerritoryModel.product_id),
+                        load_only(BusinessModel.id, BusinessModel.display_name, BusinessModel.website_url, BusinessModel.phone),
                     )
+                    .where(AudienceResultModel.id.in_(audience_result_ids))
                 )
                 if audience_result_ids
                 else []
             )
         }
-        audience_ids = {result.audience_id for result in audience_results.values()}
-        audiences = {
-            audience.id: audience
-            for audience in (
-                self.session.scalars(
-                    select(TerritoryModel).where(TerritoryModel.id.in_(audience_ids))
-                )
-                if audience_ids
-                else []
-            )
-        }
-        business_ids = {result.business_id for result in audience_results.values()}
-        businesses = {
-            business.id: business
-            for business in (
-                self.session.scalars(
-                    select(BusinessModel).where(BusinessModel.id.in_(business_ids))
-                )
-                if business_ids
-                else []
-            )
-        }
-        linked_lead_ids = {
-            result.outreach_lead_id
-            for result in audience_results.values()
-            if result.outreach_lead_id
-        }
-        all_lead_ids = set(legacy_lead_ids) | linked_lead_ids
         leads = {
             lead.id: lead
-            for lead in (
-                self.session.scalars(
-                    select(LeadModel).where(LeadModel.id.in_(all_lead_ids))
-                )
-                if all_lead_ids
-                else []
-            )
+            for _, _, _, lead in audience_results.values() if lead is not None
         }
+        if remaining_lead_ids := legacy_lead_ids - leads.keys():
+            leads.update(
+                (lead.id, lead) for lead in
+                self.session.scalars(
+                    select(LeadModel).where(LeadModel.id.in_(remaining_lead_ids))
+                )
+            )
         contacted_ids = [lead.id for lead in leads.values() if lead.last_contacted_at]
         last_touches = {}
         visited = set()
@@ -261,7 +280,7 @@ class WorkspaceLeadService:
                 LeadOutcomeModel.outcome == "demo_visit",
                 LeadOutcomeModel.details["visit_class"].as_string() == "tagged",
             ).distinct()))
-        product_ids = {audience.product_id for audience in audiences.values()}
+        product_ids = {audience.product_id for _, audience, _, _ in audience_results.values()}
         suppressions = (
             list(
                 self.session.scalars(
@@ -281,8 +300,7 @@ class WorkspaceLeadService:
         items: list[LeadRead | AudienceLeadRead] = []
         for candidate in selected:
             if candidate.kind == "audience_result":
-                result = audience_results[candidate.model_id]
-                audience = audiences[result.audience_id]
+                result, audience, business, lead = audience_results[candidate.model_id]
                 applicable_suppressions = [
                     suppression
                     for suppression in suppressions
@@ -296,8 +314,8 @@ class WorkspaceLeadService:
                 item = audience_service._lead_read(
                     result,
                     audience=audience,
-                    business=businesses.get(result.business_id),
-                    lead=leads.get(result.outreach_lead_id),
+                    business=business,
+                    lead=lead,
                     suppressions=applicable_suppressions,
                     preloaded=True,
                 ).model_dump()
@@ -369,16 +387,6 @@ class WorkspaceLeadService:
         return list(canonical.values())
 
     def _audience_candidates(self) -> list[_Candidate]:
-        audience_ids = list(
-            self.session.scalars(
-                select(TerritoryModel.id).where(
-                    TerritoryModel.workspace_id == self.workspace_id,
-                    TerritoryModel.status != "archived",
-                )
-            )
-        )
-        if not audience_ids:
-            return []
         selected = self.session.execute(
             select(
                 AudienceResultModel.id,
@@ -386,7 +394,6 @@ class WorkspaceLeadService:
                 AudienceResultModel.outreach_lead_id,
                 AudienceResultModel.created_at,
                 AudienceResultModel.updated_at,
-                AudienceResultModel.rank_position,
                 AudienceResultModel.match_snapshot["title"].as_string().label("title"),
                 AudienceResultModel.match_snapshot["geography"].as_string().label("geography"),
                 AudienceResultModel.match_snapshot["snippet"].as_string().label("snippet"),
@@ -398,13 +405,16 @@ class WorkspaceLeadService:
                 LeadModel.latest_outcome,
                 LeadModel.next_follow_up_at,
             )
+            .join(TerritoryModel, AudienceResultModel.audience_id == TerritoryModel.id)
             .outerjoin(LeadModel, AudienceResultModel.outreach_lead_id == LeadModel.id)
-            .where(AudienceResultModel.audience_id.in_(audience_ids))
+            .where(
+                TerritoryModel.workspace_id == self.workspace_id,
+                TerritoryModel.status != "archived",
+                or_(AudienceResultModel.rank_position >= 1, AudienceResultModel.outreach_lead_id.is_not(None)),
+            )
         ).all()
         candidates: list[_Candidate] = []
         for item in selected:
-            if item.rank_position < 1 and not item.outreach_lead_id:
-                continue
             policy = item.contact_policy_status or "allowed"
             contacted_at = item.last_contacted_at
             searchable = " ".join(

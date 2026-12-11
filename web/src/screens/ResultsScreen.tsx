@@ -55,6 +55,7 @@ import type {
   LeadDemo,
   LeadOutcomeChannel,
   LeadReviewStatus,
+  LeadWebsiteSummary,
   LeadUpdateInput,
   LeadOutcomeValue,
   Message,
@@ -1082,6 +1083,9 @@ export function ResultsScreen({
             audiences={territories.filter((territory) => territory.product_id === detailContact.product_id)}
             contact={detailContact}
             showEvaluation={workflowView === "inbox"}
+            websiteEvaluation={isGlobalView && detailContact.business_id
+              ? workspaceLeadPage?.evaluations?.[detailContact.business_id]
+              : undefined}
             dismissedView={workflowView === "dismissed"}
             persistent={desktopSplitView}
             message={selectedMessage}
@@ -4052,6 +4056,7 @@ function ContactDrawer({
   contact,
   dismissedView = false,
   showEvaluation = false,
+  websiteEvaluation,
   emailSendingAvailable,
   message,
   onClose,
@@ -4072,6 +4077,7 @@ function ContactDrawer({
   contact: DiscoveryResult;
   dismissedView?: boolean;
   showEvaluation?: boolean;
+  websiteEvaluation?: LeadWebsiteSummary;
   emailSendingAvailable: boolean;
   message: Message | undefined;
   onClose: () => void;
@@ -4541,7 +4547,12 @@ function ContactDrawer({
 
             <div className="drawer-body">
               {activeTab === "evaluation" ? (
-                <LeadWebsiteEvaluation key={contact.business_id || contact.id} api={api} contact={contact} />
+                <LeadWebsiteEvaluation
+                  key={contact.business_id || contact.id}
+                  api={api}
+                  contact={contact}
+                  savedEvaluation={websiteEvaluation}
+                />
               ) : null}
               {activeTab === "overview" ? (
                 <>

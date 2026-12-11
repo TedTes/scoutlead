@@ -320,6 +320,11 @@ export type WebsiteFinding = {
   observation: string;
 };
 
+export type LeadWebsiteSummary = {
+  findings: WebsiteFinding[];
+  website_detail: string;
+};
+
 export type LeadEvaluation = {
   status: "queued" | "running" | "completed" | "failed" | "dead_letter" | "canceled";
   error?: string | null;
@@ -525,6 +530,7 @@ export type WorkspaceAudienceOverview = {
 
 export type WorkspaceLeadPage = {
   follow_ups_due?: number;
+  evaluations?: Record<string, LeadWebsiteSummary>;
   items: DiscoveryResult[];
   total: number;
   limit: number;
