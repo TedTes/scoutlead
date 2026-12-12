@@ -4011,9 +4011,7 @@ function ContactCard({
               </span>
             ) : null}
             {inboxView && opportunity ? <OpportunityPitch opportunity={opportunity} /> : null}
-            {inboxView ? (
-              <LeadRowMeta contact={contact} />
-            ) : displayCategory || geography ? (
+            {!inboxView && (displayCategory || geography) ? (
               <small className="contact-meta-line">
                 {displayCategory ? <span>{displayCategory}</span> : null}
                 {geography ? (
@@ -4030,6 +4028,7 @@ function ContactCard({
                 <span>{audienceLabel}</span>
               </span>
             ) : null}
+            {inboxView ? <LeadRowMeta contact={contact} /> : null}
           </span>
         </div>
         <div className="contact-actions" aria-label="Contact availability">
@@ -5804,7 +5803,7 @@ function LeadRowMeta({ contact }: { contact: DiscoveryResult }) {
   return (
     <small className="lead-row-meta">
       {location ? <span className="lead-row-place" title={address}>{location}</span> : null}
-      {domain ? <span className="lead-row-domain">{domain}</span> : null}
+      {domain ? <span className="lead-row-domain" title={domain}>{domain}</span> : null}
       {channels.length ? (
         <span
           className="lead-row-reach"

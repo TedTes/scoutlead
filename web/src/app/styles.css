@@ -19794,6 +19794,7 @@ button:disabled { cursor: not-allowed; opacity: .5; }
   align-items: flex-start;
   gap: 10px;
   padding: 10px 12px;
+  position: relative;
 }
 
 .contact-card.is-inbox-row .contact-main {
@@ -19815,9 +19816,15 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 }
 
 .contact-card.is-inbox-row .contact-actions {
-  align-items: end;
-  gap: 2px;
+  align-self: flex-end;
   max-width: none;
+  min-width: 25px;
+}
+
+.contact-card.is-inbox-row .lead-star {
+  inset-block-start: 7px;
+  inset-inline-end: 12px;
+  position: absolute;
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -19847,12 +19854,14 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 }
 
 .lead-row-meta {
+  align-items: center;
   color: var(--muted);
   display: flex;
   flex-wrap: wrap;
   font-size: 11px;
   gap: 2px 12px;
   line-height: 1.35;
+  min-height: 18px;
 }
 
 .lead-row-meta > span {
@@ -19929,44 +19938,20 @@ button:disabled { cursor: not-allowed; opacity: .5; }
   color: #4f46b8;
 }
 
-/* Align metadata in columns only when the list can spare the width. */
-@container lead-feed (min-width: 900px) {
-  .contact-card.is-inbox-row {
-    align-items: center;
-  }
-
-  .contact-card.is-inbox-row .contact-identity {
-    align-items: center;
-    column-gap: 16px;
-    grid-template-columns: minmax(0, 1fr) minmax(100px, 0.35fr) minmax(135px, 0.55fr) minmax(90px, 0.35fr);
-  }
-
-  .contact-card.is-inbox-row .contact-title-line {
-    grid-area: 1 / 1;
-  }
-
-  .lead-opportunity-pitch {
-    grid-area: 2 / 1;
-  }
-
+@container lead-feed (min-width: 560px) {
   .lead-row-meta {
-    display: contents;
+    display: grid;
+    grid-template-columns: 7.5rem 12rem minmax(0, 1fr);
   }
 
-  .lead-row-meta > span {
-    font-size: 12px;
-    grid-row: 1 / span 2;
+  .lead-row-place,
+  .lead-row-domain {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
-  .lead-row-place { grid-column: 2; }
-  .lead-row-domain { grid-column: 3; }
-  .lead-row-reach { grid-column: 4; }
-
-  .contact-card.is-inbox-row .contact-actions {
-    align-items: center;
-    display: flex;
-    gap: 6px;
-    justify-content: flex-end;
-    min-width: 110px;
-  }
+  .lead-row-place { grid-column: 1; }
+  .lead-row-domain { grid-column: 2; }
+  .lead-row-reach { grid-column: 3; }
 }
