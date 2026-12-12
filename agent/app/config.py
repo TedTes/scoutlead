@@ -88,6 +88,7 @@ class Settings(BaseSettings):
     llm_model: str | None = None
     llm_provider: Literal["auto", "anthropic", "openai", "remote"] = "auto"
     anthropic_api_key: str | None = None
+    anthropic_key_encryption_key: str | None = None
     anthropic_model: str | None = None
     openai_api_key: str | None = None
     openai_model: str = "gpt-4.1-mini"
@@ -151,10 +152,7 @@ class Settings(BaseSettings):
     website_capture_freshness_days: int = Field(default=7, ge=0, le=90)
     demo_preview_origin: str = "https://preview.tedtes.com"
     demo_workspace_id: str | None = None
-    demo_build_enabled: bool = False
     demo_cloudflare_account_id: str | None = None
-    demo_cloudflare_zone_id: str | None = None
-    demo_cloudflare_publish_token: str | None = None
     demo_cloudflare_d1_id: str | None = None
     demo_cloudflare_d1_read_token: str | None = None
     demo_vetting_audience_id: str | None = None

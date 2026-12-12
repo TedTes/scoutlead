@@ -1,6 +1,6 @@
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 
 from app.dependencies import AIControls, AppServices, CurrentAuth, CurrentWorkspaceId, DbSession, get_services
 from demo_sites.service import DemoAttachment, DemoRead, DemoVisit, LeadDemoService
@@ -16,7 +16,6 @@ Services = Annotated[AppServices, Depends(get_services)]
 @router.get("/ai-estimates")
 def ai_estimates(workspace_id: CurrentWorkspaceId, control: AIControls):
     return {
-        "demo": control.estimate("demo", workspace_id=workspace_id),
         "outreach": control.estimate("outreach", workspace_id=workspace_id),
     }
 
@@ -33,7 +32,8 @@ def list_vetting(audience_id: str, session: DbSession, auth: CurrentAuth, servic
 
 
 @router.get("/{lead_id}", response_model=DemoRead)
-def get_demo(lead_id: str, session: DbSession, auth: CurrentAuth, services: Services):
+def get_demo(lead_id: str, response: Response, session: DbSession, auth: CurrentAuth, services: Services):
+    response.headers["Cache-Control"] = "no-store"
     return LeadDemoService(session, services.settings, auth.workspace_id).get(lead_id)
 
 
@@ -44,13 +44,11 @@ def attach_demo(
     return LeadDemoService(session, services.settings, auth.workspace_id).attach(lead_id, data)
 
 
-@router.post("/{lead_id}/build", response_model=DemoRead, status_code=202)
-def queue_demo(
+@router.post("/{lead_id}/draft", response_model=DemoRead, status_code=202)
+def request_demo_draft(
     lead_id: str, session: DbSession, auth: CurrentAuth, services: Services,
-    control: AIControls, workspace_id: CurrentWorkspaceId,
 ):
-    llm = control.client("demo", workspace_id=workspace_id)
-    return LeadDemoService(session, services.settings, auth.workspace_id).queue_build(lead_id, llm=llm)
+    return LeadDemoService(session, services.settings, auth.workspace_id).request_draft(lead_id, user_id=auth.user_id)
 
 
 @router.post("/{lead_id}/approve", response_model=DemoRead)

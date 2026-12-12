@@ -31,10 +31,3 @@ class ConflictError(SoutleadError):
 class WorkflowBoundaryError(SoutleadError):
     status_code = 422
     code = "workflow_boundary_error"
-
-
-class DemoBuildsPaused(WorkflowBoundaryError):
-    message = "Demo builds are turned off in Settings."
-
-    def __init__(self) -> None:
-        super().__init__(self.message)

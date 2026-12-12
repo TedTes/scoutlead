@@ -102,7 +102,7 @@ class QueueRepository:
         priority = case(
             (
                 QueueJobModel.type.in_(
-                    [JobType.MESSAGE_SEND.value, JobType.AUDIENCE_RUN.value]
+                    [JobType.MESSAGE_SEND.value, JobType.AUDIENCE_RUN.value, JobType.DEMO_GENERATE.value]
                 ),
                 0,
             ),

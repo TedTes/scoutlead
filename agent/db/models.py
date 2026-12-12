@@ -35,6 +35,15 @@ class UserModel(TimestampMixin, Base):
     workspaces: Mapped[list["WorkspaceModel"]] = relationship(back_populates="owner")
 
 
+class AnthropicConnectionModel(TimestampMixin, Base):
+    __tablename__ = "anthropic_connections"
+
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    revision: Mapped[str] = mapped_column(String(64), nullable=False)
+    encrypted_api_key: Mapped[str] = mapped_column(Text, nullable=False)
+    model: Mapped[str] = mapped_column(String(100), nullable=False)
+
+
 class WorkspaceModel(TimestampMixin, Base):
     __tablename__ = "workspaces"
 
@@ -50,7 +59,6 @@ class WorkspaceModel(TimestampMixin, Base):
     sender_mailing_address: Mapped[str | None] = mapped_column(Text, nullable=True)
     sender_contact: Mapped[str | None] = mapped_column(String(500), nullable=True)
     ai_models: Mapped[dict[str, str] | None] = mapped_column(JSON, nullable=True)
-    demo_builds_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())
 
     owner: Mapped[UserModel | None] = relationship(back_populates="workspaces")
     products: Mapped[list["ProductModel"]] = relationship(back_populates="workspace")

@@ -528,7 +528,7 @@ export class ApiClient {
   }
 
   getAIEstimates() {
-    return this.request<Record<"demo" | "outreach", import("../types/domain").AIEstimate>>("/lead-demos/ai-estimates");
+    return this.request<Record<"outreach", import("../types/domain").AIEstimate>>("/lead-demos/ai-estimates");
   }
 
   getLeadDemo(leadId: string) {
@@ -539,15 +539,19 @@ export class ApiClient {
     return this.request<{ url: string }>(`/lead-demos/${leadId}/tracking-link?channel=${channel}`, { method: "POST" });
   }
 
-  getDemoBuildSettings() {
-    return this.request<import("../types/domain").WorkspaceDemoBuildSettings>("/workspace/demo-builds");
+  getAnthropicConnection() {
+    return this.request<import("../types/domain").AnthropicConnection>("/workspace/anthropic");
   }
 
-  saveDemoBuildSettings(enabled: boolean) {
-    return this.request<import("../types/domain").WorkspaceDemoBuildSettings>("/workspace/demo-builds", {
+  saveAnthropicConnection(model: string, apiKey?: string) {
+    return this.request<import("../types/domain").AnthropicConnection>("/workspace/anthropic", {
       method: "PUT",
-      body: JSON.stringify({ enabled }),
+      body: { model, api_key: apiKey || undefined },
     });
+  }
+
+  disconnectAnthropic() {
+    return this.request<import("../types/domain").AnthropicConnection>("/workspace/anthropic", { method: "DELETE" });
   }
 
   listLeadVetting(audienceId: string) {
@@ -560,8 +564,8 @@ export class ApiClient {
     });
   }
 
-  buildLeadDemo(leadId: string) {
-    return this.request<import("../types/domain").LeadDemo>(`/lead-demos/${leadId}/build`, { method: "POST" });
+  requestDemoDraft(leadId: string) {
+    return this.request<import("../types/domain").LeadDemo>(`/lead-demos/${leadId}/draft`, { method: "POST" });
   }
 
   approveLeadDemo(leadId: string) {

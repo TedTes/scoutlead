@@ -1,10 +1,13 @@
 from datetime import datetime, timedelta, timezone
 
+import httpx
 import pytest
+from cryptography.fernet import Fernet
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import sessionmaker
 
 from db.models import (
+    AnthropicConnectionModel,
     AudienceResultModel,
     BusinessModel,
     LeadModel,
@@ -14,15 +17,16 @@ from db.models import (
     OutreachTemplateModel,
     ProductModel,
     TerritoryModel,
+    UserModel,
     WorkspaceModel,
 )
 from db.session import create_database
 from app.config import Settings
-from demo_sites.cloudflare import DemoCloudflare
-from demo_sites.service import DemoAttachment, LeadDemoService, build_demo
+from demo_sites.connection import AnthropicConnection, AnthropicConnectionInput
+from demo_sites.service import DemoAttachment, DemoGenerationError, LeadDemoService, generate_demo_draft
 from demo_sites.vetting import enqueue_nightly_vetting, recent_reviews, vet_business
 from job_queue.repository import QueueRepository
-from job_queue.schemas import JobStatus, JobType
+from job_queue.schemas import JobType
 from db.models import QueueJobModel
 from outreach_packages.schemas import (
     OutreachEventCreate,
@@ -40,7 +44,7 @@ from outreach_packages.service import (
     _evidence,
 )
 from leads.workspace import WorkspaceLeadService
-from shared.errors import ConfigurationError, DemoBuildsPaused, NotFoundError, ValidationError
+from shared.errors import ConfigurationError, NotFoundError, ValidationError, WorkflowBoundaryError
 from shared.utils import new_id, utcnow
 
 
@@ -615,88 +619,109 @@ def test_mark_sent_moves_shortlisted_result_to_contacted_once() -> None:
         assert contacted_page.items[0].audience_result_id == result.id
 
 
-def test_demo_is_built_only_on_request_and_reuses_copy_after_a_publish_retry(monkeypatch) -> None:
-    class DemoLLM:
-        provider = "anthropic"
-
-        def generate_object(self, **kwargs):
-            calls.append(kwargs["context"])
-            return kwargs["response_model"](
-                design_idea="A local painting concept",
-                body_html="<header><h1>Lakeside Painting</h1><p>Explore a homepage concept.</p></header>",
-                styles_css=".concept { padding: 2rem }",
-            )
-
+def test_demo_draft_uses_requesting_users_key_and_saves_private_preview(monkeypatch) -> None:
     calls = []
-    published = []
 
-    def publish(self, slug, html):
-        published.append((slug, html))
-        if len(published) == 1:
-            raise ConfigurationError("Temporary Cloudflare error.")
+    def post(url, *, headers, timeout, json):
+        calls.append((headers["x-api-key"], json["model"]))
+        assert "Lakeside Painting" in json["messages"][0]["content"]
+        assert "416-555-0101" in json["messages"][0]["content"]
+        return httpx.Response(200, request=httpx.Request("POST", url), json={
+            "content": [{
+                "type": "tool_use",
+                "name": "return_structured_output",
+                "input": {
+                    "body_html": '<header onload="bad()"><h1>Lakeside Painting</h1>'
+                                 '<a href="https://example.test">Book</a><script>bad()</script></header>',
+                    "styles_css": '.concept { padding: 2rem }',
+                    "improvements": ["Clearer booking call to action"],
+                },
+            }],
+        })
 
-    monkeypatch.setattr(DemoCloudflare, "publish", publish)
-    monkeypatch.setattr("demo_sites.service.validate_demo_layout", lambda html: None)
+    monkeypatch.setattr("agents.llm.httpx.post", post)
+    monkeypatch.setattr("demo_sites.connection.httpx.get", lambda *args, **kwargs: httpx.Response(200))
     settings = Settings(
-        _env_file=None,
-        demo_workspace_id="workspace:first",
-        demo_build_enabled=True,
-        demo_cloudflare_account_id="account",
-        demo_cloudflare_zone_id="zone",
-        demo_cloudflare_publish_token="worker-token",
+        _env_file=None, anthropic_api_key="platform-key",
+        anthropic_key_encryption_key=Fernet.generate_key().decode(),
     )
     with _session_factory()() as session:
         result = _seed_result(session, confirmed=True)
         lead_id = result.outreach_lead_id
-        session.add(WorkspaceModel(id="workspace:first", name="Demo tests"))
+        session.add_all([
+            UserModel(id="first", clerk_user_id="first"),
+            UserModel(id="second", clerk_user_id="second"),
+        ])
         session.commit()
-        service = LeadDemoService(session, settings, "workspace:first")
-        llm = DemoLLM()
+        demos = LeadDemoService(session, settings, "workspace:first")
 
-        assert service.get(lead_id).status == "empty"
-        assert service.build_settings().model_dump() == {"available": True, "enabled": False}
-        with pytest.raises(DemoBuildsPaused):
-            service.queue_build(lead_id, llm=llm)
+        assert demos.get(lead_id).generation_status == "idle"
+        with pytest.raises(WorkflowBoundaryError, match="Connect your Anthropic API key"):
+            demos.request_draft(lead_id, user_id="first")
         assert session.scalar(select(func.count()).select_from(QueueJobModel)) == 0
-        service.set_builds_enabled(True)
-        assert session.scalar(select(func.count()).select_from(QueueJobModel)) == 0
-        assert service.queue_build(lead_id, llm=llm).status == "queued"
-        assert service.queue_build(lead_id, llm=llm).status == "queued"
+
+        first = AnthropicConnection(session, settings, "first")
+        assert first.save(AnthropicConnectionInput(api_key="first-user-key")).connected
+        assert AnthropicConnection(session, settings, "second").save(
+            AnthropicConnectionInput(api_key="second-user-key"),
+        ).connected
+        credential = session.get(AnthropicConnectionModel, "first")
+        assert credential.encrypted_api_key != "first-user-key"
+        assert "first-user-key" not in first.read().model_dump_json()
+        assert not calls
+
+        assert demos.request_draft(lead_id, user_id="first").generation_status == "queued"
+        assert demos.request_draft(lead_id, user_id="second").generation_status == "queued"
         assert session.scalar(select(func.count()).select_from(QueueJobModel)) == 1
-        service.set_builds_enabled(False)
-        canceled_job = session.scalar(select(QueueJobModel))
-        assert canceled_job.status == JobStatus.CANCELED.value
-        assert service.get(lead_id).error == "Demo builds are turned off in Settings."
-        assert not calls
-
         queue = QueueRepository(session)
-        service.set_builds_enabled(True)
-        assert queue.claim_next() is None
-        service.queue_build(lead_id, llm=llm)
         job = queue.claim_next()
-        assert job.type == JobType.DEMO_BUILD.value
-        assert service.get(lead_id).status == "building"
-        service.set_builds_enabled(False)
-        with pytest.raises(DemoBuildsPaused):
-            build_demo(session, settings, llm, job.id, lead_id)
-        assert not calls
-        service.set_builds_enabled(True)
-        with pytest.raises(ConfigurationError):
-            build_demo(session, settings, llm, job.id, lead_id)
-        build_demo(session, settings, llm, job.id, lead_id)
+        assert job.type == JobType.DEMO_GENERATE.value
+        assert "first-user-key" not in str(job.payload)
+        generate_demo_draft(session, settings, job)
+        generate_demo_draft(session, settings, job)
         queue.complete(job.id)
 
-        ready = service.get(lead_id)
-        assert ready.status == "ready"
-        assert ready.url == f"https://preview.tedtes.com/{ready.slug}/"
-        assert len(calls) == 1
-        assert published[0] == published[1]
-        assert "noindex" in published[0][1]
-        assert "/_t/v" in published[0][1]
-        assert service.approve(lead_id).status == "approved"
-        assert service.attach(lead_id, DemoAttachment(url="https://preview.tedtes.com/other/")).status == "ready"
+        draft = demos.get(lead_id)
+        assert draft.generation_status == "idle"
+        assert draft.status == "empty"
+        assert draft.url is None and draft.slug is None
+        assert draft.draft.improvements == ["Clearer booking call to action"]
+        assert "<h1>Lakeside Painting</h1>" in draft.draft.html
+        assert "bad()" not in draft.draft.html and "https://example.test" not in draft.draft.html
+        assert "Content-Security-Policy" in draft.draft.html
+        assert calls == [("first-user-key", "claude-sonnet-4-6")]
         with pytest.raises(NotFoundError):
-            LeadDemoService(session, settings, "workspace:other").visits(lead_id)
+            LeadDemoService(session, settings, "workspace:other").get(lead_id)
+        with pytest.raises(WorkflowBoundaryError, match="Attach a hosted demo"):
+            demos.approve(lead_id)
+
+        # Approval of a separately hosted demo preserves the private draft.
+        assert demos.attach(lead_id, DemoAttachment(url="https://example.com/demo")).status == "ready"
+        assert demos.approve(lead_id).draft == draft.draft
+
+        # Disconnecting invalidates the queued credential and prevents any fallback charge.
+        assert demos.request_draft(lead_id, user_id="first").generation_status == "queued"
+        first.disconnect()
+        job = queue.claim_next()
+        with pytest.raises(DemoGenerationError, match="connection changed"):
+            generate_demo_draft(session, settings, job)
+        assert len(calls) == 1
+
+
+def test_anthropic_connection_rejects_invalid_key_without_replacing_previous_key(monkeypatch) -> None:
+    settings = Settings(_env_file=None, anthropic_key_encryption_key=Fernet.generate_key().decode())
+    with _session_factory()() as session:
+        session.add(UserModel(id="first", clerk_user_id="first"))
+        session.commit()
+        connection = AnthropicConnection(session, settings, "first")
+        monkeypatch.setattr("demo_sites.connection.httpx.get", lambda *args, **kwargs: httpx.Response(200))
+        connection.save(AnthropicConnectionInput(api_key="valid-key"))
+        previous = session.get(AnthropicConnectionModel, "first").revision
+        monkeypatch.setattr("demo_sites.connection.httpx.get", lambda *args, **kwargs: httpx.Response(401))
+        with pytest.raises(ValidationError, match="Anthropic rejected this API key"):
+            connection.save(AnthropicConnectionInput(api_key="invalid-key"))
+        assert session.get(AnthropicConnectionModel, "first").revision == previous
+        assert connection.read().connected
 
 
 def test_demo_drafts_are_tagged_after_generation_and_keep_other_channels() -> None:

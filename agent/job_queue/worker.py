@@ -22,7 +22,7 @@ from db.models import (
     QueueJobModel,
     TerritoryModel,
 )
-from demo_sites.service import build_demo
+from demo_sites.service import DemoGenerationError, generate_demo_draft
 from demo_sites.vetting import vet_business
 from demo_sites.visit_sync import enqueue_demo_visit_sync, sync_demo_visits
 from email_connections.gmail_sync import enqueue_due_mailboxes, sync_mailbox
@@ -38,7 +38,6 @@ from products.repository import ProductRepository
 from source_requests.service import SourceRequestService
 from outcomes.follow_ups import OUTREACH_ZONE
 from outcomes.maintenance import run_outcome_maintenance
-from shared.errors import DemoBuildsPaused
 from shared.logger import configure_logging, get_logger
 from territories.scheduler import enqueue_due_territories
 from tools.google_places_budget import GooglePlacesRequestLimitReached
@@ -103,12 +102,15 @@ def run_once() -> bool:
             # or dead-letter state; otherwise queue.fail() raises
             # InFailedSqlTransaction and terminates the worker.
             session.rollback()
+            public_error = exc.message if isinstance(exc, DemoGenerationError) or (
+                job_type == JobType.LEAD_EVALUATION.value and isinstance(exc, AIBudgetError)
+            ) else None
             failed_job = queue.fail(
                 job_id,
                 str(exc),
                 retry_delay_seconds=None,
-                retry=not isinstance(exc, (AIBudgetError, DemoBuildsPaused)),
-                public_error=exc.message if job_type == JobType.LEAD_EVALUATION.value and isinstance(exc, AIBudgetError) else None,
+                retry=not isinstance(exc, (AIBudgetError, DemoGenerationError)),
+                public_error=public_error,
             )
             if failed_job.status in {
                 JobStatus.FAILED.value,
@@ -230,11 +232,10 @@ def _execute_job(
             artifacts=artifact_store_from_settings(services.settings),
             freshness_days=services.settings.website_capture_freshness_days,
         ).capture(str(job.payload["business_id"]))
-    elif job.type == JobType.DEMO_BUILD.value:
-        llm = get_ai_control(services).client(
-            "demo", model=job.payload.get("ai_model"), workspace_id=services.settings.demo_workspace_id,
-        )
-        build_demo(session, services.settings, llm, job.id, str(job.payload["lead_id"]))
+    elif job.type == JobType.DEMO_GENERATE.value:
+        generate_demo_draft(session, services.settings, job)
+    elif job.type == JobType.LEGACY_DEMO_BUILD.value:
+        return
     elif job.type == JobType.DEMO_VET.value:
         llm = get_ai_control(services).client(
             "vetting", model=job.payload.get("ai_model"), workspace_id=services.settings.demo_workspace_id,
@@ -407,9 +408,10 @@ def _scheduler_tick(session: Session, services: AppServices) -> None:
         enqueue_demo_visit_sync(session, services.settings)
         _last_outreach_sync_tick = now
     if now - _last_demo_vetting_tick >= 300:
-        job_types = (JobType.LEAD_EVALUATION, JobType.GMAIL_SYNC, JobType.DEMO_VISIT_SYNC)
-        if services.settings.demo_build_enabled or services.settings.demo_vetting_audience_id:
-            job_types += (JobType.DEMO_BUILD, JobType.DEMO_VET)
+        job_types = (
+            JobType.LEAD_EVALUATION, JobType.GMAIL_SYNC, JobType.DEMO_VISIT_SYNC,
+            JobType.DEMO_GENERATE, JobType.LEGACY_DEMO_BUILD, JobType.DEMO_VET,
+        )
         QueueRepository(session).recover_stale_running(
             stale_after_seconds=900, job_types=job_types,
         )

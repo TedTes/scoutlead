@@ -1,8 +1,7 @@
 import { ExternalLink, RotateCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { ApiClient } from "../api/client";
-import type { DemoVisit, LeadDemo, VettingReview } from "../types/domain";
-import { AICostEstimate } from "./AICostEstimate";
+import type { AnthropicConnection, DemoVisit, LeadDemo, VettingReview } from "../types/domain";
 
 export function LeadDemoPanel({
   api, leadId, demo, onChange,
@@ -19,14 +18,30 @@ export function LeadDemoPanel({
   const [error, setError] = useState("");
   const [emailLink, setEmailLink] = useState("");
   const [copiedLink, setCopiedLink] = useState(false);
-  const running = demo.status === "queued" || demo.status === "building";
+  const [connection, setConnection] = useState<AnthropicConnection | null>(null);
+  const [previewWidth, setPreviewWidth] = useState<"desktop" | "mobile">("desktop");
+  const running = demo.generation_status === "queued" || demo.generation_status === "generating";
+  const connectedModel = connection?.models.find((option) => option.id === connection.model);
+
+  useEffect(() => {
+    let current = true;
+    void api.getAnthropicConnection()
+      .then((next) => { if (current) setConnection(next); })
+      .catch(() => { if (current) setError("Could not check your Anthropic connection."); });
+    return () => { current = false; };
+  }, [api]);
 
   useEffect(() => {
     if (!running) return;
     let current = true;
     const timer = window.setInterval(() => {
       void api.getLeadDemo(leadId)
-        .then((state) => { if (current) onChange(state); })
+        .then((state) => {
+          if (current) {
+            setError("");
+            onChange(state);
+          }
+        })
         .catch(() => { if (current) setError("Demo status could not be refreshed."); });
     }, 4000);
     return () => {
@@ -69,8 +84,38 @@ export function LeadDemoPanel({
     <div className="outreach-input-canvas">
       <section className="outreach-input-form lead-demo">
         <div className="lead-demo-body">
-          {running ? <p role="status"><RotateCw className="spin" size={14} />{demo.status === "queued" ? "Demo queued" : "Building demo…"}</p> : null}
-          {demo.status === "failed" ? <p role="alert">{demo.error || "The demo build failed. Retry or attach an existing preview."}</p> : null}
+          <div className="lead-demo-actions">
+            {connection?.configured && connection.connected ? (
+              <>
+                <button type="button" disabled={busy || running} onClick={() => void run(() => api.requestDemoDraft(leadId))}>
+                  {demo.draft ? "Generate another draft" : "Generate demo draft"}
+                </button>
+                <small>{connectedModel?.label || connection.model} · Billed to your Anthropic account</small>
+              </>
+            ) : null}
+            {connection?.configured && !connection.connected ? <p>Connect your Anthropic API key in Settings to generate a demo draft.</p> : null}
+            {connection && !connection.configured ? <p>The Anthropic connection is unavailable.</p> : null}
+          </div>
+          {running ? <p role="status"><RotateCw className="spin" size={14} />{demo.generation_status === "queued" ? "Demo draft queued" : "Generating demo draft…"}</p> : null}
+          {demo.generation_status === "failed" ? <p role="alert">{demo.error || "The demo draft could not be generated. Try again."}</p> : null}
+          {demo.draft ? (
+            <>
+              <header className="lead-demo-actions">
+                <strong>Private preview</strong>
+                <div className="lead-demo-preview-controls" aria-label="Preview width" role="group">
+                  <button className="secondary" type="button" aria-pressed={previewWidth === "desktop"}
+                    onClick={() => setPreviewWidth("desktop")}>Desktop</button>
+                  <button className="secondary" type="button" aria-pressed={previewWidth === "mobile"}
+                    onClick={() => setPreviewWidth("mobile")}>Mobile</button>
+                </div>
+              </header>
+              <div className={`lead-demo-preview is-${previewWidth}`}>
+                <iframe title="Private demo draft" srcDoc={demo.draft.html} sandbox="" referrerPolicy="no-referrer" />
+              </div>
+              <strong>Proposed improvements</strong>
+              <ul>{demo.draft.improvements.map((improvement, index) => <li key={index}>{improvement}</li>)}</ul>
+            </>
+          ) : null}
           {demo.url ? (
             <>
               <a href={demo.url} target="_blank" rel="noreferrer">Open demo <ExternalLink size={14} /></a>
@@ -78,18 +123,15 @@ export function LeadDemoPanel({
               <p>{demo.status === "approved" ? "Approved for outreach" : "Ready for your review"}</p>
             </>
           ) : null}
-          {!running && !demo.url && demo.can_build && <AICostEstimate api={api} workflow="demo" />}
-          {!running ? (
-            <div className="lead-demo-actions">
-              {!demo.url && demo.can_build ? <button type="button" disabled={busy} onClick={() => void run(() => api.buildLeadDemo(leadId))}>{demo.status === "failed" ? "Retry build" : "Build demo"}</button> : null}
-              {demo.status === "ready" ? <button type="button" disabled={busy || attaching} onClick={() => void run(() => api.approveLeadDemo(leadId))}>Approve demo</button> : null}
-              <button type="button" className="secondary" disabled={busy} onClick={() => {
-                setUrl(demo.url || "");
-                setFeatures(demo.features.join("\n"));
-                setAttaching(!attaching);
-              }}>{attaching ? "Cancel" : demo.url ? "Replace demo" : "Attach existing demo"}</button>
-            </div>
-          ) : null}
+          <div className="lead-demo-actions">
+            {demo.status === "ready" ? <button type="button" disabled={busy || attaching}
+              onClick={() => void run(() => api.approveLeadDemo(leadId))}>Approve for outreach</button> : null}
+            <button type="button" className="secondary" disabled={busy} onClick={() => {
+              setUrl(demo.url || "");
+              setFeatures(demo.features.join("\n"));
+              setAttaching(!attaching);
+            }}>{attaching ? "Cancel" : demo.url ? "Replace hosted link" : "Attach existing demo"}</button>
+          </div>
           {attaching ? (
             <form className="lead-demo-fields" onSubmit={(event) => {
               event.preventDefault();

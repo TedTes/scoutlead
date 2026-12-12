@@ -253,22 +253,30 @@ export type LeadContactPolicyInput = {
 
 export type LeadDemo = {
   enabled: boolean;
-  status: "empty" | "queued" | "building" | "ready" | "approved" | "failed";
+  status: "empty" | "ready" | "approved";
   url: string | null;
   slug: string | null;
   features: string[];
   approved_at: string | null;
-  can_build: boolean;
   tracking_available: boolean;
+  generation_status: "idle" | "queued" | "generating" | "failed";
+  draft: { html: string; improvements: string[]; model: string; generated_at: string } | null;
   error?: string | null;
 };
 
-export type WorkspaceDemoBuildSettings = {
-  available: boolean;
-  enabled: boolean;
+export type AnthropicConnection = {
+  configured: boolean;
+  connected: boolean;
+  model: string;
+  models: {
+    id: string;
+    label: string;
+    input_usd_per_million: number;
+    output_usd_per_million: number;
+  }[];
 };
 
-export type AIWorkflow = "vetting" | "demo" | "outreach";
+export type AIWorkflow = "vetting" | "outreach";
 
 export type AISettingsUpdate = {
   daily_limit_micros: number | null;

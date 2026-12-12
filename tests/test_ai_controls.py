@@ -15,7 +15,7 @@ from app.config import Settings
 from app.dependencies import get_ai_control, get_auth_context
 from auth.context import AuthContext
 from db.models import AISettingsModel, AIUsageModel, UserModel, WorkspaceModel
-from shared.errors import DemoBuildsPaused, ValidationError
+from shared.errors import ValidationError
 from workspaces.routes import router as workspace_router
 
 
@@ -45,16 +45,16 @@ def response(status=200, **payload):
 
 
 def test_select_models_independently_and_keep_queued_model(control):
-    control.save(AISettingsUpdate(models={"vetting": "gpt-4.1-mini", "demo": "claude-opus-5-5"}))
-    assert isinstance(control.client("vetting"), OpenAIStructuredLLMClient)
     assert control.client("outreach").model == "claude-sonnet-4-6"
-    queued = control.selected("demo")
-    control.save(AISettingsUpdate(models={"demo": "claude-sonnet-5-5"}))
-    assert control.client("demo", model=queued).model == "claude-opus-5-5"
-    assert control.estimate("demo")["model"] == "claude-sonnet-5-5"
+    control.save(AISettingsUpdate(models={"vetting": "gpt-4.1-mini", "outreach": "claude-opus-5-5"}))
+    assert isinstance(control.client("vetting"), OpenAIStructuredLLMClient)
+    queued = control.selected("outreach")
+    control.save(AISettingsUpdate(models={"outreach": "claude-sonnet-5-5"}))
+    assert control.client("outreach", model=queued).model == "claude-opus-5-5"
+    assert control.estimate("outreach")["model"] == "claude-sonnet-5-5"
 
     with pytest.raises(ValidationError):
-        control.save(AISettingsUpdate(models={"demo": "unknown-model"}))
+        control.save(AISettingsUpdate(models={"outreach": "unknown-model"}))
 
 
 def test_signed_in_workspace_can_change_its_models_only(control):
@@ -153,24 +153,6 @@ def test_provider_rejection_releases_reservation_and_retry_is_metered(control, m
     with control.sessions() as session:
         calls = session.scalars(select(AIUsageModel).order_by(AIUsageModel.created_at)).all()
         assert [(call.status, call.cost_micros) for call in calls] == [("rejected", 0), ("settled", 60)]
-
-
-def test_pausing_demo_builds_stops_provider_retries(control, monkeypatch):
-    with control.sessions.begin() as session:
-        session.add(WorkspaceModel(id="first", name="First", demo_builds_enabled=True))
-    calls = []
-
-    def post(*args, **kwargs):
-        calls.append(kwargs["json"]["model"])
-        with control.sessions.begin() as session:
-            session.get(WorkspaceModel, "first").demo_builds_enabled = False
-        return response(500)
-
-    monkeypatch.setattr("agents.llm.httpx.post", post)
-    monkeypatch.setattr("agents.llm.sleep", lambda _delay: None)
-    with pytest.raises(DemoBuildsPaused):
-        generate(control.client("demo", workspace_id="first"))
-    assert calls == ["claude-sonnet-4-6"]
 
 
 def test_concurrent_reservation_and_unknown_cost_block_second_request(control, monkeypatch):

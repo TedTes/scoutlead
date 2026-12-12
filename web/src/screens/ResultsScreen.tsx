@@ -1774,7 +1774,7 @@ function OutreachWorkspace({
           <div className="outreach-header-actions">
             {isContactedHistory ? <div ref={setHeaderMenuHost} /> : demo?.enabled ? (
               <OutreachHeaderMenu>{(close) => (
-                <button type="button" onClick={() => { close(); setDemoOpen(true); }}>Manage demo</button>
+                <button type="button" onClick={() => { close(); setDemoOpen(true); }}>Demo</button>
               )}</OutreachHeaderMenu>
             ) : null}
             <button aria-label="Close outreach" title="Close" type="button" onClick={closeWorkspace}><X size={17} /></button>
@@ -1782,7 +1782,7 @@ function OutreachWorkspace({
         </header>
 
         {demoOpen && demo?.enabled ? createPortal(
-          <Modal title="Demo" onClose={() => setDemoOpen(false)}>
+          <Modal title="Demo" className="lead-demo-dialog" onClose={() => setDemoOpen(false)}>
             <LeadDemoPanel api={territoryApi} leadId={leadId} demo={demo} onChange={setDemo} />
           </Modal>,
           document.body,

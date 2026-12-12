@@ -374,7 +374,7 @@ class OutreachPackageService:
         lead = self._shortlisted_lead(result)
         demo = lead.demo if lead and lead.demo else {}
         demo_url = demo.get("url") if demo.get("approved_at") else None
-        if generate_channels and demo:
+        if generate_channels and demo.get("url"):
             generation_input = generation_input.model_copy(update={
                 "concept_url": demo_url,
                 "concept_features": demo.get("features", []) if demo_url else [],

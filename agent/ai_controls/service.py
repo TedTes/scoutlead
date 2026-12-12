@@ -1,4 +1,4 @@
-"""Shared model configuration and spending controls for the three AI workflows."""
+"""Shared model configuration and spending controls for ScoutLead AI workflows."""
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -16,12 +16,12 @@ from sqlalchemy.orm import Session, sessionmaker
 from agents.llm import AnthropicStructuredLLMClient, LLMClient, OpenAIStructuredLLMClient
 from app.config import Settings
 from db.models import AISettingsModel, AIUsageModel, WorkspaceModel
-from shared.errors import ConfigurationError, DemoBuildsPaused, NotFoundError, SoutleadError, ValidationError
+from shared.errors import ConfigurationError, NotFoundError, SoutleadError, ValidationError
 from shared.utils import new_id, utcnow
 
-Workflow = Literal["vetting", "demo", "outreach"]
+Workflow = Literal["vetting", "outreach"]
 # Vetting includes up to ~17 website rubric checks with evidence.
-OUTPUT_LIMITS: dict[Workflow, int] = {"vetting": 3000, "demo": 7000, "outreach": 2400}
+OUTPUT_LIMITS: dict[Workflow, int] = {"vetting": 3000, "outreach": 2400}
 BUDGET_ZONE = ZoneInfo("America/Toronto")
 SETTINGS_ID = "generation"
 
@@ -100,7 +100,7 @@ class AIControl:
             raise ConfigurationError(f"{rate.label} is missing its provider key on this service.")
 
         def meter(task, body, image_count, request):
-            return self._meter(workflow, model, rate, task, body, image_count, request, workspace_id=workspace_id)
+            return self._meter(workflow, model, rate, task, body, image_count, request)
 
         options = dict(model=model, timeout_seconds=self.settings.llm_timeout_seconds,
                        max_attempts=max_attempts if max_attempts is not None else self.settings.llm_max_attempts,
@@ -129,7 +129,7 @@ class AIControl:
             row = session.get(AISettingsModel, SETTINGS_ID)
             daily, monthly = _spend(session, utcnow())
             return {
-                "models": row.models if row else {},
+                "models": {key: value for key, value in (row.models if row else {}).items() if key in OUTPUT_LIMITS},
                 "default_model": getattr(self.default, "model", None),
                 "daily_limit_micros": row.daily_limit_micros if row else None,
                 "monthly_limit_micros": row.monthly_limit_micros if row else None,
@@ -158,7 +158,7 @@ class AIControl:
             default = getattr(self.default, "model", None)
             defaults = policy.models if policy else {}
             return {
-                "models": workspace.ai_models or {},
+                "models": {key: value for key, value in (workspace.ai_models or {}).items() if key in OUTPUT_LIMITS},
                 "default_models": {workflow: defaults.get(workflow) or default for workflow in OUTPUT_LIMITS},
                 "options": self._options(),
             }
@@ -186,16 +186,10 @@ class AIControl:
             for model, rate in MODELS.items()
         ]
 
-    def _meter(self, workflow, model, rate, task, body, image_count, request, *, workspace_id):
+    def _meter(self, workflow, model, rate, task, body, image_count, request):
         max_output = body.get("max_tokens") or body.get("max_output_tokens")
         held = _price(rate, _input_bound(body, image_count), max_output)
         with self.sessions.begin() as session:
-            if workflow == "demo" and workspace_id and not session.scalar(
-                select(WorkspaceModel.demo_builds_enabled)
-                .where(WorkspaceModel.id == workspace_id)
-                .with_for_update()
-            ):
-                raise DemoBuildsPaused()
             policy = _lock_policy(session)
             now = utcnow()
             if _limited(policy):

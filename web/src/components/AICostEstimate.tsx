@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { ApiClient } from "../api/client";
 import type { AIEstimate } from "../types/domain";
 
-type ManualWorkflow = "demo" | "outreach";
+type ManualWorkflow = "outreach";
 
 export function formatAIUsd(micros: number) {
   return new Intl.NumberFormat("en-US", {

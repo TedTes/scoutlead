@@ -14,7 +14,6 @@ def _services(*, territory_scheduler_enabled: bool):
             territory_scheduler_enabled=territory_scheduler_enabled,
             no_response_days=14,
             demo_vetting_audience_id=None,
-            demo_build_enabled=False,
         )
     )
 

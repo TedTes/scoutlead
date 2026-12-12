@@ -6,7 +6,7 @@ from ai_controls.service import WorkspaceAIModelsUpdate
 from app.dependencies import (
     AIControls, AppServices, CurrentAuth, CurrentWorkspaceId, DbSession, get_services,
 )
-from demo_sites.service import DemoBuildSettings, DemoBuildUpdate, LeadDemoService
+from demo_sites.connection import AnthropicConnection, AnthropicConnectionInput, AnthropicConnectionRead
 from workspaces.repository import WorkspaceRepository
 from workspaces.schemas import SenderProfileRead, SenderProfileUpdate
 
@@ -15,14 +15,19 @@ router = APIRouter(prefix="/workspace", tags=["workspace"])
 Services = Annotated[AppServices, Depends(get_services)]
 
 
-@router.get("/demo-builds", response_model=DemoBuildSettings)
-def read_demo_build_settings(session: DbSession, auth: CurrentAuth, services: Services):
-    return LeadDemoService(session, services.settings, auth.workspace_id).build_settings()
+@router.get("/anthropic", response_model=AnthropicConnectionRead)
+def read_anthropic_connection(session: DbSession, auth: CurrentAuth, services: Services):
+    return AnthropicConnection(session, services.settings, auth.user_id).read()
 
 
-@router.put("/demo-builds", response_model=DemoBuildSettings)
-def update_demo_build_settings(data: DemoBuildUpdate, session: DbSession, auth: CurrentAuth, services: Services):
-    return LeadDemoService(session, services.settings, auth.workspace_id).set_builds_enabled(data.enabled)
+@router.put("/anthropic", response_model=AnthropicConnectionRead)
+def save_anthropic_connection(data: AnthropicConnectionInput, session: DbSession, auth: CurrentAuth, services: Services):
+    return AnthropicConnection(session, services.settings, auth.user_id).save(data)
+
+
+@router.delete("/anthropic", response_model=AnthropicConnectionRead)
+def disconnect_anthropic(session: DbSession, auth: CurrentAuth, services: Services):
+    return AnthropicConnection(session, services.settings, auth.user_id).disconnect()
 
 
 @router.get("/ai-models")

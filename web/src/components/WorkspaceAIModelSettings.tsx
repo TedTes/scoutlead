@@ -5,7 +5,6 @@ import type { AIWorkflow, WorkspaceAIModels } from "../types/domain";
 
 const workflows: { id: AIWorkflow; label: string }[] = [
   { id: "vetting", label: "Lead vetting" },
-  { id: "demo", label: "Demo builds" },
   { id: "outreach", label: "Outreach drafts" },
 ];
 
