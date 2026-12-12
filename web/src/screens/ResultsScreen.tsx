@@ -36,7 +36,8 @@ import { LeadWebsiteEvaluation } from "../components/LeadWebsiteEvaluation";
 import { LeadDemoPanel } from "../components/LeadDemoPanel";
 import { OpportunityMeter, OpportunityPitch, shortLocation, summarizeOpportunity, type LeadOpportunitySummary } from "../components/LeadOpportunity";
 import { AICostEstimate } from "../components/AICostEstimate";
-import { ContactedOutreach, OutreachChannelTabs, OutreachTouchForm, contactDate, followUpDue, outreachStages } from "../components/ContactedOutreach";
+import { ContactedOutreach, OutreachTouchForm, contactDate, followUpDue, outreachStages } from "../components/ContactedOutreach";
+import { OutreachChannelBar, OutreachEmptyActions, OutreachHeaderMenu } from "../components/OutreachPanelControls";
 import { searchIntentFromRun } from "../components/SearchIntentChips";
 import { SmsSendControl, smsStatusLabels } from "../components/SmsSendControl";
 import { BusinessSelectionList, ExportBusinessesDialog, Modal, useBusinessSelection, useToast } from "../shared-ui";
@@ -73,7 +74,7 @@ import type {
   TerritoryResolution,
 } from "../types/domain";
 import { defaultExportFileName } from "../utils/export-file";
-import { formatDate } from "../utils/format";
+import { formatDate, publicLink } from "../utils/format";
 import { workflowViewLabel } from "../utils/status";
 import {
   getAddress,
@@ -1049,8 +1050,8 @@ export function ResultsScreen({
             onDirtyChange={setOutreachDraftDirty}
             onGetPackage={() => detailAudienceResultId ? territoryApi.getOutreachPackage(detailAudienceResultId) : Promise.resolve(null)}
             onGeneratePackage={(input) => territoryApi.generateOutreachPackage(detailAudienceResultId!, input)}
-            onGenerateEmail={() => setBulkReview({
-              action: "drafts", allMatching: false, contacts: [detailContact], initialChannel: "email",
+            onRequestDraft={(channel) => setBulkReview({
+              action: "drafts", allMatching: false, contacts: [detailContact], initialChannel: channel,
             })}
             onMarkedContacted={async () => {
               setDetailPanelOpen(false);
@@ -1431,7 +1432,7 @@ function OutreachWorkspace({
   onClose,
   onGetPackage,
   onGeneratePackage,
-  onGenerateEmail,
+  onRequestDraft,
   onMarkSent,
   onMarkedContacted,
   onOutreachChanged,
@@ -1446,7 +1447,7 @@ function OutreachWorkspace({
   onClose: () => void;
   onGetPackage: () => Promise<OutreachPackage | null>;
   onGeneratePackage: (input: OutreachGenerationInput) => Promise<OutreachPackage>;
-  onGenerateEmail: () => void;
+  onRequestDraft: (channel?: OutreachDraftChannel) => void;
   onMarkSent: (packageId: string, channel: OutreachDraftChannel) => Promise<void>;
   onMarkedContacted: () => Promise<void>;
   onOutreachChanged: () => Promise<void>;
@@ -1476,11 +1477,12 @@ function OutreachWorkspace({
   const [channelCopied, setChannelCopied] = useState(false);
   const [dismissing, setDismissing] = useState(false);
   const [markFormOpen, setMarkFormOpen] = useState(false);
-  const [activeGeneratedChannel, setActiveGeneratedChannel] = useState<OutreachDraftChannel>("email");
+  const [requestedChannel, setActiveGeneratedChannel] = useState<OutreachDraftChannel>("email");
   const [savingGmailDraft, setSavingGmailDraft] = useState(false);
   const [savedGmailDraft, setSavedGmailDraft] = useState<{ contentKey: string; url: string }>();
   const [gmailDraftError, setGmailDraftError] = useState("");
   const lastBulkGeneratedPackage = useRef(bulkGeneratedPackage);
+  const [headerMenuHost, setHeaderMenuHost] = useState<HTMLDivElement | null>(null);
   const tabId = useId();
   const isContactedHistory = mode === "contacted";
 
@@ -1493,6 +1495,8 @@ function OutreachWorkspace({
   }, [territoryApi, leadId]);
 
   const googleProfileUrl = getGoogleProfileUrl(contact);
+  const websiteUrl = publicLink(contact.website_url) || publicLink(contact.research?.website_url);
+  const address = getAddress(contact) || contact.geography || contact.research?.geography;
 
   const loadPackage = async () => {
     setLoading(true);
@@ -1621,16 +1625,24 @@ function OutreachWorkspace({
   const generatedOutreach = outreachPackage?.provider === "template"
     ? undefined
     : draft?.generated_outreach;
+  const savedDraftChannels = OUTREACH_DRAFT_CHANNELS.filter((channel) => Boolean(generatedOutreach?.channels[channel]));
+  const activeGeneratedChannel = savedDraftChannels.includes(requestedChannel)
+    ? requestedChannel : savedDraftChannels[0] ?? requestedChannel;
   const channelDraft = generatedOutreach?.channels[activeGeneratedChannel];
   const followUpChannel = activeGeneratedChannel === "call" ? null : activeGeneratedChannel;
   const hasFollowUp = followUpChannel === "email" ? generatedOutreach?.channels.email?.follow_up_body
     : followUpChannel ? generatedOutreach?.channels[followUpChannel]?.follow_up : null;
   const channelCopy = generatedChannelText(generatedOutreach?.channels, activeGeneratedChannel);
   const contactPhone = getPhone(contact) || undefined;
+  const instagramHandle = contactInstagramHandle(contact);
   const touchContacts = {
-    email: contact.verification_status === "invalid" ? null : contact.contact_email,
+    email: contact.verification_status === "invalid" ? null : contact.contact_email || contact.research?.contact_email,
     phone: contactPhone,
   };
+  const availableDraftChannels: OutreachDraftChannel[] = [];
+  if (touchContacts.email) availableDraftChannels.push("email");
+  if (contactPhone) availableDraftChannels.push("call");
+  if (instagramHandle) availableDraftChannels.push("instagram");
   const gmailDrafts = gmailConnectionStatus?.drafts;
   const emailDraft = generatedOutreach?.channels.email;
   const emailContentKey = JSON.stringify([
@@ -1748,25 +1760,23 @@ function OutreachWorkspace({
           <div className="outreach-header-content">
             <div className="outreach-header-identity">
               <strong>{contact.company_name}</strong>
-              <small>{[contact.geography, contactListCategoryLabel(contact)].filter(Boolean).join(" · ")}</small>
+              <small className="outreach-business-address">{[address, contactListCategoryLabel(contact)].filter(Boolean).join(" · ")}</small>
+              {websiteUrl || googleProfileUrl ? (
+                <div className="outreach-business-links">
+                  {websiteUrl ? <a href={websiteUrl} target="_blank" rel="noreferrer"
+                    title={websiteUrl}>{displayUrl(websiteUrl)}</a> : null}
+                  {googleProfileUrl ? <a href={googleProfileUrl} target="_blank" rel="noreferrer"
+                    aria-label={`Open ${contact.company_name} on Google Maps`}>Google Maps</a> : null}
+                </div>
+              ) : null}
             </div>
           </div>
           <div className="outreach-header-actions">
-            {!isContactedHistory && demo?.enabled ? (
-              <button aria-label="Manage demo" title="Manage demo" type="button" onClick={() => setDemoOpen(true)}>
-                <Globe size={15} />
-              </button>
+            {isContactedHistory ? <div ref={setHeaderMenuHost} /> : demo?.enabled ? (
+              <OutreachHeaderMenu>{(close) => (
+                <button type="button" onClick={() => { close(); setDemoOpen(true); }}>Manage demo</button>
+              )}</OutreachHeaderMenu>
             ) : null}
-            {googleProfileUrl ? <a
-              className="outreach-google-profile"
-              href={googleProfileUrl}
-              target="_blank"
-              rel="noreferrer"
-              aria-label={`Open ${contact.company_name} on Google Maps`}
-              title="Open Google business profile"
-            >
-              <ExternalLink size={15} />
-            </a> : null}
             <button aria-label="Close outreach" title="Close" type="button" onClick={closeWorkspace}><X size={17} /></button>
           </div>
         </header>
@@ -1795,42 +1805,38 @@ function OutreachWorkspace({
           <div className="outreach-tab-layout">
             <ContactedOutreach api={territoryApi}
               lead={{ ...contact, contact_phone: contactPhone }} onChanged={onOutreachChanged}
-              instagramHandle={contactInstagramHandle(contact)} contactFormUrl={getContactUrl(contact)}
+              instagramHandle={instagramHandle} contactFormUrl={getContactUrl(contact)}
               demo={demo} drafts={generatedOutreach?.channels}
               onGenerateFollowUp={outreachPackage && generatedOutreach ? generateFollowUp : undefined}
-              businessJson={businessJsonPanel} />
+              businessJson={businessJsonPanel} headerMenuHost={headerMenuHost} />
           </div>
         ) : (
           <div className="outreach-tab-layout">
-            <OutreachChannelTabs channels={OUTREACH_DRAFT_CHANNELS} label={outreachDraftChannelLabel}
+            <OutreachChannelBar channels={savedDraftChannels} label={outreachDraftChannelLabel}
               selected={activeGeneratedChannel} tabId={tabId} onSelect={(channel) => {
                 setActiveGeneratedChannel(channel);
                 setChannelCopied(false);
                 setDemoGenerationError("");
-              }} />
-            <div className="generated-outreach-canvas" id={`${tabId}-messages`}
-              role="tabpanel" aria-labelledby={`${tabId}-${activeGeneratedChannel}`}>
+              }} onAdd={() => onRequestDraft()}
+              disabled={loading || dirty || saveState === "saving" || generatingDemoDrafts || Boolean(generatingFollowUp)} />
+            <div className="generated-outreach-canvas"
+              id={savedDraftChannels.length ? `${tabId}-messages` : undefined}
+              role={savedDraftChannels.length ? "tabpanel" : undefined}
+              aria-labelledby={savedDraftChannels.length ? `${tabId}-${activeGeneratedChannel}` : undefined}>
               {loading ? (
                 <div className="outreach-template-status" role="status">
                   <RotateCw className="spin" size={18} /><strong>Loading outreach…</strong>
                 </div>
-              ) : !channelDraft ? (
+              ) : !channelDraft && loadError ? (
                 <section className="generated-channel-workspace generated-channel-empty">
-                  {loadError ? (
-                    <>
-                      <strong>Could not load outreach</strong>
-                      <p role="alert">{loadError}</p>
-                      <button type="button" className="secondary" onClick={() => void loadPackage()}>Retry</button>
-                    </>
-                  ) : (
-                    <>
-                      <strong>No {outreachDraftChannelLabel(activeGeneratedChannel).toLowerCase()} draft yet</strong>
-                      {activeGeneratedChannel === "email" ? (
-                        <button type="button" onClick={onGenerateEmail}>Generate email draft</button>
-                      ) : <p>Select this business and use Generate drafts.</p>}
-                    </>
-                  )}
+                  <strong>Could not load outreach</strong>
+                  <p role="alert">{loadError}</p>
+                  <button type="button" className="secondary" onClick={() => void loadPackage()}>Retry</button>
                 </section>
+              ) : !channelDraft ? (
+                <OutreachEmptyActions channels={availableDraftChannels} label={outreachDraftChannelLabel}
+                  icon={outreachDraftChannelIcon} message="No drafts yet."
+                  onSelect={onRequestDraft} onAdd={() => onRequestDraft()} />
               ) : generatedOutreach ? (
                 <section className="generated-channel-workspace">
                   <div className="generated-channel-editor">

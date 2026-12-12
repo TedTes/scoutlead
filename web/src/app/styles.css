@@ -13985,6 +13985,7 @@ button.bulk-recipient-select:hover {
   display: grid;
   flex: 1 1 auto;
   min-width: 0;
+  padding-right: 8px;
 }
 
 .outreach-header-identity {
@@ -14011,6 +14012,30 @@ button.bulk-recipient-select:hover {
   white-space: nowrap;
 }
 
+.outreach-header-identity .outreach-business-address {
+  display: block;
+}
+
+.outreach-business-links {
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  gap: 3px 10px;
+  min-width: 0;
+}
+
+.outreach-business-links a {
+  color: var(--muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.outreach-business-links a:hover {
+  color: var(--text);
+}
+
 .outreach-header-actions {
   align-items: center;
   display: flex;
@@ -14018,8 +14043,7 @@ button.bulk-recipient-select:hover {
   gap: 7px;
 }
 
-.outreach-header-actions > button,
-.outreach-header-actions > .outreach-google-profile {
+.outreach-header-actions > button {
   align-items: center;
   background: var(--panel-muted);
   border: 1px solid var(--line);
@@ -14034,14 +14058,9 @@ button.bulk-recipient-select:hover {
   width: 32px;
 }
 
-.outreach-header-actions > button:hover,
-.outreach-header-actions > .outreach-google-profile:hover {
+.outreach-header-actions > button:hover {
   background: var(--panel);
   color: var(--text);
-}
-
-.outreach-header-actions > .outreach-google-profile {
-  text-decoration: none;
 }
 
 .outreach-header-actions > .outreach-copy-context {
@@ -14211,7 +14230,7 @@ button.bulk-recipient-select:hover {
   overflow-y: auto;
 }
 
-.contacted-channel-bar {
+.outreach-channel-bar {
   display: flex;
   align-items: center;
   background: var(--panel);
@@ -14223,20 +14242,20 @@ button.bulk-recipient-select:hover {
   z-index: 1;
 }
 
-.contacted-channel-bar .outreach-workspace-tabs {
+.outreach-channel-bar .outreach-workspace-tabs {
   border-bottom: 0;
   flex: 1 1 auto;
   min-width: 0;
 }
 
-.contacted-add-channel {
+.outreach-add-channel {
   align-items: center;
   display: inline-flex;
   flex: none;
   justify-content: center;
 }
 
-.contacted-channel-bar .contacted-add-channel {
+.outreach-channel-bar .outreach-add-channel {
   background: transparent;
   border: 0;
   border-radius: 6px;
@@ -14247,12 +14266,12 @@ button.bulk-recipient-select:hover {
   width: 32px;
 }
 
-.contacted-channel-bar .contacted-add-channel:not(:disabled):hover {
+.outreach-channel-bar .outreach-add-channel:not(:disabled):hover {
   background: var(--panel-muted);
   color: var(--text);
 }
 
-.contacted-empty-actions {
+.outreach-empty-actions {
   align-content: center;
   display: grid;
   gap: 12px;
@@ -14262,13 +14281,13 @@ button.bulk-recipient-select:hover {
   text-align: center;
 }
 
-.contacted-empty-actions p {
+.outreach-empty-actions p {
   color: var(--muted);
   font-size: 13px;
   margin: 0;
 }
 
-.contacted-empty-actions .contacted-actions,
+.outreach-empty-actions .contacted-actions,
 .contacted-channel-options {
   justify-content: center;
 }
@@ -14297,13 +14316,13 @@ button.bulk-recipient-select:hover {
   white-space: pre-wrap;
 }
 
-.contacted-channel-more {
+.outreach-header-more {
   flex: none;
-  margin-left: auto;
   position: relative;
+  z-index: 3;
 }
 
-.contacted-channel-more > summary {
+.outreach-header-more > summary {
   border-radius: 6px;
   color: var(--muted);
   cursor: pointer;
@@ -14314,10 +14333,10 @@ button.bulk-recipient-select:hover {
   width: 32px;
 }
 
-.contacted-channel-more > summary::-webkit-details-marker { display: none; }
-.contacted-channel-more > summary:hover { background: var(--panel-muted); color: var(--text); }
+.outreach-header-more > summary::-webkit-details-marker { display: none; }
+.outreach-header-more > summary:hover { background: var(--panel-muted); color: var(--text); }
 
-.contacted-channel-more > div {
+.outreach-header-more > div {
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -14330,7 +14349,7 @@ button.bulk-recipient-select:hover {
   top: calc(100% + 4px);
 }
 
-.contacted-channel-more > div :is(button, a) {
+.outreach-header-more > div :is(button, a) {
   align-items: center;
   background: transparent;
   border: 0;
@@ -14346,7 +14365,7 @@ button.bulk-recipient-select:hover {
   text-decoration: none;
 }
 
-.contacted-channel-more > div :is(button, a):hover { background: var(--panel-muted); }
+.outreach-header-more > div :is(button, a):hover { background: var(--panel-muted); }
 
 .contacted-json-dialog .outreach-business-json {
   max-height: 60dvh;

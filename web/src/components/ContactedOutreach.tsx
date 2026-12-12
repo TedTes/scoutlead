@@ -1,12 +1,15 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { Ellipsis, ExternalLink, FileText, Instagram, Mail, MapPin, MessageCircle, Phone, Plus } from "lucide-react";
+import { createPortal } from "react-dom";
+import { ExternalLink, FileText, Instagram, Mail, MapPin, MessageCircle, Phone, Plus } from "lucide-react";
 import type { ApiClient } from "../api/client";
 import type {
   ContactedDraftContent, DiscoveryResult, FollowUpDraftChannel, FollowUpInput, GeneratedOutreach, LeadDemo, LeadOutcomeChannel, LeadOutcomeRecord, LeadOutcomeValue,
   OutreachStage, OutreachStatus, TouchDetails, TouchInput,
 } from "../types/domain";
 import { Modal } from "../shared-ui";
+import { publicLink } from "../utils/format";
+import { OutreachChannelBar, OutreachEmptyActions, OutreachHeaderMenu } from "./OutreachPanelControls";
 import { ContactedDraftComposer } from "./ContactedDraftComposer";
 import { SmsSendControl, smsStatusLabels } from "./SmsSendControl";
 
@@ -36,41 +39,6 @@ const channelIcons = {
   email: Mail, text: MessageCircle, instagram: Instagram, phone: Phone, contact_form: FileText, visit: MapPin,
 };
 
-export function OutreachChannelTabs<Channel extends string>({ channels, label, selected, tabId, onSelect }: {
-  channels: readonly Channel[];
-  label: (channel: Channel) => string;
-  selected: Channel;
-  tabId: string;
-  onSelect: (channel: Channel) => void;
-}) {
-  return (
-    <div className="outreach-workspace-tabs" role="tablist" aria-label="Outreach channels">
-      {channels.map((channel, index) => (
-        <button type="button" role="tab" key={channel} id={`${tabId}-${channel}`}
-          className={channel === selected ? "active" : undefined}
-          aria-selected={channel === selected} aria-controls={`${tabId}-messages`}
-          tabIndex={channel === selected ? 0 : -1}
-          onClick={() => onSelect(channel)}
-          onKeyDown={(event) => {
-            const nextIndex = event.key === "ArrowRight" ? (index + 1) % channels.length
-              : event.key === "ArrowLeft" ? (index + channels.length - 1) % channels.length
-              : event.key === "Home" ? 0 : event.key === "End" ? channels.length - 1 : -1;
-            if (nextIndex === -1) return;
-            event.preventDefault();
-            const next = channels[nextIndex];
-            onSelect(next);
-            event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(
-              `[data-channel="${next}"]`,
-            )?.focus();
-          }}
-          data-channel={channel}>
-          {label(channel)}
-        </button>
-      ))}
-    </div>
-  );
-}
-
 const touchResults = {
   message_sent: "Message sent", reached: "Reached", voicemail: "Left voicemail", no_answer: "No answer",
 };
@@ -90,15 +58,6 @@ const eventLabels: Partial<Record<LeadOutcomeValue, string>> = {
 
 const asUtc = (value: string) => new Date(/(?:Z|[+-]\d\d:\d\d)$/.test(value) ? value : `${value}Z`);
 export const contactDate = (value: string) => readableDay.format(asUtc(value));
-
-function publicLink(value?: string) {
-  try {
-    const url = new URL(value || "");
-    return url.protocol === "https:" || url.protocol === "http:" ? url.href : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
@@ -279,7 +238,7 @@ function ContactedDraftCard({ draft, onCopyError }: {
   );
 }
 
-export function ContactedOutreach({ api, lead, onChanged, demo, drafts, instagramHandle, contactFormUrl, onGenerateFollowUp, businessJson }: {
+export function ContactedOutreach({ api, lead, onChanged, demo, drafts, instagramHandle, contactFormUrl, onGenerateFollowUp, businessJson, headerMenuHost }: {
   api: ApiClient;
   lead: DiscoveryResult;
   onChanged?: () => Promise<void>;
@@ -289,6 +248,7 @@ export function ContactedOutreach({ api, lead, onChanged, demo, drafts, instagra
   contactFormUrl?: string;
   onGenerateFollowUp?: (channel: FollowUpDraftChannel) => Promise<void>;
   businessJson?: ReactNode;
+  headerMenuHost: HTMLDivElement | null;
 }) {
   const leadId = lead.outreach_lead_id || lead.id;
   const [data, setData] = useState<OutreachStatus | null>(null);
@@ -309,7 +269,6 @@ export function ContactedOutreach({ api, lead, onChanged, demo, drafts, instagra
   const [generatingFollowUp, setGeneratingFollowUp] = useState(false);
   const [expandedFollowUp, setExpandedFollowUp] = useState<FollowUpDraftChannel>();
   const tabId = useId();
-  const moreMenu = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     let alive = true;
     setData(null);
@@ -407,14 +366,12 @@ export function ContactedOutreach({ api, lead, onChanged, demo, drafts, instagra
   };
   const changeReminder = (input: FollowUpInput) => update(() => api.changeFollowUp(leadId, input));
   const openReminder = (mode: "schedule" | "snooze") => {
-    if (moreMenu.current) moreMenu.current.open = false;
     setOpenDetails(undefined);
     setChannel(reminder?.channel || data?.suggestion?.channel || selectedChannel);
     setDueDate(mode === "snooze" && reminder ? day.format(asUtc(reminder.due_at)) : data?.suggestion?.date || day.format(new Date()));
     setReminderMode(mode);
   };
   const showDetails = (view: NonNullable<typeof openDetails>) => {
-    if (moreMenu.current) moreMenu.current.open = false;
     setOpenDetails(view);
   };
   const chooseChannel = (next: OutreachChannel) => {
@@ -425,60 +382,32 @@ export function ContactedOutreach({ api, lead, onChanged, demo, drafts, instagra
 
   return (
     <>
-      <div className="contacted-channel-bar">
-        {visibleChannels.length ? (
-          <OutreachChannelTabs channels={visibleChannels} label={(name) => channelLabels[name]}
-            selected={selectedChannel} tabId={tabId} onSelect={setActiveChannel} />
-        ) : null}
-        {data || businessJson || demo?.url || unassignedEvents.length ? (
-          <details className="contacted-channel-more" ref={moreMenu}
-            onBlur={(event) => {
-                if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
-              }}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  event.currentTarget.open = false;
-                  event.currentTarget.querySelector("summary")?.focus();
-                }
-              }}>
-              <summary aria-label="More lead details" title="More lead details"><Ellipsis size={18} aria-hidden /></summary>
-              <div>
-                {data ? <button type="button" disabled={busy} onClick={() => showDetails("status")}>Update status</button> : null}
-                {reminder ? (
-                  <button type="button" disabled={busy} onClick={() => showDetails("follow-up")}>Manage follow-up</button>
-                ) : data && !closed ? (
-                  <button type="button" disabled={busy} onClick={() => openReminder("schedule")}>Schedule follow-up</button>
-                ) : null}
-                {unassignedEvents.length ? <button type="button" onClick={() => showDetails("history")}>Unassigned history</button> : null}
-                {businessJson ? <button type="button" onClick={() => showDetails("json")}>Business JSON</button> : null}
-                {demo?.url ? <a href={demo.url} target="_blank" rel="noreferrer" onClick={() => {
-                  if (moreMenu.current) moreMenu.current.open = false;
-                }}>Open demo <ExternalLink size={12} /></a> : null}
-              </div>
-            </details>
-          ) : null}
-        {visibleChannels.length ? (
-          <button type="button" className="contacted-add-channel" aria-label="Add outreach" title="Add outreach"
-            disabled={!data} onClick={() => setChannelPickerOpen(true)}><Plus size={17} aria-hidden="true" /></button>
-        ) : null}
-      </div>
+      {headerMenuHost && (data || businessJson || demo?.url || unassignedEvents.length) ? createPortal(
+        <OutreachHeaderMenu>{(close) => (
+          <>
+            {data ? <button type="button" disabled={busy} onClick={() => { close(); showDetails("status"); }}>Update status</button> : null}
+            {reminder ? (
+              <button type="button" disabled={busy} onClick={() => { close(); showDetails("follow-up"); }}>Manage follow-up</button>
+            ) : data && !closed ? (
+              <button type="button" disabled={busy} onClick={() => { close(); openReminder("schedule"); }}>Schedule follow-up</button>
+            ) : null}
+            {unassignedEvents.length ? <button type="button" onClick={() => { close(); showDetails("history"); }}>Unassigned history</button> : null}
+            {businessJson ? <button type="button" onClick={() => { close(); showDetails("json"); }}>Business JSON</button> : null}
+            {demo?.url ? <a href={demo.url} target="_blank" rel="noreferrer" onClick={close}>Open demo <ExternalLink size={12} /></a> : null}
+          </>
+        )}</OutreachHeaderMenu>,
+        headerMenuHost,
+      ) : null}
+      <OutreachChannelBar channels={visibleChannels} label={(name) => channelLabels[name]}
+        selected={selectedChannel} tabId={tabId} onSelect={setActiveChannel}
+        onAdd={() => setChannelPickerOpen(true)} disabled={!data} />
       {!data && !error ? <div className="outreach-template-status" role="status">Loading outreach…</div> : (
         <div className="outreach-history-canvas contacted-workflow">
           {error ? <p role="alert">{error}</p> : null}
           {!visibleChannels.length && data ? (
-            <div className="contacted-empty-actions">
-              <p>No outreach logged for this business.</p>
-              <div className="contacted-actions">
-                {availableChannels.slice(0, 3).map((key) => {
-                  const Icon = channelIcons[key];
-                  return <button type="button" className="secondary" key={key} onClick={() => chooseChannel(key)}>
-                    <Icon size={15} aria-hidden="true" />{channelLabels[key]}
-                  </button>;
-                })}
-                <button type="button" className="secondary contacted-add-channel" aria-label="Add outreach" title="Add outreach"
-                  onClick={() => setChannelPickerOpen(true)}><Plus size={17} aria-hidden="true" /></button>
-              </div>
-            </div>
+            <OutreachEmptyActions channels={availableChannels} label={(name) => channelLabels[name]}
+              icon={(name) => channelIcons[name]} message="No outreach logged for this business."
+              onSelect={chooseChannel} onAdd={() => setChannelPickerOpen(true)} />
           ) : visibleChannels.length ? <section className="outreach-contact-log" id={`${tabId}-messages`}
             role="tabpanel" aria-labelledby={`${tabId}-${selectedChannel}`}>
             <header>
