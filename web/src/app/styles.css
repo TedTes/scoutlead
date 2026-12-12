@@ -16622,6 +16622,10 @@ button.bulk-recipient-select:hover {
   z-index: 110;
 }
 
+body.has-contact-detail > .modal-backdrop {
+  z-index: 130;
+}
+
 .modal-card {
   background: var(--panel);
   border: 1px solid var(--line-strong);

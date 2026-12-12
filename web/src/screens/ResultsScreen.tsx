@@ -3062,6 +3062,7 @@ function PersonalizedBulkOutreachPanel({
   const generatedCount = Object.values(generationState).filter((state) => state === "generated").length;
   const failedCount = Object.values(generationState).filter((state) => state === "failed").length;
   const completedCount = generatedCount + failedCount;
+  const generateLabel = generating ? `${completedCount} of ${targetContacts.length}` : failedCount ? "Retry selected" : "Generate drafts";
   const previewContact = targetContacts[0];
   const previewPackage = previewContact ? generatedPackages[previewContact.id] : undefined;
   const previewBody = selectedChannels.includes(activePreviewChannel)
@@ -3428,9 +3429,9 @@ function PersonalizedBulkOutreachPanel({
           </div> : null}
         </div>
         {failedCount ? <span className="bulk-warning">{failedCount} failed</span> : null}
-        <button className="runbtn bulk-send-selected" type="button" disabled={generating || !targetContacts.length || !selectedChannels.length} onClick={() => void generateSelected()}>
-          {generating ? <RotateCw className="spin" size={14} /> : <Sparkles size={14} />}
-          <span>{generating ? `${completedCount} of ${targetContacts.length}` : failedCount ? "Retry selected" : "Generate drafts"}</span>
+        <button className="runbtn bulk-send-selected" type="button" aria-label={generateLabel} disabled={generating || !targetContacts.length || !selectedChannels.length} onClick={() => void generateSelected()}>
+          {generating ? <RotateCw className="spin" size={14} aria-hidden="true" /> : <Sparkles size={14} aria-hidden="true" />}
+          <span>{generateLabel}</span>
         </button>
       </footer>
     </section>
