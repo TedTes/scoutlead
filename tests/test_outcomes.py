@@ -1,5 +1,6 @@
 from datetime import timedelta
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import create_engine
@@ -22,6 +23,8 @@ from leads.schemas import LeadUpdate
 from outcomes.follow_ups import OUTREACH_ZONE
 from outcomes.policy import is_positive_outcome
 from outcomes.schemas import (
+    ContactedDraftGenerate,
+    ContactedDraftSave,
     FollowUpAction,
     LeadOutcome,
     LeadOutcomeCreate,
@@ -32,10 +35,50 @@ from outcomes.service import OutcomeService
 from outcomes.maintenance import run_outcome_maintenance
 from products.repository import ProductRepository
 from products.schemas import ProductCreate, QualificationCriterion
-from shared.errors import NotFoundError
+from shared.errors import NotFoundError, ValidationError
 from shared.utils import new_id, utcnow
 from territories.schemas import TerritoryCreate
 from territories.service import TerritoryService
+
+
+def test_contacted_draft_preview_and_save_leave_outreach_status_unchanged() -> None:
+    with _session_factory()() as session:
+        workspace = "workspace:first"
+        lead, _ = _territory_lead(session, workspace_id=workspace)
+        service = OutcomeService(session, workspace_id=workspace)
+        payload = ContactedDraftSave(channel="email", subject="Next steps", body="Are you free Friday?", request_id=uuid4())
+        with pytest.raises(ValidationError, match="contacted business"):
+            service.save_draft(lead.id, payload)
+        service.record(lead.id, LeadOutcomeCreate(
+            outcome=LeadOutcome.MESSAGE_SENT, channel=OutcomeChannel.EMAIL, mark_contacted=True, backfill=True,
+        ))
+        session.refresh(lead)
+        last_contact, latest_outcome, stage = lead.last_contacted_at, lead.latest_outcome, lead.outreach_stage
+        before = service.summary(lead.id)
+
+        def generate(*, response_model, context, **kwargs):
+            assert context["business"]["name"] == lead.company_name
+            assert context["previous_outreach"][0]["outcome"] == "message_sent"
+            return response_model(subject=payload.subject, body=payload.body)
+
+        draft = service.preview_draft(
+            lead.id, ContactedDraftGenerate(channel="email"),
+            llm=SimpleNamespace(generate_object=generate),
+        )
+        assert draft.body == payload.body
+        assert service.summary(lead.id) == before
+
+        saved = service.save_draft(lead.id, payload)
+        assert service.save_draft(lead.id, payload).id == saved.id
+        assert (lead.last_contacted_at, lead.latest_outcome, lead.outreach_stage) == (last_contact, latest_outcome, stage)
+        after = service.summary(lead.id)
+        assert after["stage"] == before["stage"]
+        assert after["reminder"] == before["reminder"]
+        assert [(event["outcome"], event["channel"]) for event in after["timeline"]] == [
+            ("draft_saved", "email"), ("message_sent", "email"),
+        ]
+        with pytest.raises(NotFoundError):
+            OutcomeService(session, workspace_id="workspace:other").save_draft(lead.id, payload)
 
 
 def test_outcome_records_territory_dimensions_and_latest_value() -> None:

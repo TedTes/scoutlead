@@ -2,9 +2,18 @@ from datetime import timedelta
 
 from fastapi import APIRouter
 
-from app.dependencies import CurrentAuth, DbSession
+from app.dependencies import AIControls, CurrentAuth, CurrentWorkspaceId, DbSession
 from outcomes.follow_ups import aware
-from outcomes.schemas import FollowUpAction, LeadOutcome, LeadOutcomeCreate, LeadOutcomeRead, OutcomeSource
+from outcomes.schemas import (
+    ContactedDraftContent,
+    ContactedDraftGenerate,
+    ContactedDraftSave,
+    FollowUpAction,
+    LeadOutcome,
+    LeadOutcomeCreate,
+    LeadOutcomeRead,
+    OutcomeSource,
+)
 from outcomes.service import OutcomeService
 from shared.errors import ValidationError
 from shared.utils import utcnow
@@ -22,7 +31,7 @@ def record_lead_outcome(
 ):
     if outcome.source != OutcomeSource.MANUAL or outcome.outcome in {
         LeadOutcome.REMINDER, LeadOutcome.DEMO_VISIT, LeadOutcome.AUTO_REPLY,
-        LeadOutcome.SMS_OPT_OUT, LeadOutcome.SMS_STATUS,
+        LeadOutcome.SMS_OPT_OUT, LeadOutcome.SMS_STATUS, LeadOutcome.DRAFT_SAVED,
     }:
         raise ValidationError("This event can only be recorded by a connected service.")
     if outcome.event_key and not outcome.event_key.startswith("manual:"):
@@ -51,6 +60,24 @@ def list_lead_outcomes(lead_id: str, session: DbSession, auth: CurrentAuth):
 @router.get("/leads/{lead_id}/outreach-status")
 def outreach_status(lead_id: str, session: DbSession, auth: CurrentAuth):
     return OutcomeService(session, workspace_id=auth.workspace_id).summary(lead_id)
+
+
+@router.post("/leads/{lead_id}/outreach-drafts/preview", response_model=ContactedDraftContent)
+def preview_contacted_draft(
+    lead_id: str, data: ContactedDraftGenerate, session: DbSession, auth: CurrentAuth,
+    control: AIControls, workspace_id: CurrentWorkspaceId,
+):
+    service = OutcomeService(session, workspace_id=auth.workspace_id)
+    return service.preview_draft(
+        lead_id, data, llm=control.client("outreach", workspace_id=workspace_id),
+    )
+
+
+@router.post("/leads/{lead_id}/outreach-drafts", response_model=LeadOutcomeRead, status_code=201)
+def save_contacted_draft(lead_id: str, data: ContactedDraftSave, session: DbSession, auth: CurrentAuth):
+    return OutcomeService(
+        session, workspace_id=auth.workspace_id, recorded_by=auth.user_id,
+    ).save_draft(lead_id, data)
 
 
 @router.post("/leads/{lead_id}/follow-up")

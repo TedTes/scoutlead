@@ -1,8 +1,9 @@
 from datetime import date as CalendarDate, datetime
 from enum import StrEnum
-from typing import Literal
+from typing import Annotated, Literal
+from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 
 class LeadOutcome(StrEnum):
@@ -29,6 +30,7 @@ class LeadOutcome(StrEnum):
     SMS_OPT_OUT = "sms_opt_out"
     SMS_STATUS = "sms_status"
     AWAITING_REPLY = "awaiting_reply"
+    DRAFT_SAVED = "draft_saved"
 
 
 class OutcomeChannel(StrEnum):
@@ -49,6 +51,24 @@ class OutcomeSource(StrEnum):
     UNSUBSCRIBE_LINK = "unsubscribe_link"
     BOUNCE = "bounce"
     SYSTEM = "system"
+
+
+DraftChannel = Literal["email", "phone", "text", "instagram", "visit", "contact_form"]
+
+
+class ContactedDraftContent(BaseModel):
+    subject: Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)] | None = None
+    body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20000)]
+
+
+class ContactedDraftSave(ContactedDraftContent):
+    channel: DraftChannel
+    request_id: UUID
+
+
+class ContactedDraftGenerate(BaseModel):
+    channel: DraftChannel
+    instructions: str | None = Field(default=None, max_length=1500)
 
 
 class TouchDetails(BaseModel):
