@@ -34,7 +34,7 @@ import type { ApiClient } from "../api/client";
 import { AudienceProfileScreen } from "./AudienceProfileScreen";
 import { LeadWebsiteEvaluation } from "../components/LeadWebsiteEvaluation";
 import { LeadDemoPanel } from "../components/LeadDemoPanel";
-import { OpportunityMeter, OpportunityPitch, shortLocation, summarizeOpportunity } from "../components/LeadOpportunity";
+import { OpportunityMeter, OpportunityPitch, shortLocation, summarizeOpportunity, type LeadOpportunitySummary } from "../components/LeadOpportunity";
 import { AICostEstimate } from "../components/AICostEstimate";
 import { ContactedOutreach, OutreachChannelTabs, OutreachTouchForm, contactDate, followUpDue, outreachStages } from "../components/ContactedOutreach";
 import { searchIntentFromRun } from "../components/SearchIntentChips";
@@ -4010,7 +4010,6 @@ function ContactCard({
                 {evidenceLine}
               </span>
             ) : null}
-            {inboxView && opportunity ? <OpportunityPitch opportunity={opportunity} /> : null}
             {!inboxView && (displayCategory || geography) ? (
               <small className="contact-meta-line">
                 {displayCategory ? <span>{displayCategory}</span> : null}
@@ -4028,7 +4027,7 @@ function ContactCard({
                 <span>{audienceLabel}</span>
               </span>
             ) : null}
-            {inboxView ? <LeadRowMeta contact={contact} /> : null}
+            {inboxView ? <LeadRowMeta contact={contact} opportunity={opportunity} /> : null}
           </span>
         </div>
         <div className="contact-actions" aria-label="Contact availability">
@@ -5790,7 +5789,10 @@ function contactAudienceLabel(
   return territories.find((territory) => territory.id === territoryId)?.label || "Unassigned";
 }
 
-function LeadRowMeta({ contact }: { contact: DiscoveryResult }) {
+function LeadRowMeta({ contact, opportunity }: {
+  contact: DiscoveryResult;
+  opportunity: LeadOpportunitySummary | null;
+}) {
   const address = contact.geography || contact.research?.geography || getAddress(contact);
   const location = address ? shortLocation(address) : "";
   const domain = displayUrl(contact.website_url || contact.research?.website_url || "");
@@ -5802,6 +5804,7 @@ function LeadRowMeta({ contact }: { contact: DiscoveryResult }) {
 
   return (
     <small className="lead-row-meta">
+      {opportunity ? <OpportunityPitch opportunity={opportunity} /> : null}
       {location ? <span className="lead-row-place" title={address}>{location}</span> : null}
       {domain ? <span className="lead-row-domain" title={domain}>{domain}</span> : null}
       {channels.length ? (

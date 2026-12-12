@@ -19938,10 +19938,10 @@ button:disabled { cursor: not-allowed; opacity: .5; }
   color: #4f46b8;
 }
 
-@container lead-feed (min-width: 560px) {
+@container lead-feed (min-width: 620px) {
   .lead-row-meta {
     display: grid;
-    grid-template-columns: 7.5rem 12rem minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1.7fr) minmax(75px, 0.6fr) minmax(95px, 1fr) 6rem;
   }
 
   .lead-row-place,
@@ -19951,7 +19951,12 @@ button:disabled { cursor: not-allowed; opacity: .5; }
     white-space: nowrap;
   }
 
-  .lead-row-place { grid-column: 1; }
-  .lead-row-domain { grid-column: 2; }
-  .lead-row-reach { grid-column: 3; }
+  .lead-opportunity-pitch { grid-column: 1; }
+  .lead-row-place { grid-column: 2; }
+  .lead-row-domain { grid-column: 3; }
+  .lead-row-reach { grid-column: 4; }
+
+  .contact-card.is-inbox-row .contact-actions {
+    inline-size: 80px;
+  }
 }
