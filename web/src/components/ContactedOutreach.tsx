@@ -1,12 +1,13 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { Ellipsis, ExternalLink, Plus } from "lucide-react";
+import { Ellipsis, ExternalLink, FileText, Instagram, Mail, MapPin, MessageCircle, Phone, Plus } from "lucide-react";
 import type { ApiClient } from "../api/client";
 import type {
-  DiscoveryResult, FollowUpDraftChannel, FollowUpInput, GeneratedOutreach, LeadDemo, LeadOutcomeChannel, LeadOutcomeRecord, LeadOutcomeValue,
+  ContactedDraftContent, DiscoveryResult, FollowUpDraftChannel, FollowUpInput, GeneratedOutreach, LeadDemo, LeadOutcomeChannel, LeadOutcomeRecord, LeadOutcomeValue,
   OutreachStage, OutreachStatus, TouchDetails, TouchInput,
 } from "../types/domain";
 import { Modal } from "../shared-ui";
+import { ContactedDraftComposer } from "./ContactedDraftComposer";
 import { SmsSendControl, smsStatusLabels } from "./SmsSendControl";
 
 const zone = "America/Toronto";
@@ -31,6 +32,9 @@ const channelLabels: Record<LeadOutcomeChannel, string> = {
 const channels = ["email", "text", "instagram", "phone", "contact_form", "visit"] as const;
 type OutreachChannel = (typeof channels)[number];
 const isOutreachChannel = (channel: LeadOutcomeChannel): channel is OutreachChannel => channels.some((name) => name === channel);
+const channelIcons = {
+  email: Mail, text: MessageCircle, instagram: Instagram, phone: Phone, contact_form: FileText, visit: MapPin,
+};
 
 export function OutreachChannelTabs<Channel extends string>({ channels, label, selected, tabId, onSelect }: {
   channels: readonly Channel[];
@@ -255,12 +259,34 @@ function ContactTimeline({ entries }: { entries: { event: LeadOutcomeRecord; lin
   );
 }
 
-export function ContactedOutreach({ api, lead, onChanged, demo, drafts, onGenerateFollowUp, businessJson }: {
+function ContactedDraftCard({ draft, onCopyError }: {
+  draft: ContactedDraftContent;
+  onCopyError: (message: string) => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <article className="contacted-draft-card">
+      <div>
+        <strong>Draft</strong>
+        <button type="button" className="secondary" onClick={() => void navigator.clipboard
+          .writeText([draft.subject, draft.body].filter(Boolean).join("\n\n"))
+          .then(() => setCopied(true))
+          .catch(() => onCopyError("Could not copy the draft."))}>{copied ? "Copied" : "Copy draft"}</button>
+      </div>
+      {draft.subject ? <p className="contacted-message-subject">{draft.subject}</p> : null}
+      <p className="contacted-message">{draft.body}</p>
+    </article>
+  );
+}
+
+export function ContactedOutreach({ api, lead, onChanged, demo, drafts, instagramHandle, contactFormUrl, onGenerateFollowUp, businessJson }: {
   api: ApiClient;
   lead: DiscoveryResult;
   onChanged?: () => Promise<void>;
   demo?: LeadDemo | null;
   drafts?: GeneratedOutreach["channels"];
+  instagramHandle?: string;
+  contactFormUrl?: string;
   onGenerateFollowUp?: (channel: FollowUpDraftChannel) => Promise<void>;
   businessJson?: ReactNode;
 }) {
@@ -276,6 +302,8 @@ export function ContactedOutreach({ api, lead, onChanged, demo, drafts, onGenera
   const [lostReason, setLostReason] = useState(0);
   const [lostNote, setLostNote] = useState("");
   const [activeChannel, setActiveChannel] = useState<OutreachChannel>();
+  const [channelPickerOpen, setChannelPickerOpen] = useState(false);
+  const [composeChannel, setComposeChannel] = useState<OutreachChannel>();
   const [openDetails, setOpenDetails] = useState<"json" | "history" | "status" | "follow-up">();
   const [smsNotice, setSmsNotice] = useState("");
   const [generatingFollowUp, setGeneratingFollowUp] = useState(false);
@@ -309,14 +337,33 @@ export function ContactedOutreach({ api, lead, onChanged, demo, drafts, onGenera
   const reminder = data?.reminder;
   const closed = stage === "won" || stage === "lost" || (lead.contact_policy_status && lead.contact_policy_status !== "allowed");
   const timeline = data?.timeline || [];
+  const email = lead.contact_email || lead.research?.contact_email;
+  const validEmail = lead.verification_status === "invalid" ? undefined : email;
+  const availableChannels: OutreachChannel[] = [];
+  if (validEmail) availableChannels.push("email");
+  if (lead.contact_phone) availableChannels.push("phone");
+  if (instagramHandle) availableChannels.push("instagram");
+  if (publicLink(contactFormUrl)) availableChannels.push("contact_form");
   // Same rule as the API: only a sent message, voicemail or conversation can be awaiting a reply.
   const outreachTouches = timeline.filter((event) => event.channel !== "other"
     && ["contacted", "message_sent", "reached", "voicemail"].includes(event.outcome));
   const hasOutreach = outreachTouches.length > 0;
-  // The API returns newest first. Open the last used channel on a fresh panel.
-  const lastTouch = timeline.find((event): event is LeadOutcomeRecord & { channel: OutreachChannel } =>
-    isOutreachChannel(event.channel) && event.outcome !== "reminder" && event.outcome !== "demo_visit");
-  const selectedChannel = activeChannel || lastTouch?.channel || channels[0];
+  const packageDrafts: Partial<Record<OutreachChannel, ContactedDraftContent>> = {};
+  if (drafts?.email?.body) packageDrafts.email = drafts.email;
+  if (drafts?.sms?.initial) packageDrafts.text = { body: drafts.sms.initial };
+  if (drafts?.instagram?.initial) packageDrafts.instagram = { body: drafts.instagram.initial };
+  if (drafts?.call) {
+    const body = [drafts.call.opener, ...drafts.call.talking_points, drafts.call.close].filter(Boolean).join("\n\n");
+    if (body) packageDrafts.phone = { body };
+  }
+  // Only outreach records and drafts create tabs. Reminders and demo visits
+  // can appear under existing channels without creating empty tabs.
+  const hasChannelContent = (event: LeadOutcomeRecord): event is LeadOutcomeRecord & { channel: OutreachChannel } =>
+    isOutreachChannel(event.channel) && event.outcome !== "reminder" && event.outcome !== "demo_visit";
+  const channelActivity = timeline.filter(hasChannelContent);
+  const visibleChannels = channels.filter((key) => packageDrafts[key] || channelActivity.some((event) => event.channel === key));
+  const selectedChannel = activeChannel && visibleChannels.includes(activeChannel)
+    ? activeChannel : channelActivity[0]?.channel || visibleChannels[0] || channels[0];
   const touchesByToken = new Map(outreachTouches.flatMap((event) => {
     const token = event.details?.touch_token;
     return token ? [[token, event] as const] : [];
@@ -326,8 +373,11 @@ export function ContactedOutreach({ api, lead, onChanged, demo, drafts, onGenera
     const linkedTouch = touchesByToken.get(event.details?.touch_token || "");
     return { event, linkedTouch, channel: linkedTouch?.channel || event.channel };
   });
-  const channelEvents = entries.filter((entry) => entry.channel === selectedChannel);
-  const unassignedEvents = entries.filter((entry) => !entry.channel || !isOutreachChannel(entry.channel));
+  const channelEvents = entries.filter((entry) => entry.channel === selectedChannel && entry.event.outcome !== "draft_saved");
+  const savedDrafts = channelActivity.filter((entry) => entry.channel === selectedChannel && entry.outcome === "draft_saved");
+  const unassignedEvents = entries.filter((entry) => !entry.channel || !isOutreachChannel(entry.channel)
+    || !visibleChannels.includes(entry.channel));
+  const packageDraft = !savedDrafts.length && !channelEvents.length ? packageDrafts[selectedChannel] : undefined;
   const due = reminder ? followUpDue(reminder.due_at) : null;
   const followUpChannel = selectedChannel === "text" ? "sms"
     : selectedChannel === "email" || selectedChannel === "instagram" ? selectedChannel : undefined;
@@ -367,12 +417,19 @@ export function ContactedOutreach({ api, lead, onChanged, demo, drafts, onGenera
     if (moreMenu.current) moreMenu.current.open = false;
     setOpenDetails(view);
   };
+  const chooseChannel = (next: OutreachChannel) => {
+    setChannelPickerOpen(false);
+    if (closed) setPrefill({ channel: next });
+    else setComposeChannel(next);
+  };
 
   return (
     <>
       <div className="contacted-channel-bar">
-        <OutreachChannelTabs channels={channels} label={(name) => channelLabels[name]}
-          selected={selectedChannel} tabId={tabId} onSelect={setActiveChannel} />
+        {visibleChannels.length ? (
+          <OutreachChannelTabs channels={visibleChannels} label={(name) => channelLabels[name]}
+            selected={selectedChannel} tabId={tabId} onSelect={setActiveChannel} />
+        ) : null}
         {data || businessJson || demo?.url || unassignedEvents.length ? (
           <details className="contacted-channel-more" ref={moreMenu}
             onBlur={(event) => {
@@ -400,16 +457,34 @@ export function ContactedOutreach({ api, lead, onChanged, demo, drafts, onGenera
               </div>
             </details>
           ) : null}
+        {visibleChannels.length ? (
+          <button type="button" className="contacted-add-channel" aria-label="Add outreach" title="Add outreach"
+            disabled={!data} onClick={() => setChannelPickerOpen(true)}><Plus size={17} aria-hidden="true" /></button>
+        ) : null}
       </div>
       {!data && !error ? <div className="outreach-template-status" role="status">Loading outreach…</div> : (
         <div className="outreach-history-canvas contacted-workflow">
           {error ? <p role="alert">{error}</p> : null}
-          <section className="outreach-contact-log" id={`${tabId}-messages`}
+          {!visibleChannels.length && data ? (
+            <div className="contacted-empty-actions">
+              <p>No outreach logged for this business.</p>
+              <div className="contacted-actions">
+                {availableChannels.slice(0, 3).map((key) => {
+                  const Icon = channelIcons[key];
+                  return <button type="button" className="secondary" key={key} onClick={() => chooseChannel(key)}>
+                    <Icon size={15} aria-hidden="true" />{channelLabels[key]}
+                  </button>;
+                })}
+                <button type="button" className="secondary contacted-add-channel" aria-label="Add outreach" title="Add outreach"
+                  onClick={() => setChannelPickerOpen(true)}><Plus size={17} aria-hidden="true" /></button>
+              </div>
+            </div>
+          ) : visibleChannels.length ? <section className="outreach-contact-log" id={`${tabId}-messages`}
             role="tabpanel" aria-labelledby={`${tabId}-${selectedChannel}`}>
             <header>
-              {selectedChannel === "email" && (lead.contact_email && lead.verification_status !== "invalid"
-                ? <a href={`mailto:${lead.contact_email}`}>{lead.contact_email}</a>
-                : <small>{lead.contact_email ? "Email marked invalid" : "Email unavailable"}</small>)}
+              {selectedChannel === "email" && (validEmail
+                ? <a href={`mailto:${validEmail}`}>{validEmail}</a>
+                : <small>{email ? "Email marked invalid" : "Email unavailable"}</small>)}
               {(selectedChannel === "phone" || selectedChannel === "text") && lead.contact_phone
                 ? <a href={`${selectedChannel === "text" ? "sms" : "tel"}:${lead.contact_phone}`}>{formatPhone(lead.contact_phone)}</a> : null}
               <div className="contacted-actions">
@@ -424,7 +499,11 @@ export function ContactedOutreach({ api, lead, onChanged, demo, drafts, onGenera
               </div>
             </header>
             {selectedChannel === "text" && smsNotice ? <p role="status">{smsNotice}</p> : null}
-            {channelEvents.length ? <ContactTimeline entries={channelEvents} /> : data ? (
+            {savedDrafts.map((entry) => <ContactedDraftCard key={entry.id} draft={{
+              subject: entry.details?.subject, body: entry.details?.body || "",
+            }} onCopyError={setError} />)}
+            {packageDraft ? <ContactedDraftCard draft={packageDraft} onCopyError={setError} /> : null}
+            {channelEvents.length ? <ContactTimeline entries={channelEvents} /> : data && !savedDrafts.length && !packageDraft ? (
               <p className="contacted-empty">No activity logged for {channelLabels[selectedChannel]}.</p>
             ) : null}
             {followUpBody ? (
@@ -449,9 +528,36 @@ export function ContactedOutreach({ api, lead, onChanged, demo, drafts, onGenera
                 </button>
               </div>
             ) : null}
-          </section>
+          </section> : null}
         </div>
       )}
+      {channelPickerOpen ? (
+        <Modal title="Add outreach" onClose={() => setChannelPickerOpen(false)}>
+          <div className="contacted-actions contacted-channel-options">
+            {channels.map((key) => {
+              const Icon = channelIcons[key];
+              return <button className="secondary" type="button" key={key} onClick={() => chooseChannel(key)}>
+                <Icon size={15} aria-hidden="true" />{channelLabels[key]}
+              </button>;
+            })}
+          </div>
+        </Modal>
+      ) : null}
+      {composeChannel ? (
+        <ContactedDraftComposer api={api} leadId={leadId} channel={composeChannel} label={channelLabels[composeChannel]}
+          onClose={() => setComposeChannel(undefined)}
+          onLog={() => {
+            setPrefill({ channel: composeChannel });
+            setComposeChannel(undefined);
+          }}
+          onSaved={(draft) => {
+            setData((current) => current ? {
+              ...current, timeline: [draft, ...current.timeline.filter((item) => item.id !== draft.id)],
+            } : current);
+            setActiveChannel(composeChannel);
+            setComposeChannel(undefined);
+          }} />
+      ) : null}
       {openDetails === "json" && businessJson ? (
         <Modal title="Business JSON" className="contacted-json-dialog" onClose={() => setOpenDetails(undefined)}>
           {businessJson}
@@ -508,7 +614,7 @@ export function ContactedOutreach({ api, lead, onChanged, demo, drafts, onGenera
         </Modal>
       ) : null}
       {prefill ? <OutreachTouchForm mode="log" onSave={saveTouch} fixedChannel={prefill.channel}
-        prefill={prefill} contacts={{ email: lead.verification_status === "invalid" ? null : lead.contact_email, phone: lead.contact_phone }}
+        prefill={prefill} contacts={{ email: validEmail, phone: lead.contact_phone }}
         demoLink={demo?.tracking_available && demo.approved_at
           ? async (channel) => (await api.createDemoTrackingLink(leadId, channel)).url : undefined}
         onClose={() => setPrefill(undefined)} /> : null}

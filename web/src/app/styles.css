@@ -14229,6 +14229,74 @@ button.bulk-recipient-select:hover {
   min-width: 0;
 }
 
+.contacted-add-channel {
+  align-items: center;
+  display: inline-flex;
+  flex: none;
+  justify-content: center;
+}
+
+.contacted-channel-bar .contacted-add-channel {
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: var(--muted);
+  cursor: pointer;
+  height: 32px;
+  padding: 0;
+  width: 32px;
+}
+
+.contacted-channel-bar .contacted-add-channel:not(:disabled):hover {
+  background: var(--panel-muted);
+  color: var(--text);
+}
+
+.contacted-empty-actions {
+  align-content: center;
+  display: grid;
+  gap: 12px;
+  justify-items: center;
+  min-height: 100%;
+  padding: 20px 12px;
+  text-align: center;
+}
+
+.contacted-empty-actions p {
+  color: var(--muted);
+  font-size: 13px;
+  margin: 0;
+}
+
+.contacted-empty-actions .contacted-actions,
+.contacted-channel-options {
+  justify-content: center;
+}
+
+.contacted-draft-card {
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  display: grid;
+  gap: 8px;
+  margin: 8px 0;
+  padding: 12px;
+}
+
+.contacted-draft-card > div {
+  align-items: center;
+  display: flex;
+  justify-content: space-between;
+}
+
+.contacted-draft-card p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.contacted-draft-card .contacted-message {
+  white-space: pre-wrap;
+}
+
 .contacted-channel-more {
   flex: none;
   margin-left: auto;

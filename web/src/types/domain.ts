@@ -938,7 +938,8 @@ export type LeadOutcomeValue =
   | "auto_reply"
   | "sms_opt_out"
   | "sms_status"
-  | "awaiting_reply";
+  | "awaiting_reply"
+  | "draft_saved";
 
 export type LeadOutcomeChannel =
   | "email"
@@ -948,6 +949,9 @@ export type LeadOutcomeChannel =
   | "visit"
   | "contact_form"
   | "other";
+
+export type ContactedDraftChannel = Exclude<LeadOutcomeChannel, "other">;
+export type ContactedDraftContent = { subject?: string | null; body: string };
 
 export type LeadOutcomeRecord = {
   id: string;

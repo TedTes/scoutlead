@@ -1795,6 +1795,7 @@ function OutreachWorkspace({
           <div className="outreach-tab-layout">
             <ContactedOutreach api={territoryApi}
               lead={{ ...contact, contact_phone: contactPhone }} onChanged={onOutreachChanged}
+              instagramHandle={contactInstagramHandle(contact)} contactFormUrl={getContactUrl(contact)}
               demo={demo} drafts={generatedOutreach?.channels}
               onGenerateFollowUp={outreachPackage && generatedOutreach ? generateFollowUp : undefined}
               businessJson={businessJsonPanel} />

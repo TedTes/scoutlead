@@ -739,6 +739,22 @@ export class ApiClient {
     return this.request<import("../types/domain").OutreachStatus>(`/leads/${leadId}/outreach-status`);
   }
 
+  previewContactedDraft(leadId: string, body: {
+    channel: import("../types/domain").ContactedDraftChannel;
+    instructions?: string;
+  }) {
+    return this.request<import("../types/domain").ContactedDraftContent>(
+      `/leads/${leadId}/outreach-drafts/preview`, { method: "POST", body },
+    );
+  }
+
+  saveContactedDraft(leadId: string, body: import("../types/domain").ContactedDraftContent & {
+    channel: import("../types/domain").ContactedDraftChannel;
+    request_id: string;
+  }) {
+    return this.request<LeadOutcomeRecord>(`/leads/${leadId}/outreach-drafts`, { method: "POST", body });
+  }
+
   changeFollowUp(leadId: string, input: import("../types/domain").FollowUpInput) {
     return this.request<import("../types/domain").OutreachStatus>(`/leads/${leadId}/follow-up`, { method: "POST", body: input });
   }
