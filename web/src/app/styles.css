@@ -19820,6 +19820,20 @@ button:disabled { cursor: not-allowed; opacity: .5; }
   max-width: none;
 }
 
+@media (hover: hover) and (pointer: fine) {
+  .contact-card.is-inbox-row .lead-star {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .contact-card.is-inbox-row:hover .lead-star,
+  .contact-card.is-inbox-row:focus-visible .lead-star,
+  .contact-card.is-inbox-row .lead-star:focus-visible {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
 .lead-opportunity-pitch {
   color: var(--text);
   font-size: 12px;
