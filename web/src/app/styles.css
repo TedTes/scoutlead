@@ -7585,6 +7585,173 @@ a {
   scrollbar-width: thin;
 }
 
+.rail-account-menu {
+  border-top: 1px solid var(--line);
+  flex: none;
+  padding: 9px;
+  position: relative;
+  z-index: 4;
+}
+
+.rail-account-menu summary {
+  align-items: center;
+  border-radius: 8px;
+  cursor: pointer;
+  display: flex;
+  gap: 9px;
+  list-style: none;
+  padding: 6px;
+}
+
+.rail-account-menu summary::-webkit-details-marker { display: none; }
+.rail-account-menu summary:hover { background: var(--panel-muted); }
+
+.rail-account-avatar {
+  align-items: center;
+  background: var(--panel-muted);
+  border-radius: 8px;
+  color: var(--muted);
+  display: inline-flex;
+  flex: 0 0 32px;
+  height: 32px;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.rail-account-avatar img { height: 100%; object-fit: cover; width: 100%; }
+
+.rail-account-label {
+  flex: 1;
+  font-size: 12px;
+  font-weight: 650;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rail-account-popover {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  bottom: calc(100% + 4px);
+  box-shadow: var(--shadow);
+  display: grid;
+  inset-inline: 8px;
+  padding: 5px;
+  position: absolute;
+}
+
+.rail-account-popover button,
+.account-settings-nav button {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: var(--text);
+  display: flex;
+  font-size: 12px;
+  gap: 8px;
+  min-height: 36px;
+  padding: 6px 9px;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.rail-account-popover button:hover:not(:disabled),
+.account-settings-nav button:hover,
+.account-settings-nav button[aria-current="page"] {
+  background: var(--panel-muted);
+}
+
+.active-product-select {
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  color: var(--text);
+  flex: 0 1 auto;
+  font-size: 12px;
+  max-width: min(26vw, 220px);
+  min-height: 34px;
+  min-width: 0;
+  padding: 0 6px;
+  text-overflow: ellipsis;
+}
+
+.account-settings-layout {
+  display: grid;
+  gap: 24px;
+  grid-template-columns: 165px minmax(0, 1fr);
+  margin: 0 auto;
+  max-width: 1180px;
+  padding: 24px;
+}
+
+.account-settings-nav { align-content: start; display: grid; gap: 4px; }
+.account-settings-nav button[aria-current="page"] { font-weight: 700; }
+.account-settings-content { min-width: 0; }
+.account-settings-content h1 { font-size: 21px; margin: 0 0 16px; }
+.account-settings-content .integrations-page { min-height: auto; padding: 0; }
+.account-settings-content .integrations-wrap { max-width: none; }
+.account-settings-content .landing-pricing-card { max-width: 560px; }
+
+.account-page-heading {
+  align-items: flex-start;
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+}
+
+.account-page-heading button,
+.account-product-actions button {
+  align-items: center;
+  display: inline-flex;
+  gap: 5px;
+}
+
+.account-product-list {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.account-product-list li {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  justify-content: space-between;
+  overflow-wrap: anywhere;
+  padding: 12px;
+}
+
+.account-product-list li + li { border-top: 1px solid var(--line); }
+.account-product-list small { color: var(--muted); display: block; margin-top: 3px; }
+.account-product-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.account-profile { display: grid; gap: 12px; margin: 0 0 16px; }
+.account-profile dt { color: var(--muted); font-size: 12px; }
+.account-profile dd { margin: 3px 0 0; }
+.product-integration-options { display: grid; gap: 9px; }
+.product-integration-options label { align-items: center; display: flex; gap: 6px; }
+.product-integration-options input { accent-color: var(--green); }
+.workspace-usage { margin-top: 24px; }
+.workspace-usage h2 { font-size: 17px; }
+.workspace-usage-limits { align-items: end; display: flex; flex-wrap: wrap; gap: 8px; }
+.workspace-usage-limits .field { flex: 1 1 130px; margin: 0; }
+.workspace-usage-table { border-collapse: collapse; width: 100%; }
+.workspace-usage-table caption { font-weight: 650; padding: 8px 0; text-align: left; }
+.workspace-usage-table th, .workspace-usage-table td { border-bottom: 1px solid var(--line); padding: 8px 4px; text-align: left; }
+
+@media (max-width: 900px) {
+  .account-settings-layout { gap: 14px; grid-template-columns: minmax(0, 1fr); padding: 14px; }
+  .account-settings-nav { display: flex; overflow-x: auto; padding-bottom: 4px; }
+  .mobile-topbar .active-product-select { margin-left: auto; max-width: 52vw; }
+  .workflow-account-bar .active-product-select,
+  .results-controlbar .active-product-select { display: none; }
+}
+
 .navigation-resizer {
   background: transparent;
   border: 0;

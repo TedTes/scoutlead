@@ -324,11 +324,11 @@ def draft_discovery_shortlist(
     control: AIControls,
     workspace_id: CurrentWorkspaceId,
 ):
-    _service(session, services, auth).get(run_id)
+    run = _service(session, services, auth).get(run_id)
     return MessageService(
         session=session,
         email=services.email,
-        llm=control.client("outreach", workspace_id=workspace_id),
+        llm=control.client("outreach", workspace_id=workspace_id, product_id=run.product_id),
         workspace_id=auth.workspace_id,
     ).create_outreach_drafts_for_run(run_id)
 

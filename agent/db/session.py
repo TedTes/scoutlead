@@ -75,6 +75,7 @@ def create_database(engine: Engine) -> None:
     _ensure_qualified_contact_columns(engine)
     _ensure_product_workspace_columns(engine)
     _ensure_workspace_columns(engine)
+    _ensure_ai_usage_columns(engine)
     _ensure_email_connection_workspace_columns(engine)
 
 
@@ -125,6 +126,8 @@ def _ensure_offer_columns(engine: Engine) -> None:
     with engine.begin() as connection:
         if "offer_summary" not in existing_columns:
             connection.execute(text("ALTER TABLE products ADD COLUMN offer_summary TEXT"))
+        if "integration_preferences" not in existing_columns:
+            connection.execute(text("ALTER TABLE products ADD COLUMN integration_preferences JSON"))
         if "ideal_customer_signals" not in existing_columns:
             connection.execute(
                 text(
@@ -164,6 +167,7 @@ def _ensure_workspace_columns(engine: Engine) -> None:
         "sender_mailing_address": "TEXT",
         "sender_contact": "VARCHAR(500)",
         "ai_models": "JSON",
+        "ai_spending_limits": "JSON",
     }
     with engine.begin() as connection:
         for column_name, column_type in columns.items():
@@ -171,6 +175,19 @@ def _ensure_workspace_columns(engine: Engine) -> None:
                 connection.execute(
                     text(f"ALTER TABLE workspaces ADD COLUMN {column_name} {column_type}")
                 )
+
+
+def _ensure_ai_usage_columns(engine: Engine) -> None:
+    inspector = inspect(engine)
+    columns = {column["name"] for column in inspector.get_columns("ai_usage")}
+    indexes = {index["name"] for index in inspector.get_indexes("ai_usage")}
+    with engine.begin() as connection:
+        if "workspace_id" not in columns:
+            connection.execute(text("ALTER TABLE ai_usage ADD COLUMN workspace_id VARCHAR(255)"))
+        if "product_id" not in columns:
+            connection.execute(text("ALTER TABLE ai_usage ADD COLUMN product_id VARCHAR(64)"))
+        if "ix_ai_usage_workspace_created" not in indexes:
+            connection.execute(text("CREATE INDEX ix_ai_usage_workspace_created ON ai_usage (workspace_id, created_at)"))
 
 
 def _ensure_suppression_workspace_columns(engine: Engine) -> None:

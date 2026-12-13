@@ -18,6 +18,7 @@ from demo_sites.preview import render_preview
 from job_queue.repository import QueueRepository
 from job_queue.schemas import JobStatus, JobType
 from leads.assessment import normalize_review
+from products.integrations import integration_enabled
 from shared.errors import (
     ConfigurationError, NotFoundError, ValidationError, WorkflowBoundaryError,
 )
@@ -98,6 +99,8 @@ class LeadDemoService:
 
     def request_draft(self, lead_id: str, *, user_id: str | None) -> DemoRead:
         lead = self._owned(lead_id, write=True)
+        if not integration_enabled(self.session.get(ProductModel, lead.product_id), "anthropic_drafts"):
+            raise WorkflowBoundaryError("Anthropic demo drafts are turned off for this product.")
         state = self._read(lead)
         if state.generation_status in {"queued", "generating"}:
             return state
@@ -248,6 +251,8 @@ def generate_demo_draft(session: Session, settings: Settings, job: QueueJobModel
     content = lead.demo or {}
     if not is_shortlisted(lead) or content.get("generation_job_id") != job_id:
         return
+    if not integration_enabled(session.get(ProductModel, lead.product_id), "anthropic_drafts"):
+        raise DemoGenerationError("Anthropic demo drafts are turned off for this product.")
     if (content.get("draft") or {}).get("job_id") == job_id:
         return
 

@@ -8,7 +8,7 @@ const workflows: { id: AIWorkflow; label: string }[] = [
   { id: "outreach", label: "Outreach drafts" },
 ];
 
-export function WorkspaceAIModelSettings({ api }: { api: ApiClient }) {
+export function WorkspaceAIModelSettings({ api, showHeading = true }: { api: ApiClient; showHeading?: boolean }) {
   const [settings, setSettings] = useState<WorkspaceAIModels | null>(null);
   const [models, setModels] = useState<WorkspaceAIModels["models"]>({});
   const [saving, setSaving] = useState(false);
@@ -46,14 +46,15 @@ export function WorkspaceAIModelSettings({ api }: { api: ApiClient }) {
   };
 
   return (
-    <section className="product-profile-section" aria-labelledby="workspace-ai-models">
-      <header className="product-profile-section-heading">
+    <section className={showHeading ? "product-profile-section" : "account-model-settings"}
+      aria-labelledby={showHeading ? "workspace-ai-models" : undefined}>
+      {showHeading ? <header className="product-profile-section-heading">
         <Sparkles size={14} aria-hidden="true" />
         <div>
           <h2 id="workspace-ai-models">AI models</h2>
           <p>Choose a model for each workflow. Workspace choices follow ScoutLead’s spending limits.</p>
         </div>
-      </header>
+      </header> : null}
       <div className="product-profile-section-fields">
         {error && <p className="outreach-generation-error" role="alert">{error}</p>}
         {!settings && !error && <p role="status">Loading models…</p>}

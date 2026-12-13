@@ -6,6 +6,7 @@ from app.dependencies import AppServices, CurrentAuth, DbSession, get_services
 from products.schemas import (
     ProductCreate,
     ProductDescriptionCreate,
+    ProductDuplicate,
     ProductProfileCreate,
     ProductRead,
     ProductUpdate,
@@ -87,6 +88,21 @@ def update_product(
     auth: CurrentAuth,
 ):
     return _service(session, services, auth).update(product_id, update)
+
+
+@router.post("/{product_id}/archive", response_model=ProductRead)
+def archive_product(
+    product_id: str, session: DbSession, services: Annotated[AppServices, Depends(get_services)], auth: CurrentAuth,
+):
+    return _service(session, services, auth).archive(product_id)
+
+
+@router.post("/{product_id}/duplicate", response_model=ProductRead, status_code=status.HTTP_201_CREATED)
+def duplicate_product(
+    product_id: str, data: ProductDuplicate, session: DbSession,
+    services: Annotated[AppServices, Depends(get_services)], auth: CurrentAuth,
+):
+    return _service(session, services, auth).duplicate(product_id, data.product_name)
 
 
 @router.delete("/{product_id}", status_code=status.HTTP_204_NO_CONTENT)

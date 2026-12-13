@@ -4,6 +4,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from products.integrations import ProductIntegrationPreferences
+
 
 class DiscoverySourceType(StrEnum):
     WEB_SEARCH = "web_search"
@@ -51,6 +53,7 @@ class ProductBase(BaseModel):
     source_evidence: dict[str, Any] | None = None
     webhook_url: str | None = None
     webhook_enabled: bool = False
+    integration_preferences: ProductIntegrationPreferences | None = None
 
     @field_validator("constraints", "ideal_customer_signals", "exclusions")
     @classmethod
@@ -65,6 +68,10 @@ class ProductBase(BaseModel):
 
 class ProductCreate(ProductBase):
     pass
+
+
+class ProductDuplicate(BaseModel):
+    product_name: str = Field(min_length=1, max_length=255)
 
 
 class ProductDescriptionCreate(BaseModel):
@@ -165,6 +172,7 @@ class ProductUpdate(BaseModel):
     source_evidence: dict[str, Any] | None = None
     webhook_url: str | None = None
     webhook_enabled: bool | None = None
+    integration_preferences: ProductIntegrationPreferences | None = None
 
     @field_validator("webhook_url")
     @classmethod

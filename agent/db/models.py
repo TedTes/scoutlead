@@ -59,6 +59,7 @@ class WorkspaceModel(TimestampMixin, Base):
     sender_mailing_address: Mapped[str | None] = mapped_column(Text, nullable=True)
     sender_contact: Mapped[str | None] = mapped_column(String(500), nullable=True)
     ai_models: Mapped[dict[str, str] | None] = mapped_column(JSON, nullable=True)
+    ai_spending_limits: Mapped[dict[str, int | None] | None] = mapped_column(JSON, nullable=True)
 
     owner: Mapped[UserModel | None] = relationship(back_populates="workspaces")
     products: Mapped[list["ProductModel"]] = relationship(back_populates="workspace")
@@ -116,8 +117,11 @@ class AISettingsModel(TimestampMixin, Base):
 
 class AIUsageModel(Base):
     __tablename__ = "ai_usage"
+    __table_args__ = (Index("ix_ai_usage_workspace_created", "workspace_id", "created_at"),)
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    workspace_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    product_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     workflow: Mapped[str] = mapped_column(String(32), nullable=False)
     task: Mapped[str] = mapped_column(String(80), nullable=False)
@@ -163,6 +167,7 @@ class ProductModel(TimestampMixin, Base):
         DateTime(timezone=True), nullable=True
     )
     source_evidence: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    integration_preferences: Mapped[dict[str, bool] | None] = mapped_column(JSON, nullable=True)
     webhook_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     webhook_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

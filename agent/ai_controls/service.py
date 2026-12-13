@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from agents.llm import AnthropicStructuredLLMClient, LLMClient, OpenAIStructuredLLMClient
 from app.config import Settings
-from db.models import AISettingsModel, AIUsageModel, WorkspaceModel
+from db.models import AISettingsModel, AIUsageModel, ProductModel, WorkspaceModel
 from shared.errors import ConfigurationError, NotFoundError, SoutleadError, ValidationError
 from shared.utils import new_id, utcnow
 
@@ -59,6 +59,13 @@ class WorkspaceAIModelsUpdate(BaseModel):
     models: dict[Workflow, str | None]
 
 
+class WorkspaceSpendingLimits(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    daily_limit_micros: int | None = Field(default=None, ge=0, le=100_000_000_000)
+    monthly_limit_micros: int | None = Field(default=None, ge=0, le=100_000_000_000)
+
+
 class AIBudgetError(SoutleadError):
     status_code = 429
     code = "ai_budget_exhausted"
@@ -84,14 +91,15 @@ class AIControl:
 
     def client(
         self, workflow: Workflow, *, model: str | None = None, workspace_id: str | None = None,
-        max_attempts: int | None = None,
+        max_attempts: int | None = None, product_id: str | None = None,
     ) -> LLMClient:
         model = model or self.selected(workflow, workspace_id=workspace_id)
         rate = MODELS.get(model or "")
         if rate is None:
             with self.sessions() as session:
                 policy = session.get(AISettingsModel, SETTINGS_ID)
-                if policy and _limited(policy):
+                workspace = session.get(WorkspaceModel, workspace_id) if workspace_id else None
+                if (policy and _limited(policy)) or (workspace and _workspace_limited(workspace.ai_spending_limits)):
                     raise ConfigurationError("Choose a model with listed pricing in Settings to run within the AI spending limits.")
             if model != getattr(self.default, "model", None):
                 raise ConfigurationError("The queued AI model is no longer available.")
@@ -100,7 +108,7 @@ class AIControl:
             raise ConfigurationError(f"{rate.label} is missing its provider key on this service.")
 
         def meter(task, body, image_count, request):
-            return self._meter(workflow, model, rate, task, body, image_count, request)
+            return self._meter(workflow, model, rate, task, body, image_count, request, workspace_id, product_id)
 
         options = dict(model=model, timeout_seconds=self.settings.llm_timeout_seconds,
                        max_attempts=max_attempts if max_attempts is not None else self.settings.llm_max_attempts,
@@ -186,7 +194,51 @@ class AIControl:
             for model, rate in MODELS.items()
         ]
 
-    def _meter(self, workflow, model, rate, task, body, image_count, request):
+    def workspace_usage(self, workspace_id: str, user_id: str | None) -> dict:
+        with self.sessions() as session:
+            workspace = self._billing_workspace(session, workspace_id, user_id)
+            now = utcnow()
+            daily, monthly = _spend(session, now, workspace_id=workspace_id)
+            _, month_start = _periods(now)
+            product_rows = session.execute(
+                select(AIUsageModel.product_id, ProductModel.product_name,
+                       func.count(AIUsageModel.id), func.sum(AIUsageModel.cost_micros))
+                .outerjoin(ProductModel, (ProductModel.id == AIUsageModel.product_id)
+                           & (ProductModel.workspace_id == workspace_id))
+                .where(AIUsageModel.workspace_id == workspace_id, AIUsageModel.created_at >= month_start)
+                .group_by(AIUsageModel.product_id, ProductModel.product_name)
+                .order_by(func.sum(AIUsageModel.cost_micros).desc())
+            )
+            return {
+                **WorkspaceSpendingLimits.model_validate(workspace.ai_spending_limits or {}).model_dump(),
+                "daily_used_micros": daily,
+                "monthly_used_micros": monthly,
+                "products": [
+                    {"product_id": product_id, "name": name or ("Archived or deleted product" if product_id else "Shared workspace usage"),
+                     "calls": calls, "cost_micros": int(cost or 0)}
+                    for product_id, name, calls, cost in product_rows
+                ],
+            }
+
+    def save_workspace_limits(self, workspace_id: str, user_id: str | None, limits: WorkspaceSpendingLimits) -> dict:
+        with self.sessions.begin() as session:
+            workspace = self._billing_workspace(session, workspace_id, user_id, lock=True)
+            workspace.ai_spending_limits = limits.model_dump()
+        return self.workspace_usage(workspace_id, user_id)
+
+    @staticmethod
+    def _billing_workspace(session: Session, workspace_id: str, user_id: str | None, *, lock: bool = False) -> WorkspaceModel:
+        if not user_id:
+            raise NotFoundError("Billing and usage are available to the workspace owner.")
+        query = select(WorkspaceModel).where(
+            WorkspaceModel.id == workspace_id, WorkspaceModel.owner_user_id == user_id,
+        )
+        workspace = session.scalar(query.with_for_update() if lock else query)
+        if not workspace:
+            raise NotFoundError("Billing and usage are available to the workspace owner.")
+        return workspace
+
+    def _meter(self, workflow, model, rate, task, body, image_count, request, workspace_id, product_id):
         max_output = body.get("max_tokens") or body.get("max_output_tokens")
         held = _price(rate, _input_bound(body, image_count), max_output)
         with self.sessions.begin() as session:
@@ -198,10 +250,19 @@ class AIControl:
                                            (policy.monthly_limit_micros, monthly, "monthly")):
                     if limit is not None and used + held > limit:
                         raise AIBudgetError(f"The {label} AI budget cannot cover this request.")
+            limits = session.scalar(select(WorkspaceModel.ai_spending_limits)
+                                    .where(WorkspaceModel.id == workspace_id).with_for_update()) if workspace_id else None
+            if _workspace_limited(limits):
+                daily, monthly = _spend(session, now, workspace_id=workspace_id)
+                for label, used in (("daily", daily), ("monthly", monthly)):
+                    limit = limits.get(f"{label}_limit_micros")
+                    if limit is not None and used + held > limit:
+                        raise AIBudgetError(f"The workspace's {label} AI spending limit cannot cover this request.")
             call_id = new_id("ai_call")
             session.add(AIUsageModel(
                 id=call_id, created_at=now, workflow=workflow, task=task, provider=rate.provider,
-                model=model, status="reserved", cost_micros=held, usage={},
+                model=model, status="reserved", cost_micros=held, usage={}, workspace_id=workspace_id,
+                product_id=product_id,
             ))
 
         try:
@@ -249,14 +310,25 @@ def _limited(policy: AISettingsModel) -> bool:
     return policy.daily_limit_micros is not None or policy.monthly_limit_micros is not None
 
 
-def _spend(session: Session, now: datetime) -> tuple[int, int]:
+def _workspace_limited(limits: dict | None) -> bool:
+    return bool(limits and any(limit is not None for limit in limits.values()))
+
+
+def _periods(now: datetime) -> tuple[datetime, datetime]:
     local = now.astimezone(BUDGET_ZONE)
     day = local.replace(hour=0, minute=0, second=0, microsecond=0)
-    month = day.replace(day=1)
-    daily, monthly = session.execute(select(
-        func.sum(case((AIUsageModel.created_at >= day.astimezone(timezone.utc), AIUsageModel.cost_micros), else_=0)),
+    return day.astimezone(timezone.utc), day.replace(day=1).astimezone(timezone.utc)
+
+
+def _spend(session: Session, now: datetime, *, workspace_id: str | None = None) -> tuple[int, int]:
+    day, month = _periods(now)
+    query = select(
+        func.sum(case((AIUsageModel.created_at >= day, AIUsageModel.cost_micros), else_=0)),
         func.sum(AIUsageModel.cost_micros),
-    ).where(AIUsageModel.created_at >= month.astimezone(timezone.utc))).one()
+    ).where(AIUsageModel.created_at >= month)
+    if workspace_id:
+        query = query.where(AIUsageModel.workspace_id == workspace_id)
+    daily, monthly = session.execute(query).one()
     return int(daily or 0), int(monthly or 0)
 
 

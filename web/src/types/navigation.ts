@@ -1,4 +1,5 @@
 export type Screen =
+  | "account"
   | "audiences"
   | "overview"
   | "integrations"

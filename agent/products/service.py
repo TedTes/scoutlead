@@ -290,6 +290,12 @@ class ProductService:
     def update(self, product_id: str, update: ProductUpdate) -> ProductModel:
         return self.products.update(product_id, update)
 
+    def archive(self, product_id: str) -> ProductModel:
+        return self.products.archive(product_id)
+
+    def duplicate(self, product_id: str, name: str) -> ProductModel:
+        return self.products.duplicate(product_id, name)
+
     def delete(self, product_id: str) -> None:
         self.products.delete(product_id)
 

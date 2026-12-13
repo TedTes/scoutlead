@@ -1,4 +1,7 @@
+export type ProductIntegration = "gmail_activity" | "gmail_drafts" | "anthropic_drafts" | "sms";
+
 export type Product = {
+  integration_preferences?: Record<ProductIntegration, boolean> | null;
   id: string;
   product_name: string;
   product_description?: string | null;
@@ -126,7 +129,7 @@ export type GmailConnectionStatus = {
   sync_error?: string | null;
   unmatched_messages?: { id: string; subject: string; sender: string; occurred_at: string; leads: { id: string; name: string }[] }[];
   drafts?: { configured: boolean; connected: boolean; email_address?: string | null; error?: string | null };
-  product_id: string;
+  product_id: string | null;
   workspace_id?: string | null;
   provider: "gmail";
   connected: boolean;
@@ -277,6 +280,17 @@ export type AnthropicConnection = {
 };
 
 export type AIWorkflow = "vetting" | "outreach";
+
+export type WorkspaceSpendingLimits = {
+  daily_limit_micros: number | null;
+  monthly_limit_micros: number | null;
+};
+
+export type WorkspaceUsage = WorkspaceSpendingLimits & {
+  daily_used_micros: number;
+  monthly_used_micros: number;
+  products: { product_id: string | null; name: string; calls: number; cost_micros: number }[];
+};
 
 export type AISettingsUpdate = {
   daily_limit_micros: number | null;

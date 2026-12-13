@@ -3,6 +3,7 @@ from datetime import timedelta
 from fastapi import APIRouter
 
 from app.dependencies import AIControls, CurrentAuth, CurrentWorkspaceId, DbSession
+from leads.repository import LeadRepository
 from outcomes.follow_ups import aware
 from outcomes.schemas import (
     ContactedDraftContent,
@@ -68,8 +69,9 @@ def preview_contacted_draft(
     control: AIControls, workspace_id: CurrentWorkspaceId,
 ):
     service = OutcomeService(session, workspace_id=auth.workspace_id)
+    product_id = LeadRepository(session, workspace_id=auth.workspace_id).get(lead_id).product_id
     return service.preview_draft(
-        lead_id, data, llm=control.client("outreach", workspace_id=workspace_id),
+        lead_id, data, llm=control.client("outreach", workspace_id=workspace_id, product_id=product_id),
     )
 
 

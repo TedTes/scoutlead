@@ -19,7 +19,7 @@ export function renderScreen(
     view: "this_week",
     onViewChange: () => undefined,
   },
-  audienceNavigation: { defaultFolderId?: string; onOpenAudience: (id: string) => void } = {
+  audienceNavigation: { defaultFolderId?: string; onOpenAudience: (id: string) => void; onAddOffer?: () => void } = {
     onOpenAudience: () => undefined,
   },
 ) {
@@ -29,7 +29,7 @@ export function renderScreen(
     case "integrations":
       return <IntegrationsScreen />;
     case "product":
-      return <ProductScreen />;
+      return <ProductScreen onAddOffer={audienceNavigation.onAddOffer} />;
     case "results":
       return (
         <ResultsScreen

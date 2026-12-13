@@ -292,34 +292,42 @@ export class ApiClient {
     return this.request<void>(`/products/${id}`, { method: "DELETE" });
   }
 
-  getGmailConnectionStatus(productId: string) {
-    return this.request<GmailConnectionStatus>(`/products/${productId}/email/gmail/status`);
+  archiveProduct(id: string) {
+    return this.request<Product>(`/products/${id}/archive`, { method: "POST" });
   }
 
-  getGmailAuthorizationUrl(productId: string) {
-    return this.request<GmailAuthorizationUrl>(`/products/${productId}/email/gmail/connect`);
+  duplicateProduct(id: string, name: string) {
+    return this.request<Product>(`/products/${id}/duplicate`, { method: "POST", body: { product_name: name } });
   }
 
-  connectGmailDrafts(productId: string) {
-    return this.request<GmailAuthorizationUrl>(`/products/${productId}/email/gmail/draft-connection`, { method: "POST" });
+  getGmailConnectionStatus(productId?: string) {
+    return this.request<GmailConnectionStatus>(`${productId ? `/products/${productId}` : "/workspace"}/email/gmail/status`);
   }
 
-  disconnectGmailDrafts(productId: string) {
-    return this.request<GmailConnectionStatus>(`/products/${productId}/email/gmail/draft-connection`, { method: "DELETE" });
+  getGmailAuthorizationUrl(productId?: string) {
+    return this.request<GmailAuthorizationUrl>(`${productId ? `/products/${productId}` : "/workspace"}/email/gmail/connect`);
   }
 
-  syncGmail(productId: string) {
-    return this.request(`/products/${productId}/email/gmail/sync`, { method: "POST" });
+  connectGmailDrafts(productId?: string) {
+    return this.request<GmailAuthorizationUrl>(`${productId ? `/products/${productId}` : "/workspace"}/email/gmail/draft-connection`, { method: "POST" });
   }
 
-  setGmailSyncPaused(productId: string, paused: boolean) {
-    return this.request<GmailConnectionStatus>(`/products/${productId}/email/gmail/sync`, {
+  disconnectGmailDrafts(productId?: string) {
+    return this.request<GmailConnectionStatus>(`${productId ? `/products/${productId}` : "/workspace"}/email/gmail/draft-connection`, { method: "DELETE" });
+  }
+
+  syncGmail(productId?: string) {
+    return this.request(`${productId ? `/products/${productId}` : "/workspace"}/email/gmail/sync`, { method: "POST" });
+  }
+
+  setGmailSyncPaused(paused: boolean, productId?: string) {
+    return this.request<GmailConnectionStatus>(`${productId ? `/products/${productId}` : "/workspace"}/email/gmail/sync`, {
       method: "PUT", body: { paused },
     });
   }
 
-  linkGmailMessage(productId: string, messageId: string, leadId: string) {
-    return this.request<GmailConnectionStatus>(`/products/${productId}/email/gmail/messages/${encodeURIComponent(messageId)}/link`, {
+  linkGmailMessage(messageId: string, leadId: string, productId?: string) {
+    return this.request<GmailConnectionStatus>(`${productId ? `/products/${productId}` : "/workspace"}/email/gmail/messages/${encodeURIComponent(messageId)}/link`, {
       method: "POST", body: { lead_id: leadId },
     });
   }
@@ -335,8 +343,8 @@ export class ApiClient {
     });
   }
 
-  disconnectGmail(productId: string) {
-    return this.request<GmailConnectionStatus>(`/products/${productId}/email/gmail`, { method: "DELETE" });
+  disconnectGmail(productId?: string) {
+    return this.request<GmailConnectionStatus>(`${productId ? `/products/${productId}` : "/workspace"}/email/gmail`, { method: "DELETE" });
   }
 
   getDiscoveryRuns() {
@@ -391,9 +399,11 @@ export class ApiClient {
     search?: string;
     contacted?: import("../types/domain").ContactedFilters;
     includeEvaluations?: boolean;
+    productId?: string;
   } = {}) {
     const params = new URLSearchParams();
     if (input.view) params.set("view", input.view);
+    if (input.productId) params.set("product_id", input.productId);
     if (input.limit !== undefined) params.set("limit", String(input.limit));
     if (input.offset !== undefined) params.set("offset", String(input.offset));
     if (input.search?.trim()) params.set("search", input.search.trim());
@@ -510,6 +520,14 @@ export class ApiClient {
 
   getBilling() {
     return this.request<BillingStatus>("/workspace/billing");
+  }
+
+  getWorkspaceUsage() {
+    return this.request<import("../types/domain").WorkspaceUsage>("/workspace/billing/usage");
+  }
+
+  saveWorkspaceSpendingLimits(limits: import("../types/domain").WorkspaceSpendingLimits) {
+    return this.request<import("../types/domain").WorkspaceUsage>("/workspace/billing/usage", { method: "PUT", body: limits });
   }
 
   createBillingCheckout() {

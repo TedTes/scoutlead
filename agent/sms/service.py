@@ -14,6 +14,7 @@ from demo_sites.attribution import find_tracked_demo_link
 from leads.schemas import ContactPolicyStatus, SuppressionScope
 from outcomes.schemas import LeadOutcome, LeadOutcomeCreate, OutcomeChannel, OutcomeSource, TouchDetails
 from outcomes.service import OutcomeService
+from products.integrations import integration_enabled
 from shared.errors import ConflictError, NotFoundError, ValidationError
 from shared.utils import new_id, utcnow
 from sms.adapter import IncomingSms, SmsAdapter, SmsDelivery, SmsRejected, SmsSubmission, SmsSubmissionUncertain
@@ -109,6 +110,8 @@ class SmsService:
         ).with_for_update(of=LeadModel))
         if lead is None:
             raise NotFoundError("Lead not found.")
+        if not integration_enabled(self.session.get(ProductModel, lead.product_id), "sms"):
+            raise ConflictError("SMS sending is turned off for this product.")
         if not (lead.shortlisted_at or lead.last_contacted_at):
             raise ConflictError("Shortlist the lead before sending a text.")
         identifiers = [("sms_phone", recipient), ("phone", recipient[1:])]

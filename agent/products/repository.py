@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from db.models import (
@@ -14,10 +14,11 @@ from db.models import (
     MessageModel,
     ProductModel,
     QueueJobModel,
+    TerritoryModel,
     WorkspaceModel,
 )
 from products.schemas import ProductCreate, ProductUpdate
-from shared.errors import ConflictError, NotFoundError
+from shared.errors import ConflictError, NotFoundError, ValidationError
 from shared.utils import new_id, utcnow
 
 
@@ -152,8 +153,8 @@ class ProductRepository:
         return model
 
     def update(self, product_id: str, update: ProductUpdate) -> ProductModel:
-        model = self.get(product_id)
         data = update.model_dump(mode="python", exclude_unset=True)
+        model = self.get(product_id)
         if "product_name" in data:
             existing_name_match = self.find_any_active_by_product_name(
                 data["product_name"],
@@ -178,10 +179,33 @@ class ProductRepository:
 
     def archive(self, product_id: str) -> ProductModel:
         model = self.get(product_id)
+        self.session.refresh(model, with_for_update=True)
+        if model.archived_at:
+            return model
         model.archived_at = utcnow()
+        self.session.execute(
+            update(TerritoryModel)
+            .where(TerritoryModel.product_id == product_id, TerritoryModel.status == "active")
+            .values(status="paused", next_run_at=None)
+        )
         self.session.commit()
         self.session.refresh(model)
         return model
+
+    def duplicate(self, product_id: str, name: str) -> ProductModel:
+        source = self.get(product_id)
+        if not name.strip():
+            raise ValidationError("Enter a product name.")
+        fields_to_reset = {
+            "product_name", "source_url", "source_fingerprint", "source_last_checked_at",
+            "source_evidence", "webhook_url", "webhook_enabled",
+        }
+        fields = {
+            key: getattr(source, key) for key in ProductCreate.model_fields if key not in fields_to_reset
+        }
+        return ProductRepository(self.session, workspace_id=source.workspace_id).create(
+            ProductCreate(product_name=name.strip(), **fields)
+        )
 
     def delete(self, product_id: str) -> None:
         model = self.get(product_id)

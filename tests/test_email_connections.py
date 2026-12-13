@@ -55,7 +55,8 @@ def test_gmail_authorization_url_requests_only_read_access_and_signed_product_st
     ("https://www.googleapis.com/auth/gmail.send", "read access was not granted"),
     (f"{SYNC_SCOPE} https://www.googleapis.com/auth/gmail.send", "additional permissions"),
 ])
-def test_gmail_oauth_callback_stores_only_read_only_grants(monkeypatch, grant, error) -> None:
+@pytest.mark.parametrize("with_product", [True, False])
+def test_gmail_oauth_callback_stores_only_read_only_grants(monkeypatch, grant, error, with_product) -> None:
     engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
     create_database(engine)
     session_factory = sessionmaker(bind=engine, expire_on_commit=False)
@@ -91,9 +92,9 @@ def test_gmail_oauth_callback_stores_only_read_only_grants(monkeypatch, grant, e
     with session_factory() as session:
         _create_workspace(session)
         settings = _settings(key=key)
-        product = ProductRepository(session, workspace_id=WORKSPACE_ID).create(_product_create())
+        product = ProductRepository(session, workspace_id=WORKSPACE_ID).create(_product_create()) if with_product else None
         service = GmailOAuthService(session=session, settings=settings, workspace_id=WORKSPACE_ID)
-        state = parse_qs(urlparse(service.authorization_url(product.id).authorization_url).query)["state"][0]
+        state = parse_qs(urlparse(service.authorization_url(product.id if product else None).authorization_url).query)["state"][0]
 
         callback = GmailOAuthService(session=session, settings=settings)
         if error:
@@ -114,6 +115,7 @@ def test_gmail_oauth_callback_stores_only_read_only_grants(monkeypatch, grant, e
         assert SYNC_SCOPE in stored.scopes
         assert stored.encrypted_refresh_token != "refresh-token"
         assert TokenCipher(key).decrypt(stored.encrypted_refresh_token or "") == "refresh-token"
+        assert service.status().connected is True
 
 
 def test_gmail_disconnect_clears_stored_refresh_token() -> None:

@@ -10,11 +10,12 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from db.models import EmailConnectionModel, LeadModel, MessageModel
+from db.models import EmailConnectionModel, LeadModel, MessageModel, ProductModel
 from email_connections.crypto import TokenCipher
 from email_connections.schemas import EmailProvider
 from email_connections.service import DRAFT_GRANTED_SCOPES, DRAFT_SCOPE, GmailOAuthService
 from outreach_packages.schemas import EmailDraft
+from products.integrations import integration_enabled
 from shared.errors import ConfigurationError, WorkflowBoundaryError
 from shared.utils import utcnow
 from suppressions.repository import ContactSuppressionRepository
@@ -32,6 +33,9 @@ def create_gmail_draft(
     session: Session, settings: Settings, workspace_id: str,
     package: MessageModel, lead: LeadModel, draft: EmailDraft,
 ) -> GmailSavedDraft:
+    product = session.get(ProductModel, lead.product_id)
+    if not product or not integration_enabled(product, "gmail_drafts"):
+        raise WorkflowBoundaryError("Gmail drafts are turned off for this product.")
     if (lead.contact_policy_status != "allowed" or lead.verification_status == "invalid"
             or ContactSuppressionRepository(session).find_match_for_lead(lead)):
         raise WorkflowBoundaryError("This business does not have an eligible email address for outreach.")

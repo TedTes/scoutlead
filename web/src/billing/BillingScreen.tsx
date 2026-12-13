@@ -21,6 +21,21 @@ export function BillingScreen({ getAuthToken, accountSlot }: {
   const api = useMemo(() => getAuthToken ? new ApiClient({
     baseUrl: getApiBaseUrl(), getToken: getAuthToken,
   }) : null, [getAuthToken]);
+  return (
+    <main className="billing-page">
+      <header className="billing-header">
+        <a href="/app"><ArrowLeft size={16} aria-hidden="true" /> Back to workspace</a>
+        {accountSlot}
+      </header>
+      <section className="billing-panel" aria-labelledby="billing-title">
+        <h1 id="billing-title">Billing</h1>
+        <BillingPlan api={api} />
+      </section>
+    </main>
+  );
+}
+
+export function BillingPlan({ api }: { api: ApiClient | null }) {
   const [billing, setBilling] = useState<BillingStatus | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(Boolean(api));
@@ -65,13 +80,6 @@ export function BillingScreen({ getAuthToken, accountSlot }: {
   const confirming = billing?.configured && checkout === "success" && !status;
 
   return (
-    <main className="billing-page">
-      <header className="billing-header">
-        <a href="/app"><ArrowLeft size={16} aria-hidden="true" /> Back to workspace</a>
-        {accountSlot}
-      </header>
-      <section className="billing-panel" aria-labelledby="billing-title">
-        <h1 id="billing-title">Billing</h1>
         <div className="landing-pricing-card">
           <h2>Early access</h2>
           <p className="billing-price"><strong>{BILLING_PRICE}</strong> <span>/ month</span></p>
@@ -99,7 +107,5 @@ export function BillingScreen({ getAuthToken, accountSlot }: {
             <a href="/privacy.html">Privacy Policy</a>
           </nav>
         </div>
-      </section>
-    </main>
   );
 }

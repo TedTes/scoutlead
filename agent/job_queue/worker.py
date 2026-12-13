@@ -166,6 +166,8 @@ def _execute_job(
             raise ValueError(
                 f"saved search not found: {job.payload['audience_run_id']}"
             )
+        if audience.product.archived_at:
+            return
         AudienceRunService(
             session,
             workspace_id=audience.workspace_id,

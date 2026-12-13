@@ -63,6 +63,7 @@ def list_workspace_leads(
     outreach_stage: str | None = Query(default=None, max_length=24),
     sort_due: bool = False,
     include_evaluations: bool = False,
+    product_id: str | None = Query(default=None, max_length=64),
     sort: Annotated[
         WorkspaceLeadSort, Query(description="Inbox ordering. Opportunity sorts all eligible leads before pagination."),
     ] = "recent",
@@ -75,7 +76,7 @@ def list_workspace_leads(
         workspace_id=auth.workspace_id or "workspace_default",
     ).page(view=view, limit=limit, offset=offset, search=search, follow_up=follow_up,
            outreach_stage=outreach_stage, sort_due=sort_due, include_evaluations=include_evaluations,
-           sort=sort, website=website)
+           sort=sort, website=website, product_id=product_id)
 
 
 @router.post("/leads/evaluations/estimate")

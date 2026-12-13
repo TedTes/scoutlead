@@ -26,7 +26,7 @@ from leads.disposition import apply_business_review_status, dismissed_business_i
 from leads.evaluated import current_evaluation_exists, reviewable_business_ids
 from leads.repository import LeadRepository
 from leads.schemas import ContactPolicyStatus, LeadContactPolicyUpdate, LeadReviewStatus, LeadUpdate
-from shared.errors import ConflictError, NotFoundError
+from shared.errors import ConflictError, NotFoundError, WorkflowBoundaryError
 from shared.utils import new_id, utcnow
 from suppressions.repository import ContactSuppressionRepository
 from territories.matching import ProfileMatchService
@@ -54,6 +54,8 @@ class AudienceRunService:
         commit: bool = True,
     ) -> TerritoryModel:
         audience = self._audience(audience_id)
+        if audience.product.archived_at:
+            raise WorkflowBoundaryError("This product is archived.")
         now = utcnow()
         audience.match_state = AudienceRunState.QUEUED.value
         audience.match_requested_count = audience.batch_size

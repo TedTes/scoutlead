@@ -2,7 +2,6 @@ import {
   ArrowRight,
   ChevronDown,
   CircleX,
-  Download,
   Folder,
   FolderOpen,
   ChartPie,
@@ -12,13 +11,10 @@ import {
   MoreVertical,
   Pencil,
   PlayCircle,
-  Plug,
   Plus,
   Send,
-  Settings,
   Star,
   Trash2,
-  User,
   Users,
 } from "lucide-react";
 import {
@@ -34,7 +30,9 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { AccountMenu, accountSections, type AccountSection } from "../components/AccountMenu";
 import { renderScreen } from "../routes/screen-router";
+import { AccountSettingsScreen } from "../screens/AccountSettingsScreen";
 import { TraceDebugScreen } from "../screens/TraceDebugScreen";
 import { ExportBusinessesDialog, Modal, ToastProvider, useToast } from "../shared-ui";
 import { AppDataProvider, isActiveLead, useAppData } from "../state/app-data";
@@ -50,7 +48,9 @@ import { formatDate } from "../utils/format";
 
 type AppProps = {
   getAuthToken?: () => Promise<string | null>;
-  accountSlot?: ReactNode;
+  accountImageUrl?: string;
+  onManageProfile?: () => void;
+  onSignOut?: () => Promise<unknown>;
   accountId?: string;
   accountEmail?: string;
   accountName?: string;
@@ -63,11 +63,12 @@ const RAIL_WIDTH_DEFAULT = 244;
 const RAIL_WIDTH_MIN = 220;
 const RAIL_WIDTH_MAX = 420;
 
-export function App({ getAuthToken, accountSlot, accountId, accountEmail, accountName, approverLabel }: AppProps = {}) {
+export function App({ getAuthToken, accountImageUrl, accountId, accountEmail, accountName, approverLabel, onManageProfile, onSignOut }: AppProps = {}) {
   return (
     <ToastProvider>
       <AppDataProvider getAuthToken={getAuthToken} approverLabel={approverLabel}>
-        <AppShell accountId={accountId} accountEmail={accountEmail} accountName={accountName || approverLabel} accountSlot={accountSlot} />
+        <AppShell accountId={accountId} accountEmail={accountEmail} accountName={accountName || approverLabel}
+          accountImageUrl={accountImageUrl} onManageProfile={onManageProfile} onSignOut={onSignOut} />
       </AppDataProvider>
     </ToastProvider>
   );
@@ -77,19 +78,33 @@ function AppShell({
   accountId,
   accountEmail,
   accountName,
-  accountSlot,
+  accountImageUrl,
+  onManageProfile,
+  onSignOut,
 }: {
   accountId?: string;
   accountEmail?: string;
   accountName?: string;
-  accountSlot?: ReactNode;
+  accountImageUrl?: string;
+  onManageProfile?: () => void;
+  onSignOut?: () => Promise<unknown>;
 }) {
   const navigationStorageKey = `scoutlead:last-view:${accountId || "local"}`;
   const workflowStorageKey = `scoutlead:last-workflow:${accountId || "local"}`;
+  const accountStorageKey = `scoutlead:account-section:${accountId || "local"}`;
   const [viewMode, setViewMode] = useState<AppViewMode>(() => readStoredAppView(navigationStorageKey));
   const [leadWorkflowView, setLeadWorkflowView] = useState<LeadWorkflowView>(() =>
     readStoredWorkflowView(workflowStorageKey),
   );
+  const [accountSection, setAccountSection] = useState<AccountSection>(() => {
+    if (viewMode === "integrations") return "integrations";
+    try {
+      const stored = localStorage.getItem(accountStorageKey);
+      return accountSections.find(({ id }) => id === stored)?.id ?? "products";
+    } catch {
+      return "products";
+    }
+  });
   const [leadListRequestId, setLeadListRequestId] = useState(0);
   const [isCreatingProduct, setIsCreatingProduct] = useState(false);
   const [renameAudience, setRenameAudience] = useState<Territory | null>(null);
@@ -127,9 +142,9 @@ function AppShell({
     productContacts,
     territoryApi,
     workspaceOverview,
+    workspaceLeadPage,
     territories,
     audienceFolders,
-    gmailConnectionStatus,
     createProductFromProfile,
     renameProfile,
     deleteProfile,
@@ -138,7 +153,8 @@ function AppShell({
     deleteAudienceFolder,
     updateProfile,
   } = useAppData();
-  const selectedProduct = products.find((product) => product.id === selectedProductId);
+  const activeProducts = products.filter((product) => !product.archived_at);
+  const selectedProduct = activeProducts.find((product) => product.id === selectedProductId);
   const isTraceRoute =
     routePath === "/trace" ||
     routePath === "/debug/trace" ||
@@ -150,10 +166,10 @@ function AppShell({
     selectedProfileId && selectedRun?.territory_id === selectedProfileId,
   );
   const activeScreen = resolveActiveScreen(viewMode, selectedRunExists || Boolean(selectedProfileId));
-  const resultsAccountLabel = accountEmail || accountName;
+  const accountSettingsOpen = activeScreen === "account" || activeScreen === "integrations";
   const recentProductContacts = productContacts.filter((contact) => isWithinLastSevenDays(contact.created_at));
   const activeProductContacts = productContacts.filter(isActiveLead);
-  const overviewCounts = workspaceOverview?.counts;
+  const overviewCounts = workspaceLeadPage?.counts;
   const workflowCounts: LeadWorkflowCounts = {
     inbox: overviewCounts?.leads ?? activeProductContacts.filter((contact) => (
       !contact.shortlisted_at
@@ -278,8 +294,23 @@ function AppShell({
     });
   };
 
-  const workspaceExportCount = workflowCounts.inbox + workflowCounts.shortlisted
-    + workflowCounts.contacted + workflowCounts.dismissed;
+  const openAccountSection = (section: AccountSection) => {
+    setAccountSection(section);
+    selectScreen("account");
+  };
+
+  const changeActiveProduct = (productId: string) => {
+    if (productId === selectedProductId) return;
+    setSelectedProductId(productId);
+    setSelectedProfileId("");
+    setSelectedDiscoveryRunId("");
+    if (activeScreen === "results") setViewMode("results");
+  };
+
+  const workspaceCounts = workspaceOverview?.counts;
+  const workspaceExportCount = workspaceCounts
+    ? workspaceCounts.leads + workspaceCounts.shortlisted + workspaceCounts.contacted + workspaceCounts.dismissed
+    : productContacts.length;
   const loadWorkspaceBusinessesForExport = useCallback(async () => {
     const [active, dismissed] = await Promise.all([
       territoryApi.getAllWorkspaceLeads({ view: "all" }),
@@ -300,9 +331,9 @@ function AppShell({
   }, []);
 
   useEffect(() => {
-    if (loading || products.length || localStorage.getItem(onboardingStorageKey) === "dismissed") return;
+    if (loading || products.length || accountSettingsOpen || localStorage.getItem(onboardingStorageKey) === "dismissed") return;
     setIsCreatingProduct(true);
-  }, [loading, onboardingStorageKey, products.length]);
+  }, [loading, onboardingStorageKey, products.length, accountSettingsOpen]);
 
   useEffect(() => {
     if (!profileBatch || profileBatch.audience.id !== selectedProfileId) return;
@@ -323,23 +354,24 @@ function AppShell({
   }, [leadWorkflowView, workflowStorageKey]);
 
   useEffect(() => {
+    writeStoredValue(accountStorageKey, accountSection);
+  }, [accountSection, accountStorageKey]);
+
+  useEffect(() => {
     writeStoredDimension("scoutlead:rail-width", railWidth);
   }, [railWidth]);
 
   const railStyle = {
     "--rail-width": `${railWidth}px`,
   } as CSSProperties;
-  const isGlobalResultsView = activeScreen === "results" && !isTraceRoute && (loading || products.length > 0)
+  const isGlobalResultsView = activeScreen === "results" && !isTraceRoute && (loading || activeProducts.length > 0)
     && !selectedProfileId && !selectedDiscoveryRunId;
-  const mobileAccountLabel = accountName || accountEmail;
-  const resultsAccountControl = (
-    <div className="account-identity results-account-control">
-      {resultsAccountLabel ? (
-        <span title={resultsAccountLabel}>{resultsAccountLabel}</span>
-      ) : null}
-      <AccountControl accountSlot={accountSlot} placement="desktop" />
-    </div>
-  );
+  const productControl = activeProducts.length ? (
+    <select className="active-product-select" aria-label="Active product" title={selectedProduct?.product_name}
+      value={selectedProduct?.id || ""} onChange={(event) => changeActiveProduct(event.target.value)}>
+      {activeProducts.map((product) => <option key={product.id} value={product.id}>{product.product_name}</option>)}
+    </select>
+  ) : null;
 
   return (
     <div className={mobileRailOpen ? "console rail-open" : "console"}>
@@ -356,10 +388,7 @@ function AppShell({
           <span className="brand-mark">S</span>
           <strong>ScoutLead</strong>
         </div>
-        <div className="account-identity mobile-account-control">
-          {mobileAccountLabel ? <span title={mobileAccountLabel}>{mobileAccountLabel}</span> : null}
-          <AccountControl accountSlot={accountSlot} placement="mobile" />
-        </div>
+        {productControl}
       </header>
 
       {mobileRailOpen ? (
@@ -469,18 +498,8 @@ function AppShell({
           </div>
         </nav>
 
-        <ProductManagementSection
-          activeScreen={activeScreen}
-          integrationCount={getEnabledIntegrationCount(
-            selectedProduct,
-            Boolean(gmailConnectionStatus?.sync_enabled && !gmailConnectionStatus?.sync_paused),
-          )}
-          hasProduct={Boolean(selectedProduct)}
-          hasBusinesses={workspaceExportCount > 0}
-          onExport={() => setExportDialogOpen(true)}
-          onIntegrations={() => selectScreen("integrations")}
-          onProductSettings={() => selectScreen("product")}
-        />
+        <AccountMenu imageUrl={accountImageUrl} name={accountName} email={accountEmail}
+          canExport={workspaceExportCount > 0} onExport={() => setExportDialogOpen(true)} onSelect={openAccountSection} />
         <ResizeHandle
           ariaLabel="Resize navigation width"
           axis="x"
@@ -494,12 +513,12 @@ function AppShell({
       </aside>
 
       <section
-        className={["product", "integrations"].includes(activeScreen) ? "main main-settings-screen" : "main"}
+        className={(activeScreen === "product" || accountSettingsOpen) ? "main main-settings-screen" : "main"}
       >
         {isGlobalResultsView ? (
           <header className="desktop-account-bar workflow-account-bar">
             <div className="workflow-toolbar-slot" ref={setWorkflowToolbarHost} />
-            {resultsAccountControl}
+            {productControl}
           </header>
         ) : activeScreen !== "results" ? (
           <header className={activeScreen === "product" ? "desktop-account-bar has-summary" : "desktop-account-bar"}>
@@ -517,12 +536,12 @@ function AppShell({
                 </nav>
               )
             ) : null}
-            {activeScreen === "integrations" || activeScreen === "product" ? (
+            {accountSettingsOpen || activeScreen === "product" ? (
               <div className="desktop-settings-context">
                 <nav aria-label="Page context" className="results-breadcrumb">
                   <span>Manage</span>
                   <span aria-hidden="true">/</span>
-                  <strong>{activeScreen === "integrations" ? "Integrations" : "Settings"}</strong>
+                  <strong>{accountSettingsOpen ? "Account settings" : "Product settings"}</strong>
                 </nav>
                 {activeScreen === "product" && selectedProduct ? (
                   <div className="desktop-settings-stats" aria-label="Account summary">
@@ -533,8 +552,7 @@ function AppShell({
                 ) : null}
               </div>
             ) : null}
-            {accountName ? <span title={accountName}>{accountName}</span> : null}
-            <AccountControl accountSlot={accountSlot} placement="desktop" />
+            {productControl}
           </header>
         ) : null}
         {loading && !isGlobalResultsView ? (
@@ -548,7 +566,12 @@ function AppShell({
         <main className="content">
           {isTraceRoute ? (
             <TraceDebugScreen onExit={returnToApp} />
-          ) : !products.length && activeScreen !== "product" && !isGlobalResultsView ? (
+          ) : accountSettingsOpen ? (
+            <AccountSettingsScreen section={accountSection} name={accountName} email={accountEmail}
+              onSelect={setAccountSection} onAddProduct={() => setIsCreatingProduct(true)}
+              onProductSettings={(id) => { changeActiveProduct(id); selectScreen("product"); }}
+              onManageProfile={onManageProfile} onSignOut={onSignOut} />
+          ) : !activeProducts.length && activeScreen !== "product" && !isGlobalResultsView ? (
             <FirstRunWorkspace
               onOpenDemo={() => window.open("/#lead-proof", "_blank", "noopener,noreferrer")}
               onSetUp={() => setIsCreatingProduct(true)}
@@ -560,11 +583,12 @@ function AppShell({
                 listRequestId: leadListRequestId,
                 view: leadWorkflowView,
                 onViewChange: setLeadWorkflowView,
-                accountControl: isGlobalResultsView ? undefined : resultsAccountControl,
+                accountControl: isGlobalResultsView ? undefined : productControl,
                 toolbarHost: isGlobalResultsView ? workflowToolbarHost : undefined,
               },
               {
                 defaultFolderId: newAudienceFolderId,
+                onAddOffer: () => setIsCreatingProduct(true),
                 onOpenAudience: (audienceId) => {
                   setLeadWorkflowView("inbox");
                   void selectProfile(audienceId)
@@ -862,93 +886,6 @@ function ResizeHandle({
       onPointerUp={stopDragging}
     />
   );
-}
-
-function AccountControl({ accountSlot, placement }: { accountSlot?: ReactNode; placement: "desktop" | "mobile" }) {
-  if (accountSlot) {
-    return <div className={placement === "mobile" ? "mobile-avatar-auth" : "top-avatar-auth"}>{accountSlot}</div>;
-  }
-
-  if (placement === "mobile") {
-    return (
-      <button aria-label="Account" className="mobile-icon-button mobile-avatar-button" type="button">
-        <User size={17} />
-      </button>
-    );
-  }
-
-  return (
-    <button className="top-avatar" type="button" aria-label="Account">
-      <User size={16} />
-    </button>
-  );
-}
-
-function ProductManagementSection({
-  activeScreen,
-  hasBusinesses,
-  hasProduct,
-  integrationCount,
-  onExport,
-  onIntegrations,
-  onProductSettings,
-}: {
-  activeScreen: Screen;
-  hasBusinesses: boolean;
-  hasProduct: boolean;
-  integrationCount: number;
-  onExport: () => void;
-  onIntegrations: () => void;
-  onProductSettings: () => void;
-}) {
-  return (
-    <section className="mng" aria-label="Management">
-      <p className="mng-label">Manage</p>
-      <button
-        className={manageItemClass(true, activeScreen === "product")}
-        aria-label="Settings"
-        title="Settings"
-        type="button"
-        onClick={onProductSettings}
-      >
-        <span className="mng-icon">
-          <Settings size={13} />
-        </span>
-        <span className="mng-label-text">Settings</span>
-      </button>
-      <button
-        className={manageItemClass(hasProduct, activeScreen === "integrations")}
-        disabled={!hasProduct}
-        aria-label="Integrations"
-        title="Integrations"
-        type="button"
-        onClick={onIntegrations}
-      >
-        <span className="mng-icon">
-          <Plug size={13} />
-        </span>
-        <span className="mng-label-text">Integrations</span>
-        {integrationCount > 0 ? <span className="mng-badge">{integrationCount} on</span> : null}
-      </button>
-      <button
-        className={hasBusinesses ? "mng-item" : "mng-item is-disabled"}
-        disabled={!hasBusinesses}
-        aria-label="Export workspace"
-        title="Export workspace"
-        type="button"
-        onClick={onExport}
-      >
-        <span className="mng-icon">
-          <Download size={13} />
-        </span>
-        <span className="mng-label-text">Export workspace</span>
-      </button>
-    </section>
-  );
-}
-
-function manageItemClass(enabled: boolean, active: boolean) {
-  return [enabled ? "mng-item" : "mng-item is-disabled", active ? "is-active" : ""].filter(Boolean).join(" ");
 }
 
 function resolveActiveScreen(
@@ -1273,6 +1210,7 @@ function readStoredAppView(key: string): AppViewMode {
     const value = localStorage.getItem(key);
     return value === "auto"
       || value === "audiences"
+      || value === "account"
       || value === "integrations"
       || value === "product"
       || value === "results"
@@ -1315,10 +1253,6 @@ function writeStoredDimension(key: string, value: number) {
   } catch {
     // Resizing remains available when browser storage is disabled.
   }
-}
-
-function getEnabledIntegrationCount(product: Product | undefined, gmailSyncActive: boolean) {
-  return Number(gmailSyncActive) + Number(Boolean(product?.webhook_enabled && product.webhook_url));
 }
 
 function isWithinLastSevenDays(value: string) {

@@ -1,4 +1,4 @@
-import { RedirectToSignIn, RedirectToSignUp, UserButton, useAuth, useUser } from "@clerk/react";
+import { RedirectToSignIn, RedirectToSignUp, UserButton, useAuth, useClerk, useUser } from "@clerk/react";
 import { useCallback, useEffect, useRef } from "react";
 import { AdminApp } from "../admin/AdminApp";
 import { App } from "../app/App";
@@ -23,6 +23,7 @@ export default function AuthenticatedApp() {
 function ClerkGate({ adminRoute, billingRoute }: { adminRoute: boolean; billingRoute: boolean }) {
   const { getToken, isLoaded, isSignedIn } = useAuth();
   const { user } = useUser();
+  const { openUserProfile, signOut } = useClerk();
   const getTokenRef = useRef(getToken);
   useEffect(() => {
     getTokenRef.current = getToken;
@@ -67,11 +68,13 @@ function ClerkGate({ adminRoute, billingRoute }: { adminRoute: boolean; billingR
   return (
     <App
       getAuthToken={getAuthToken}
-      accountSlot={accountSlot}
       accountId={user?.id}
+      accountImageUrl={user?.imageUrl}
       accountEmail={user?.primaryEmailAddress?.emailAddress || undefined}
       accountName={user?.fullName || user?.username || undefined}
       approverLabel={approverLabel}
+      onManageProfile={() => openUserProfile()}
+      onSignOut={() => signOut({ redirectUrl: "/" })}
     />
   );
 }

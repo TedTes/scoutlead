@@ -10,7 +10,7 @@ from email_connections.gmail_sync import enqueue_mailbox, link_mailbox_message
 from email_connections.repository import EmailConnectionRepository
 from email_connections.schemas import EmailProvider
 from products.repository import ProductRepository
-from shared.errors import NotFoundError, SoutleadError
+from shared.errors import NotFoundError, SoutleadError, ValidationError
 
 router = APIRouter(tags=["email-connections"])
 
@@ -35,57 +35,58 @@ def _scoped_service(
     )
 
 
-@router.get(
-    "/products/{product_id}/email/gmail/status",
-    response_model=GmailConnectionStatus,
-)
+@router.get("/workspace/email/gmail/status", response_model=GmailConnectionStatus)
+@router.get("/products/{product_id}/email/gmail/status", response_model=GmailConnectionStatus)
 def gmail_status(
-    product_id: str,
-    session: DbSession,
-    services: Annotated[AppServices, Depends(get_services)],
-    auth: CurrentAuth,
+    session: DbSession, services: Annotated[AppServices, Depends(get_services)],
+    auth: CurrentAuth, product_id: str | None = None,
 ):
-    ProductRepository(session, workspace_id=auth.workspace_id).get(product_id)
     return _scoped_service(session, services, auth).status(product_id)
 
 
-@router.get(
-    "/products/{product_id}/email/gmail/connect",
-    response_model=GmailAuthorizationUrl,
-)
+@router.get("/workspace/email/gmail/connect", response_model=GmailAuthorizationUrl)
+@router.get("/products/{product_id}/email/gmail/connect", response_model=GmailAuthorizationUrl)
 def gmail_connect(
-    product_id: str,
-    session: DbSession,
-    services: Annotated[AppServices, Depends(get_services)],
-    auth: CurrentAuth,
+    session: DbSession, services: Annotated[AppServices, Depends(get_services)],
+    auth: CurrentAuth, product_id: str | None = None,
 ):
-    ProductRepository(session, workspace_id=auth.workspace_id).get(product_id)
     return _scoped_service(session, services, auth).authorization_url(product_id)
 
 
+@router.post("/workspace/email/gmail/draft-connection", response_model=GmailAuthorizationUrl)
 @router.post("/products/{product_id}/email/gmail/draft-connection", response_model=GmailAuthorizationUrl)
 def gmail_drafts_connect(
-    product_id: str, session: DbSession, auth: CurrentAuth,
-    services: Annotated[AppServices, Depends(get_services)],
+    session: DbSession, auth: CurrentAuth, services: Annotated[AppServices, Depends(get_services)],
+    product_id: str | None = None,
 ):
     return _scoped_service(session, services, auth, EmailProvider.GMAIL_DRAFTS).authorization_url(product_id)
 
 
+@router.delete("/workspace/email/gmail/draft-connection", response_model=GmailConnectionStatus)
 @router.delete("/products/{product_id}/email/gmail/draft-connection", response_model=GmailConnectionStatus)
 def gmail_drafts_disconnect(
-    product_id: str, session: DbSession, auth: CurrentAuth,
-    services: Annotated[AppServices, Depends(get_services)],
+    session: DbSession, auth: CurrentAuth, services: Annotated[AppServices, Depends(get_services)],
+    product_id: str | None = None,
 ):
     return _scoped_service(session, services, auth, EmailProvider.GMAIL_DRAFTS).disconnect(product_id)
 
 
+def _active_mailbox(session: DbSession, auth: CurrentAuth, product_id: str | None):
+    workspace_id = auth.workspace_id
+    if product_id:
+        workspace_id = ProductRepository(session, workspace_id=workspace_id).get(product_id).workspace_id
+    if not workspace_id:
+        raise ValidationError("Sign in to manage Gmail for this workspace.")
+    connection = EmailConnectionRepository(session).get_active_for_workspace(workspace_id)
+    if connection is None:
+        raise NotFoundError("Connect Gmail to manage activity sync.")
+    return connection
+
+
+@router.post("/workspace/email/gmail/sync", status_code=202)
 @router.post("/products/{product_id}/email/gmail/sync", status_code=202)
-def gmail_sync_now(product_id: str, session: DbSession, auth: CurrentAuth):
-    product = ProductRepository(session, workspace_id=auth.workspace_id).get(product_id)
-    connection = EmailConnectionRepository(session).get_active_for_workspace(product.workspace_id)
-    if not connection:
-        raise NotFoundError("Connect Gmail to sync outreach.")
-    enqueue_mailbox(session, connection)
+def gmail_sync_now(session: DbSession, auth: CurrentAuth, product_id: str | None = None):
+    enqueue_mailbox(session, _active_mailbox(session, auth, product_id))
     return {"queued": True}
 
 
@@ -97,15 +98,13 @@ class GmailSyncSettings(BaseModel):
     paused: bool
 
 
+@router.put("/workspace/email/gmail/sync", response_model=GmailConnectionStatus)
 @router.put("/products/{product_id}/email/gmail/sync", response_model=GmailConnectionStatus)
 def gmail_sync_settings(
-    product_id: str, data: GmailSyncSettings, session: DbSession, auth: CurrentAuth,
-    services: Annotated[AppServices, Depends(get_services)],
+    data: GmailSyncSettings, session: DbSession, auth: CurrentAuth,
+    services: Annotated[AppServices, Depends(get_services)], product_id: str | None = None,
 ):
-    product = ProductRepository(session, workspace_id=auth.workspace_id).get(product_id)
-    connection = EmailConnectionRepository(session).get_active_for_workspace(product.workspace_id)
-    if not connection:
-        raise NotFoundError("Connect Gmail to change sync settings.")
+    connection = _active_mailbox(session, auth, product_id)
     connection = session.get(type(connection), connection.id, with_for_update=True, populate_existing=True)
     if not connection or connection.disconnected_at:
         raise NotFoundError("Connect Gmail to change sync settings.")
@@ -114,30 +113,23 @@ def gmail_sync_settings(
     return _scoped_service(session, services, auth).status(product_id)
 
 
+@router.post("/workspace/email/gmail/messages/{message_id}/link", response_model=GmailConnectionStatus)
 @router.post("/products/{product_id}/email/gmail/messages/{message_id}/link", response_model=GmailConnectionStatus)
 def gmail_link_message(
-    product_id: str, message_id: str, data: GmailMessageLink, session: DbSession, auth: CurrentAuth,
-    services: Annotated[AppServices, Depends(get_services)],
+    message_id: str, data: GmailMessageLink, session: DbSession, auth: CurrentAuth,
+    services: Annotated[AppServices, Depends(get_services)], product_id: str | None = None,
 ):
-    product = ProductRepository(session, workspace_id=auth.workspace_id).get(product_id)
-    connection = EmailConnectionRepository(session).get_active_for_workspace(product.workspace_id)
-    if not connection:
-        raise NotFoundError("Connect Gmail to link outreach.")
+    connection = _active_mailbox(session, auth, product_id)
     link_mailbox_message(session, services.settings, connection.id, message_id, data.lead_id)
     return _scoped_service(session, services, auth).status(product_id)
 
 
-@router.delete(
-    "/products/{product_id}/email/gmail",
-    response_model=GmailConnectionStatus,
-)
+@router.delete("/workspace/email/gmail", response_model=GmailConnectionStatus)
+@router.delete("/products/{product_id}/email/gmail", response_model=GmailConnectionStatus)
 def gmail_disconnect(
-    product_id: str,
-    session: DbSession,
-    services: Annotated[AppServices, Depends(get_services)],
-    auth: CurrentAuth,
+    session: DbSession, services: Annotated[AppServices, Depends(get_services)],
+    auth: CurrentAuth, product_id: str | None = None,
 ):
-    ProductRepository(session, workspace_id=auth.workspace_id).get(product_id)
     return _scoped_service(session, services, auth).disconnect(product_id)
 
 

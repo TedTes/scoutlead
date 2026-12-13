@@ -338,6 +338,8 @@ class MessageService:
     def send(self, message_id: str) -> MessageRead:
         message = MessageRead.model_validate(self.messages.get(message_id))
         product = ProductRead.model_validate(self.products.get(message.product_id))
+        if product.archived_at:
+            raise ConflictError("This product is archived.")
         lead = LeadRead.model_validate(self.leads.get(message.lead_id))
         campaign = self.campaigns.get(message.campaign_id)
 

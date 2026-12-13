@@ -6,11 +6,13 @@ from campaigns.repository import CampaignRepository
 from campaigns.schemas import CampaignCreate
 from db.session import create_database
 from leads.repository import LeadRepository
+from leads.workspace import WorkspaceLeadService
 from messages.repository import MessageRepository
 from messages.schemas import OutreachDraft
 from products.repository import ProductRepository
-from products.schemas import ProductCreate, QualificationCriterion
+from products.schemas import ProductCreate, ProductUpdate, QualificationCriterion
 from shared.errors import NotFoundError
+from shared.utils import utcnow
 
 
 def test_products_are_scoped_by_workspace_and_can_share_source_fingerprints() -> None:
@@ -32,6 +34,61 @@ def test_products_are_scoped_by_workspace_and_can_share_source_fingerprints() ->
         ]
         with pytest.raises(NotFoundError):
             ProductRepository(session, workspace_id="user:first").get(second.id)
+
+
+def test_duplicate_preserves_product_choices_and_archive_preserves_records() -> None:
+    with _session_factory()() as session:
+        products = ProductRepository(session, workspace_id="user:first")
+        product = products.create(_product("QuoteVan", "source:quotevan"))
+        products.update(product.id, ProductUpdate.model_validate({
+            "integration_preferences": {"gmail_drafts": False},
+            "webhook_url": "https://crm.example.com/webhook",
+            "webhook_enabled": True,
+        }))
+        duplicate = products.duplicate(product.id, "QuoteVan copy")
+        assert duplicate.id != product.id
+        assert duplicate.qualification_criteria == product.qualification_criteria
+        assert duplicate.integration_preferences["gmail_drafts"] is False
+        assert duplicate.source_fingerprint is None
+        assert duplicate.webhook_url is None and not duplicate.webhook_enabled
+        assert products.archive(product.id).archived_at
+        assert products.get(product.id).product_name == "QuoteVan"
+        assert duplicate.archived_at is None
+        with pytest.raises(NotFoundError):
+            ProductRepository(session, workspace_id="user:other").archive(product.id)
+
+
+def test_product_switcher_scopes_businesses_before_deduplication() -> None:
+    with _session_factory()() as session:
+        workspace = "user:first"
+        products = ProductRepository(session, workspace_id=workspace)
+        first = products.create(_product("QuoteVan", "source:quotevan"))
+        second = products.create(_product("LeadDesk", "source:leaddesk"))
+        campaigns = CampaignRepository(session, workspace_id=workspace)
+        leads = LeadRepository(session, workspace_id=workspace)
+
+        first_lead, second_lead = [
+            leads.create_from_search_result(
+                campaigns.create(CampaignCreate(product_id=product.id, name=product.product_name, max_leads=5)).id,
+                product.id,
+                {"title": "Painter Co", "url": "https://painter.example", "source": "seed"},
+            )
+            for product in (first, second)
+        ]
+        second_lead.business_id = first_lead.business_id
+        first_lead.last_contacted_at = utcnow()
+        second_lead.shortlisted_at = utcnow()
+        session.commit()
+
+        service = WorkspaceLeadService(session, workspace_id=workspace)
+        first_page = service.page(view="contacted", product_id=first.id)
+        second_page = service.page(view="shortlisted", product_id=second.id)
+        assert [item.id for item in first_page.items] == [first_lead.id]
+        assert [item.id for item in second_page.items] == [second_lead.id]
+        assert first_page.counts.shortlisted == second_page.counts.contacted == 0
+        assert WorkspaceLeadService(session, workspace_id="user:other").page(
+            view="shortlisted", product_id=second.id,
+        ).total == 0
 
 
 def test_campaign_lead_and_message_reads_are_scoped_by_product_workspace() -> None:

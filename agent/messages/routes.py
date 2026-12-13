@@ -6,6 +6,7 @@ from app.dependencies import AIControls, AppServices, CurrentAuth, CurrentWorksp
 from campaigns.repository import CampaignRepository
 from job_queue.schemas import QueueJobRead
 from job_queue.service import QueueService
+from leads.repository import LeadRepository
 from messages.repository import MessageRepository
 from messages.schemas import MessageApproval, MessageRead, MessageReplyMark, MessageUpdate
 from messages.service import MessageService
@@ -33,10 +34,11 @@ def create_lead_outreach_draft(
     control: AIControls,
     workspace_id: CurrentWorkspaceId,
 ):
+    product_id = LeadRepository(session, workspace_id=auth.workspace_id).get(lead_id).product_id
     return MessageService(
         session=session,
         email=services.email,
-        llm=control.client("outreach", workspace_id=workspace_id),
+        llm=control.client("outreach", workspace_id=workspace_id, product_id=product_id),
         workspace_id=auth.workspace_id,
     ).create_outreach_draft_for_lead(lead_id)
 

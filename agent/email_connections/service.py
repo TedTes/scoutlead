@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.config import Settings
+from db.models import WorkspaceModel
 from email_connections.crypto import TokenCipher
 from email_connections.gmail_sync import SYNC_SCOPE
 from email_connections.repository import EmailConnectionRepository
@@ -38,7 +39,7 @@ class GmailDraftConnectionStatus(BaseModel):
 
 
 class GmailConnectionStatus(BaseModel):
-    product_id: str
+    product_id: str | None = None
     workspace_id: str | None = None
     provider: EmailProvider = EmailProvider.GMAIL
     connected: bool
@@ -83,8 +84,8 @@ class GmailOAuthService:
         self.required_scope = DRAFT_SCOPE if self.is_draft_connection else SYNC_SCOPE
         self.allowed_scopes = DRAFT_GRANTED_SCOPES if self.is_draft_connection else GMAIL_GRANTED_SCOPES
 
-    def status(self, product_id: str) -> GmailConnectionStatus:
-        workspace_id = self._workspace_id_for_product(product_id)
+    def status(self, product_id: str | None = None) -> GmailConnectionStatus:
+        workspace_id = self._workspace_id_for_connection(product_id)
         connection = self.connections.get_active_for_workspace(workspace_id, EmailProvider.GMAIL)
         drafts = self._draft_status(workspace_id, connection.email_address if connection else None)
         if connection is None:
@@ -133,8 +134,8 @@ class GmailOAuthService:
             and (not self.is_draft_connection or self.client_id != self.settings.google_oauth_client_id)
         )
 
-    def authorization_url(self, product_id: str) -> GmailAuthorizationUrl:
-        workspace_id = self._workspace_id_for_product(product_id)
+    def authorization_url(self, product_id: str | None = None) -> GmailAuthorizationUrl:
+        workspace_id = self._workspace_id_for_connection(product_id)
         self._assert_oauth_configured()
         state = self._encode_state(
             {
@@ -166,12 +167,13 @@ class GmailOAuthService:
             raise ValidationError("Gmail OAuth state is invalid for this connection")
         product_id = str(payload.get("product_id") or "")
         workspace_id = str(payload.get("workspace_id") or "")
-        if not product_id:
-            raise ValidationError("Gmail OAuth state is missing a product id")
-        product = self.products.get(product_id)
-        workspace_id = workspace_id or product.workspace_id or ""
-        if not workspace_id or product.workspace_id != workspace_id:
-            raise ValidationError("Gmail OAuth state is invalid for this product")
+        if product_id:
+            product = self.products.get(product_id)
+            workspace_id = workspace_id or product.workspace_id or ""
+            if not workspace_id or product.workspace_id != workspace_id:
+                raise ValidationError("Gmail OAuth state is invalid for this product")
+        elif not workspace_id or self.session.get(WorkspaceModel, workspace_id) is None:
+            raise ValidationError("Gmail OAuth state is invalid for this workspace")
         self._assert_oauth_configured()
 
         token_payload = self._exchange_code(code)
@@ -228,18 +230,19 @@ class GmailOAuthService:
         )
         return EmailConnectionRead.model_validate(connection)
 
-    def disconnect(self, product_id: str) -> GmailConnectionStatus:
-        workspace_id = self._workspace_id_for_product(product_id)
+    def disconnect(self, product_id: str | None = None) -> GmailConnectionStatus:
+        workspace_id = self._workspace_id_for_connection(product_id)
         connection = self.connections.get_for_workspace(workspace_id, self.provider)
         if connection is not None and connection.disconnected_at is None:
             self.connections.disconnect(workspace_id=workspace_id, provider=self.provider)
         return self.status(product_id)
 
-    def _workspace_id_for_product(self, product_id: str) -> str:
-        product = self.products.get(product_id)
-        workspace_id = product.workspace_id or self.workspace_id
+    def _workspace_id_for_connection(self, product_id: str | None) -> str:
+        workspace_id = self.workspace_id
+        if product_id:
+            workspace_id = self.products.get(product_id).workspace_id or workspace_id
         if not workspace_id:
-            raise ValidationError("Product is not assigned to a workspace")
+            raise ValidationError("Sign in to manage Gmail for this workspace.")
         return workspace_id
 
     def _assert_oauth_configured(self) -> None:

@@ -18,6 +18,7 @@ from job_queue.schemas import JobType
 from outcomes.follow_ups import REPLYABLE, aware
 from outcomes.schemas import LeadOutcome, LeadOutcomeCreate, OutcomeChannel, OutcomeSource
 from outcomes.service import OutcomeService
+from products.integrations import integration_enabled
 from shared.errors import ConfigurationError, NotFoundError
 from shared.utils import utcnow
 
@@ -185,6 +186,8 @@ def _read(message: dict) -> dict:
 def _workspace_leads(session, workspace):
     return select(LeadModel).join(ProductModel, ProductModel.id == LeadModel.product_id).where(
         ProductModel.workspace_id == workspace,
+        ProductModel.archived_at.is_(None),
+        func.coalesce(ProductModel.integration_preferences["gmail_activity"].as_boolean(), True),
         or_(LeadModel.shortlisted_at.is_not(None), LeadModel.last_contacted_at.is_not(None)),
     )
 
@@ -241,6 +244,9 @@ def _match(session, workspace, mailbox, data):
 
 
 def _store(session, snapshot, lead, data, *, backfill=False):
+    product = session.get(ProductModel, lead.product_id, populate_existing=True)
+    if not product or not integration_enabled(product, "gmail_activity"):
+        return
     workspace = snapshot["workspace"]
     mailbox = snapshot["email"]
     event_key = f"gmail:{sha256(mailbox.encode()).hexdigest()[:24]}:{data['id']}"

@@ -27,7 +27,7 @@ import {
   Workflow,
   X,
 } from "lucide-react";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { ApiClient } from "../api/client";
@@ -178,7 +178,7 @@ export function ResultsScreen({
     profileBatch,
     productContacts,
     workspaceLeadPage,
-    loadWorkspaceLeads,
+    loadWorkspaceLeads: fetchWorkspaceLeadPage,
     productDiscoveryRuns,
     setSelectedDiscoveryRunId,
     deleteDiscoveryRuns,
@@ -206,6 +206,9 @@ export function ResultsScreen({
   const [detailPanelOpen, setDetailPanelOpen] = useState(false);
   const [outreachDraftDirty, setOutreachDraftDirty] = useState(false);
   const [leadSearch, setLeadSearch] = useState("");
+  const loadWorkspaceLeads = useCallback((
+    view: string, offset?: number, search?: string, filters?: ContactedFilters,
+  ) => fetchWorkspaceLeadPage(view, offset, search, filters, selectedProductId || undefined), [fetchWorkspaceLeadPage, selectedProductId]);
   const [contactedFilters, setContactedFilters] = useState<ContactedFilters>({});
   const [workspaceLeadsLoading, setWorkspaceLeadsLoading] = useState(true);
   const [workspaceLeadsError, setWorkspaceLeadsError] = useState("");
@@ -248,7 +251,7 @@ export function ResultsScreen({
     activeProfile && (isProfileAggregate || (!selectedDiscoveryRun && selectedProfileId)),
   );
   const isGlobalView = !selectedProfileId && !selectedDiscoveryRunId;
-  const workspaceLeadRequest = `${workflowView}\u0000${leadSearch}\u0000${listRequestId}\u0000${JSON.stringify(contactedFilters)}`;
+  const workspaceLeadRequest = `${workflowView}\u0000${selectedProductId}\u0000${leadSearch}\u0000${listRequestId}\u0000${JSON.stringify(contactedFilters)}`;
   const workspaceLeadsPending = isGlobalView
     && (workspaceLeadsLoading || loadedWorkspaceLeadRequest !== workspaceLeadRequest);
   const profileLeadsPending = Boolean(switchingProfileId);
@@ -1457,7 +1460,8 @@ function OutreachWorkspace({
   persistent?: boolean;
 }) {
   const { showToast } = useToast();
-  const { territoryApi, gmailConnectionStatus } = useAppData();
+  const { territoryApi, gmailConnectionStatus, products } = useAppData();
+  const integrations = products.find((product) => product.id === contact.product_id)?.integration_preferences;
   const leadId = contact.outreach_lead_id || contact.id;
   const [demo, setDemo] = useState<LeadDemo | null>(null);
   const [demoOpen, setDemoOpen] = useState(false);
@@ -1643,7 +1647,7 @@ function OutreachWorkspace({
   if (touchContacts.email) availableDraftChannels.push("email");
   if (contactPhone) availableDraftChannels.push("call");
   if (instagramHandle) availableDraftChannels.push("instagram");
-  const gmailDrafts = gmailConnectionStatus?.drafts;
+  const gmailDrafts = integrations?.gmail_drafts === false ? undefined : gmailConnectionStatus?.drafts;
   const emailDraft = generatedOutreach?.channels.email;
   const emailContentKey = JSON.stringify([
     outreachPackage?.id, gmailDrafts?.email_address, touchContacts.email, emailDraft?.subject, emailDraft?.body,
@@ -1783,7 +1787,8 @@ function OutreachWorkspace({
 
         {demoOpen && demo?.enabled ? createPortal(
           <Modal title="Demo" className="lead-demo-dialog" onClose={() => setDemoOpen(false)}>
-            <LeadDemoPanel api={territoryApi} leadId={leadId} demo={demo} onChange={setDemo} />
+            <LeadDemoPanel api={territoryApi} leadId={leadId} demo={demo} onChange={setDemo}
+              generationAllowed={integrations?.anthropic_drafts !== false} />
           </Modal>,
           document.body,
         ) : null}
@@ -1808,7 +1813,7 @@ function OutreachWorkspace({
               instagramHandle={instagramHandle} contactFormUrl={getContactUrl(contact)}
               demo={demo} drafts={generatedOutreach?.channels}
               onGenerateFollowUp={outreachPackage && generatedOutreach ? generateFollowUp : undefined}
-              businessJson={businessJsonPanel} headerMenuHost={headerMenuHost} />
+              businessJson={businessJsonPanel} headerMenuHost={headerMenuHost} smsEnabled={integrations?.sms !== false} />
           </div>
         ) : (
           <div className="outreach-tab-layout">
@@ -1908,7 +1913,7 @@ function OutreachWorkspace({
                     {activeGeneratedChannel === "email" && touchContacts.email && !gmailDraftConnected && gmailDrafts?.configured ? (
                       <em>{gmailDrafts.connected ? "Reconnect" : "Connect"} Gmail drafts in Integrations.</em>
                     ) : null}
-                    {channelCopy && activeGeneratedChannel === "sms" ? (
+                    {channelCopy && activeGeneratedChannel === "sms" && integrations?.sms !== false ? (
                       <SmsSendControl api={territoryApi} leadId={leadId} recipient={contactPhone} draft={channelCopy}
                         onSent={(status) => {
                           const confirmed = status === "sent" || status === "delivered";

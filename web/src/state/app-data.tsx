@@ -62,7 +62,7 @@ type AppDataContextValue = {
   setActiveSourceIds: (sourceIds: SourceRequestSource[]) => void;
   refreshAll: (options?: RefreshAllOptions) => Promise<void>;
   refreshWorkspaceOverview: () => Promise<WorkspaceAudienceOverview>;
-  loadWorkspaceLeads: (view: string, offset?: number, search?: string, contacted?: import("../types/domain").ContactedFilters) => Promise<WorkspaceLeadPage>;
+  loadWorkspaceLeads: (view: string, offset?: number, search?: string, contacted?: import("../types/domain").ContactedFilters, productId?: string) => Promise<WorkspaceLeadPage>;
   refreshSnapshot: (runId?: string) => Promise<void>;
   refreshProfileBatch: (profileId?: string) => Promise<ProfileBatch | null>;
   refreshGmailConnection: (productId?: string) => Promise<void>;
@@ -186,7 +186,7 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
     [apiBaseUrl, getAuthToken],
   );
 
-  const selectedProduct = products.find((product) => product.id === selectedProductIdState);
+  const selectedProduct = products.find((product) => product.id === selectedProductIdState && !product.archived_at);
   const productDiscoveryRuns = discoveryRuns.filter((run) => run.product_id === selectedProductIdState);
   const selectedDiscoveryRun = selectedDiscoveryRunIdState
     ? snapshot.run?.id === selectedDiscoveryRunIdState
@@ -199,6 +199,9 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
     (productId: string, nextRuns = discoveryRuns) => {
       localStorage.setItem("selectedProductId", productId);
       setSelectedProductIdState(productId);
+      leadPageRequest.current += 1;
+      setWorkspaceLeadPage(null);
+      setProductContacts([]);
 
       const firstProfile = territories.find((profile) => profile.product_id === productId);
       const nextProfileId = firstProfile?.id || "";
@@ -256,16 +259,17 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
     offset = 0,
     search = "",
     contacted?: import("../types/domain").ContactedFilters,
+    productId?: string,
   ) => {
     const request = ++leadPageRequest.current;
     const page = await api.getWorkspaceLeads({
-      view, limit: 25, offset, search, contacted, includeEvaluations: view === "inbox",
+      view, limit: 25, offset, search, contacted, productId, includeEvaluations: view === "inbox",
     });
     if (request !== leadPageRequest.current) return page;
-    latestLeadPage.current = page;
+    if (!productId) latestLeadPage.current = page;
     setWorkspaceLeadPage(page);
     setProductContacts(page.items);
-    setWorkspaceOverview((current) => current ? { ...current, counts: page.counts } : current);
+    if (!productId) setWorkspaceOverview((current) => current ? { ...current, counts: page.counts } : current);
     return page;
   }, [api]);
 
@@ -407,17 +411,12 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
 
   const refreshGmailConnection = useCallback(
     async (productId?: string) => {
-      const targetProductId = productId ?? localStorage.getItem("selectedProductId") ?? "";
-      if (!targetProductId) {
-        setGmailConnectionStatus(null);
-        return;
-      }
       try {
-        const status = await api.getGmailConnectionStatus(targetProductId);
+        const status = await api.getGmailConnectionStatus(productId);
         setGmailConnectionStatus(status);
       } catch {
         setGmailConnectionStatus({
-          product_id: targetProductId,
+          product_id: productId || null,
           provider: "gmail",
           connected: false,
           scopes: [],
@@ -457,12 +456,13 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
       const storedProductId = localStorage.getItem("selectedProductId") || "";
       const storedProfileId = localStorage.getItem("selectedProfileId") || "";
       const storedRunId = localStorage.getItem("selectedDiscoveryRunId") || "";
+      const activeProducts = nextProducts.filter((product) => !product.archived_at);
       const nextProductId =
-        (storedProductId && nextProducts.some((product) => product.id === storedProductId)
+        (storedProductId && activeProducts.some((product) => product.id === storedProductId)
           ? storedProductId
-          : nextProducts[0]?.id) || "";
+          : activeProducts[0]?.id) || "";
       setSelectedProductIdState(nextProductId);
-      if (nextProductId) localStorage.setItem("selectedProductId", nextProductId);
+      localStorage.setItem("selectedProductId", nextProductId);
 
       const productProfiles = nextTerritories.filter(
         (profile) => profile.product_id === nextProductId,
@@ -530,10 +530,9 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
     void refreshAll();
   }, [refreshAll]);
 
-  const gmailProductId = selectedProduct?.id;
   useEffect(() => {
-    void refreshGmailConnection(gmailProductId ?? "");
-  }, [refreshGmailConnection, gmailProductId]);
+    void refreshGmailConnection();
+  }, [refreshGmailConnection]);
 
   useEffect(() => {
     if (!selectedProductIdState) {

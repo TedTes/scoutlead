@@ -238,7 +238,7 @@ function ContactedDraftCard({ draft, onCopyError }: {
   );
 }
 
-export function ContactedOutreach({ api, lead, onChanged, demo, drafts, instagramHandle, contactFormUrl, onGenerateFollowUp, businessJson, headerMenuHost }: {
+export function ContactedOutreach({ api, lead, onChanged, demo, drafts, instagramHandle, contactFormUrl, onGenerateFollowUp, businessJson, headerMenuHost, smsEnabled = true }: {
   api: ApiClient;
   lead: DiscoveryResult;
   onChanged?: () => Promise<void>;
@@ -249,6 +249,7 @@ export function ContactedOutreach({ api, lead, onChanged, demo, drafts, instagra
   onGenerateFollowUp?: (channel: FollowUpDraftChannel) => Promise<void>;
   businessJson?: ReactNode;
   headerMenuHost: HTMLDivElement | null;
+  smsEnabled?: boolean;
 }) {
   const leadId = lead.outreach_lead_id || lead.id;
   const [data, setData] = useState<OutreachStatus | null>(null);
@@ -417,7 +418,7 @@ export function ContactedOutreach({ api, lead, onChanged, demo, drafts, instagra
               {(selectedChannel === "phone" || selectedChannel === "text") && lead.contact_phone
                 ? <a href={`${selectedChannel === "text" ? "sms" : "tel"}:${lead.contact_phone}`}>{formatPhone(lead.contact_phone)}</a> : null}
               <div className="contacted-actions">
-                {selectedChannel === "text" ? <SmsSendControl api={api} leadId={leadId} recipient={lead.contact_phone}
+                {selectedChannel === "text" && smsEnabled ? <SmsSendControl api={api} leadId={leadId} recipient={lead.contact_phone}
                   draft={drafts?.sms?.follow_up ?? undefined} onSent={(status) => {
                     setSmsNotice(smsStatusLabels[status]);
                     void update();

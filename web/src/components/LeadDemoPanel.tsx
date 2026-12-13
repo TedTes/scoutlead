@@ -4,12 +4,13 @@ import type { ApiClient } from "../api/client";
 import type { AnthropicConnection, DemoVisit, LeadDemo, VettingReview } from "../types/domain";
 
 export function LeadDemoPanel({
-  api, leadId, demo, onChange,
+  api, leadId, demo, onChange, generationAllowed = true,
 }: {
   api: ApiClient;
   leadId: string;
   demo: LeadDemo;
   onChange: (value: LeadDemo) => void;
+  generationAllowed?: boolean;
 }) {
   const [url, setUrl] = useState("");
   const [features, setFeatures] = useState("");
@@ -24,12 +25,13 @@ export function LeadDemoPanel({
   const connectedModel = connection?.models.find((option) => option.id === connection.model);
 
   useEffect(() => {
+    if (!generationAllowed) return;
     let current = true;
     void api.getAnthropicConnection()
       .then((next) => { if (current) setConnection(next); })
       .catch(() => { if (current) setError("Could not check your Anthropic connection."); });
     return () => { current = false; };
-  }, [api]);
+  }, [api, generationAllowed]);
 
   useEffect(() => {
     if (!running) return;
@@ -85,7 +87,7 @@ export function LeadDemoPanel({
       <section className="outreach-input-form lead-demo">
         <div className="lead-demo-body">
           <div className="lead-demo-actions">
-            {connection?.configured && connection.connected ? (
+            {generationAllowed && connection?.configured && connection.connected ? (
               <>
                 <button type="button" disabled={busy || running} onClick={() => void run(() => api.requestDemoDraft(leadId))}>
                   {demo.draft ? "Generate another draft" : "Generate demo draft"}
@@ -95,6 +97,7 @@ export function LeadDemoPanel({
             ) : null}
             {connection?.configured && !connection.connected ? <p>Connect your Anthropic API key in Settings to generate a demo draft.</p> : null}
             {connection && !connection.configured ? <p>The Anthropic connection is unavailable.</p> : null}
+            {!generationAllowed ? <p>Anthropic demo drafts are turned off for this product.</p> : null}
           </div>
           {running ? <p role="status"><RotateCw className="spin" size={14} />{demo.generation_status === "queued" ? "Demo draft queued" : "Generating demo draft…"}</p> : null}
           {demo.generation_status === "failed" ? <p role="alert">{demo.error || "The demo draft could not be generated. Try again."}</p> : null}

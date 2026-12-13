@@ -174,8 +174,9 @@ class WorkspaceLeadService:
         include_evaluations: bool = False,
         sort: WorkspaceLeadSort = "recent",
         website: WorkspaceLeadWebsiteFilter = "all",
+        product_id: str | None = None,
     ) -> WorkspaceLeadPage:
-        canonical = self._visible_candidates()
+        canonical = self._visible_candidates(product_id=product_id)
         filtered = self._filter(canonical, view, search)
         today = utcnow().astimezone(OUTREACH_ZONE).date()
         def is_due(item: _Candidate) -> bool:
@@ -381,8 +382,8 @@ class WorkspaceLeadService:
                 ranked.add(item.model_id)
         return ranked
 
-    def _visible_candidates(self) -> list[_Candidate]:
-        canonical = self._canonical_candidates()
+    def _visible_candidates(self, *, product_id: str | None = None) -> list[_Candidate]:
+        canonical = self._canonical_candidates(product_id=product_id)
         reviewable = set(self.session.scalars(reviewable_business_ids(self.workspace_id)))
         return [
             item for item in canonical
@@ -539,9 +540,11 @@ class WorkspaceLeadService:
             )
         return items
 
-    def _canonical_candidates(self, candidates: list[_Candidate] | None = None) -> list[_Candidate]:
+    def _canonical_candidates(
+        self, candidates: list[_Candidate] | None = None, *, product_id: str | None = None,
+    ) -> list[_Candidate]:
         if candidates is None:
-            candidates = [*self._audience_candidates(), *self._legacy_candidates()]
+            candidates = [*self._audience_candidates(product_id), *self._legacy_candidates(product_id)]
         canonical: dict[str, _Candidate] = {}
         for candidate in candidates:
             current = canonical.get(candidate.key)
@@ -583,7 +586,7 @@ class WorkspaceLeadService:
             )
         return list(canonical.values())
 
-    def _audience_candidates(self) -> list[_Candidate]:
+    def _audience_candidates(self, product_id: str | None = None) -> list[_Candidate]:
         selected = self.session.execute(
             select(
                 AudienceResultModel.id,
@@ -613,6 +616,7 @@ class WorkspaceLeadService:
             .where(
                 TerritoryModel.workspace_id == self.workspace_id,
                 TerritoryModel.status != "archived",
+                TerritoryModel.product_id == product_id if product_id is not None else True,
                 or_(AudienceResultModel.rank_position >= 1, AudienceResultModel.outreach_lead_id.is_not(None)),
             )
         ).all()
@@ -652,7 +656,7 @@ class WorkspaceLeadService:
             )
         return candidates
 
-    def _legacy_candidates(self) -> list[_Candidate]:
+    def _legacy_candidates(self, product_id: str | None = None) -> list[_Candidate]:
         leads = self.session.execute(
             select(
                 LeadModel.id,
@@ -675,7 +679,10 @@ class WorkspaceLeadService:
                 LeadModel.updated_at,
             )
             .join(ProductModel, ProductModel.id == LeadModel.product_id)
-            .where(ProductModel.workspace_id == self.workspace_id)
+            .where(
+                ProductModel.workspace_id == self.workspace_id,
+                LeadModel.product_id == product_id if product_id is not None else True,
+            )
         ).all()
         linked_results = {}
         lead_ids = [lead.id for lead in leads]

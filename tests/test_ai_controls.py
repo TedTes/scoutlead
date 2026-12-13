@@ -10,12 +10,12 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
 from agents.llm import AnthropicStructuredLLMClient, OpenAIStructuredLLMClient
-from ai_controls.service import AIBudgetError, AIControl, AISettingsUpdate, WorkspaceAIModelsUpdate
+from ai_controls.service import AIBudgetError, AIControl, AISettingsUpdate, WorkspaceAIModelsUpdate, WorkspaceSpendingLimits
 from app.config import Settings
 from app.dependencies import get_ai_control, get_auth_context
 from auth.context import AuthContext
-from db.models import AISettingsModel, AIUsageModel, UserModel, WorkspaceModel
-from shared.errors import ValidationError
+from db.models import AISettingsModel, AIUsageModel, ProductModel, UserModel, WorkspaceModel
+from shared.errors import NotFoundError, ValidationError
 from workspaces.routes import router as workspace_router
 
 
@@ -26,7 +26,7 @@ class Result(BaseModel):
 @pytest.fixture
 def control(tmp_path):
     engine = create_engine(f"sqlite:///{tmp_path / 'ai.db'}")
-    tables = [AISettingsModel, AIUsageModel, UserModel, WorkspaceModel]
+    tables = [AISettingsModel, AIUsageModel, UserModel, WorkspaceModel, ProductModel]
     AISettingsModel.metadata.create_all(engine, tables=[model.__table__ for model in tables])
     yield AIControl(
         Settings(_env_file=None, anthropic_api_key="test", openai_api_key="test", llm_max_attempts=2),
@@ -89,6 +89,35 @@ def test_signed_in_workspace_can_change_its_models_only(control):
     assert control.client("outreach", workspace_id="second").model == "claude-sonnet-5-5"
     control.save_workspace("first", WorkspaceAIModelsUpdate(models={"outreach": None}))
     assert control.client("outreach", workspace_id="first").model == "claude-sonnet-5-5"
+
+
+
+def test_workspace_usage_records_product_and_enforces_owner_limit(control, monkeypatch):
+    with control.sessions.begin() as session:
+        session.add_all([
+            UserModel(id="owner", clerk_user_id="owner"),
+            UserModel(id="other", clerk_user_id="other"),
+            WorkspaceModel(id="first", name="First", owner_user_id="owner"),
+            WorkspaceModel(id="second", name="Second", owner_user_id="other"),
+        ])
+    monkeypatch.setattr("agents.llm.httpx.post", lambda *args, **kwargs: response(
+        content=[{"type": "tool_use", "name": "return_structured_output", "input": {"value": "ok"}}],
+        usage={"input_tokens": 10, "output_tokens": 2},
+    ))
+    client = control.client("outreach", workspace_id="first", product_id="product-1")
+    assert generate(client).value == "ok"
+    assert generate(control.client("vetting", workspace_id="second")).value == "ok"
+    usage = control.workspace_usage("first", "owner")
+    assert usage["daily_used_micros"] == usage["monthly_used_micros"] == 60
+    assert usage["products"][0]["product_id"] == "product-1"
+    assert usage["products"][0]["calls"] == 1
+    with pytest.raises(NotFoundError):
+        control.workspace_usage("first", "other")
+    control.save_workspace_limits("first", "owner", WorkspaceSpendingLimits(daily_limit_micros=0))
+    with pytest.raises(AIBudgetError, match="workspace's daily"):
+        generate(client)
+    assert generate(control.client("outreach", workspace_id="second")).value == "ok"
+
 
 
 def test_anthropic_native_output_and_spend_settlement(control, monkeypatch):

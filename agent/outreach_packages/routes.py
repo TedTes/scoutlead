@@ -1,8 +1,10 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, status
+from sqlalchemy import select
 
 from app.dependencies import AIControls, AppServices, CurrentAuth, CurrentWorkspaceId, DbSession, get_services
+from db.models import AudienceResultModel, MessageModel, ProductModel, TerritoryModel
 from email_connections.gmail_drafts import GmailSavedDraft, create_gmail_draft
 from outreach_packages.schemas import (
     OutreachAnalyticsRead,
@@ -101,7 +103,10 @@ def generate_for_result(
     workspace_id: CurrentWorkspaceId,
     data: OutreachGenerateRequest | None = None,
 ):
-    llm = control.client("outreach", workspace_id=workspace_id)
+    product_id = session.scalar(select(TerritoryModel.product_id).join(
+        AudienceResultModel, AudienceResultModel.audience_id == TerritoryModel.id,
+    ).where(AudienceResultModel.id == result_id, TerritoryModel.workspace_id == workspace_id))
+    llm = control.client("outreach", workspace_id=workspace_id, product_id=product_id)
     return OutreachPackageService(session, workspace_id=auth.workspace_id, llm=llm).generate(
         result_id, data or OutreachGenerateRequest(),
     )
@@ -140,7 +145,10 @@ def generate_follow_up(
     package_id: str, data: OutreachFollowUpRequest, session: DbSession,
     control: AIControls, workspace_id: CurrentWorkspaceId,
 ):
-    llm = control.client("outreach", workspace_id=workspace_id)
+    product_id = session.scalar(select(MessageModel.product_id).join(
+        ProductModel, ProductModel.id == MessageModel.product_id,
+    ).where(MessageModel.id == package_id, ProductModel.workspace_id == workspace_id))
+    llm = control.client("outreach", workspace_id=workspace_id, product_id=product_id)
     return OutreachPackageService(session, workspace_id=workspace_id, llm=llm).generate_follow_up(
         package_id, data.channel,
     )
