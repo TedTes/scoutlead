@@ -1,43 +1,37 @@
-import { useState } from "react";
+import { Boxes, CreditCard, Download, Plug, Sparkles } from "lucide-react";
 import { BillingPlan } from "../billing/BillingScreen";
-import { accountSections, type AccountSection } from "../components/AccountMenu";
 import { WorkspaceAIModelSettings } from "../components/WorkspaceAIModelSettings";
 import { useAppData } from "../state/app-data";
 import { IntegrationsScreen } from "./IntegrationsScreen";
 import { ManageProductsScreen } from "./ManageProductsScreen";
 import { WorkspaceUsage } from "./WorkspaceUsage";
 
+export const settingsSections = [
+  { id: "products", label: "Manage products", icon: Boxes },
+  { id: "integrations", label: "Integrations", icon: Plug },
+  { id: "models", label: "AI models", icon: Sparkles },
+  { id: "billing", label: "Billing and usage", icon: CreditCard },
+  { id: "export", label: "Export workspace", icon: Download },
+] as const;
+
+export type SettingsSection = typeof settingsSections[number]["id"];
+
 export function AccountSettingsScreen({
-  section, name, email, onSelect, onAddProduct, onProductSettings, onManageProfile, onSignOut,
+  section, onSelect, onAddProduct, onProductSettings, onExport, canExport,
 }: {
-  section: AccountSection;
-  name?: string;
-  email?: string;
-  onSelect: (section: AccountSection) => void;
+  section: SettingsSection;
+  onSelect: (section: SettingsSection) => void;
   onAddProduct: () => void;
   onProductSettings: (productId: string) => void;
-  onManageProfile?: () => void;
-  onSignOut?: () => Promise<unknown>;
+  onExport: () => void;
+  canExport: boolean;
 }) {
   const { territoryApi } = useAppData();
-  const [signingOut, setSigningOut] = useState(false);
-  const [error, setError] = useState("");
-
-  const signOut = async () => {
-    setSigningOut(true);
-    setError("");
-    try {
-      await onSignOut?.();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not sign out.");
-      setSigningOut(false);
-    }
-  };
 
   return (
     <section className="account-settings-layout">
-      <nav className="account-settings-nav" aria-label="Account settings">
-        {accountSections.map(({ id, label, icon: Icon }) => (
+      <nav className="account-settings-nav" aria-label="Settings sections">
+        {settingsSections.map(({ id, label, icon: Icon }) => (
           <button type="button" key={id} aria-current={section === id ? "page" : undefined}
             onClick={() => onSelect(id)}>
             <Icon size={16} aria-hidden="true" /> {label}
@@ -47,7 +41,7 @@ export function AccountSettingsScreen({
       <div className="account-settings-content">
         {section === "products" ? <ManageProductsScreen onAdd={onAddProduct} onSettings={onProductSettings} /> : null}
         {section === "integrations" ? <><h1>Integrations</h1><IntegrationsScreen /></> : null}
-        {section === "models" ? <><h1>AI models</h1><WorkspaceAIModelSettings api={territoryApi} showHeading={false} /></> : null}
+        {section === "models" ? <><h1>AI models</h1><WorkspaceAIModelSettings api={territoryApi} /></> : null}
         {section === "billing" ? (
           <>
             <h1>Billing and usage</h1>
@@ -55,19 +49,16 @@ export function AccountSettingsScreen({
             <WorkspaceUsage api={territoryApi} />
           </>
         ) : null}
-        {section === "account" ? (
+        {section === "export" ? (
           <>
-            <h1>Account</h1>
-            <dl className="account-profile">
-              {name ? <div><dt>Name</dt><dd>{name}</dd></div> : null}
-              <div><dt>Sign-in email</dt><dd>{email || "Local session"}</dd></div>
-            </dl>
-            <div className="account-product-actions">
-              {onManageProfile ? <button className="secondary" type="button" onClick={onManageProfile}>Manage profile</button> : null}
-              {onSignOut ? <button className="secondary" type="button" disabled={signingOut}
-                onClick={() => void signOut()}>{signingOut ? "Signing out…" : "Sign out"}</button> : null}
+            <h1>Export workspace</h1>
+            <div className="account-export">
+              <p>Download leads across all products, including shortlisted, contacted, and dismissed businesses.</p>
+              <button className="runbtn" type="button" disabled={!canExport} onClick={onExport}>
+                <Download size={15} aria-hidden="true" /> Export workspace
+              </button>
+              {!canExport ? <small>No businesses to export yet.</small> : null}
             </div>
-            {error ? <p role="alert">{error}</p> : null}
           </>
         ) : null}
       </div>

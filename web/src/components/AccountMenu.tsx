@@ -1,43 +1,38 @@
-import { Boxes, ChevronDown, CreditCard, Download, Plug, Sparkles, User } from "lucide-react";
+import { ChevronDown, CircleHelp, LogOut, Settings, User } from "lucide-react";
 import { useRef } from "react";
 
-export const accountSections = [
-  { id: "products", label: "Manage products", icon: Boxes },
-  { id: "integrations", label: "Integrations", icon: Plug },
-  { id: "models", label: "AI models", icon: Sparkles },
-  { id: "billing", label: "Billing and usage", icon: CreditCard },
-  { id: "account", label: "Account", icon: User },
-] as const;
-
-export type AccountSection = typeof accountSections[number]["id"];
-
-export function AccountMenu({ imageUrl, name, email, canExport, onSelect, onExport }: {
+export function AccountMenu({ imageUrl, name, email, onSettings, onProfile, onSignOut }: {
   imageUrl?: string;
   name?: string;
   email?: string;
-  canExport: boolean;
-  onSelect: (section: AccountSection) => void;
-  onExport: () => void;
+  onSettings: () => void;
+  onProfile: () => void;
+  onSignOut?: () => void;
 }) {
   const menu = useRef<HTMLDetailsElement>(null);
-  const close = () => {
+  const help = useRef<HTMLDetailsElement>(null);
+  const close = (restoreFocus: boolean) => {
     if (!menu.current) return;
     menu.current.open = false;
-    menu.current.querySelector("summary")?.focus();
+    if (help.current) help.current.open = false;
+    if (restoreFocus) menu.current.querySelector("summary")?.focus();
   };
-  const items = accountSections.map(({ id, label, icon: Icon }) => (
-    <button key={id} type="button" onClick={() => { close(); onSelect(id); }}>
-      <Icon size={15} aria-hidden="true" /> {label}
-    </button>
-  ));
 
   return (
     <details className="rail-account-menu" ref={menu}
       onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+        if (!event.currentTarget.contains(event.relatedTarget)) close(false);
       }}
+      onToggle={(event) => { if (!event.currentTarget.open && help.current) help.current.open = false; }}
       onKeyDown={(event) => {
-        if (event.key === "Escape" && event.currentTarget.open) { event.stopPropagation(); close(); }
+        if (event.key !== "Escape" || !event.currentTarget.open) return;
+        event.stopPropagation();
+        if (help.current?.open && help.current.contains(event.target as Node)) {
+          help.current.open = false;
+          help.current.querySelector("summary")?.focus();
+        } else {
+          close(true);
+        }
       }}>
       <summary aria-label="Account menu">
         <span className="rail-account-avatar">
@@ -47,11 +42,26 @@ export function AccountMenu({ imageUrl, name, email, canExport, onSelect, onExpo
         <ChevronDown size={14} aria-hidden="true" />
       </summary>
       <div className="rail-account-popover">
-        {items.slice(0, 3)}
-        <button type="button" disabled={!canExport} onClick={() => { close(); onExport(); }}>
-          <Download size={15} aria-hidden="true" /> Export workspace
+        <button type="button" onClick={() => { close(true); onSettings(); }}>
+          <Settings size={15} aria-hidden="true" /> Settings
         </button>
-        {items.slice(3)}
+        <button type="button" onClick={() => { close(true); onProfile(); }}>
+          <User size={15} aria-hidden="true" /> Profile
+        </button>
+        <details className="rail-account-help" ref={help}>
+          <summary>
+            <CircleHelp size={15} aria-hidden="true" /> Help
+            <ChevronDown className="rail-account-help-chevron" size={13} aria-hidden="true" />
+          </summary>
+          <div className="rail-account-help-links">
+            <a href="/privacy.html" target="_blank" rel="noreferrer" onClick={() => close(true)}>Privacy Policy</a>
+            <a href="/terms.html" target="_blank" rel="noreferrer" onClick={() => close(true)}>Terms of Service</a>
+          </div>
+        </details>
+        <button className="rail-account-sign-out" type="button" disabled={!onSignOut}
+          onClick={() => { close(true); onSignOut?.(); }}>
+          <LogOut size={15} aria-hidden="true" /> Sign out
+        </button>
       </div>
     </details>
   );

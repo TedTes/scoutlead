@@ -1,4 +1,3 @@
-import { Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { ApiClient } from "../api/client";
 import type { AIWorkflow, WorkspaceAIModels } from "../types/domain";
@@ -8,7 +7,7 @@ const workflows: { id: AIWorkflow; label: string }[] = [
   { id: "outreach", label: "Outreach drafts" },
 ];
 
-export function WorkspaceAIModelSettings({ api, showHeading = true }: { api: ApiClient; showHeading?: boolean }) {
+export function WorkspaceAIModelSettings({ api }: { api: ApiClient }) {
   const [settings, setSettings] = useState<WorkspaceAIModels | null>(null);
   const [models, setModels] = useState<WorkspaceAIModels["models"]>({});
   const [saving, setSaving] = useState(false);
@@ -46,20 +45,12 @@ export function WorkspaceAIModelSettings({ api, showHeading = true }: { api: Api
   };
 
   return (
-    <section className={showHeading ? "product-profile-section" : "account-model-settings"}
-      aria-labelledby={showHeading ? "workspace-ai-models" : undefined}>
-      {showHeading ? <header className="product-profile-section-heading">
-        <Sparkles size={14} aria-hidden="true" />
-        <div>
-          <h2 id="workspace-ai-models">AI models</h2>
-          <p>Choose a model for each workflow. Workspace choices follow ScoutLead’s spending limits.</p>
-        </div>
-      </header> : null}
-      <div className="product-profile-section-fields">
-        {error && <p className="outreach-generation-error" role="alert">{error}</p>}
-        {!settings && !error && <p role="status">Loading models…</p>}
-        {settings && (
-          <form className="workspace-ai-models-form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+    <div className="account-model-settings">
+      {error && <p className="outreach-generation-error" role="alert">{error}</p>}
+      {!settings && !error && <p role="status">Loading models…</p>}
+      {settings && (
+        <form className="workspace-ai-models-form" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+          <div className="account-model-fields">
             {workflows.map(({ id, label }) => {
               const defaultModel = settings.default_models[id];
               const defaultLabel = settings.options.find((option) => option.id === defaultModel)?.label || defaultModel;
@@ -84,13 +75,13 @@ export function WorkspaceAIModelSettings({ api, showHeading = true }: { api: Api
                 </label>
               );
             })}
-            <div className="workspace-ai-models-actions">
-              <button className="runbtn" type="submit" disabled={!changed || saving}>{saving ? "Saving…" : "Save models"}</button>
-              {saved && <small role="status">Saved</small>}
-            </div>
-          </form>
-        )}
-      </div>
-    </section>
+          </div>
+          <div className="workspace-ai-models-actions">
+            <button className="runbtn" type="submit" disabled={!changed || saving}>{saving ? "Saving…" : "Save models"}</button>
+            {saved && <small role="status">Saved</small>}
+          </div>
+        </form>
+      )}
+    </div>
   );
 }

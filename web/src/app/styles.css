@@ -7593,7 +7593,7 @@ a {
   z-index: 4;
 }
 
-.rail-account-menu summary {
+.rail-account-menu > summary {
   align-items: center;
   border-radius: 8px;
   cursor: pointer;
@@ -7604,7 +7604,7 @@ a {
 }
 
 .rail-account-menu summary::-webkit-details-marker { display: none; }
-.rail-account-menu summary:hover { background: var(--panel-muted); }
+.rail-account-menu > summary:hover { background: var(--panel-muted); }
 
 .rail-account-avatar {
   align-items: center;
@@ -7642,6 +7642,8 @@ a {
 }
 
 .rail-account-popover button,
+.rail-account-help > summary,
+.rail-account-help-links a,
 .account-settings-nav button {
   align-items: center;
   background: transparent;
@@ -7657,10 +7659,37 @@ a {
   white-space: nowrap;
 }
 
+.rail-account-popover button,
+.rail-account-help > summary,
+.rail-account-help-links a {
+  cursor: pointer;
+  width: 100%;
+}
+
 .rail-account-popover button:hover:not(:disabled),
-.account-settings-nav button:hover,
-.account-settings-nav button[aria-current="page"] {
+.rail-account-help > summary:hover,
+.rail-account-help-links a:hover,
+.account-settings-nav button:hover {
   background: var(--panel-muted);
+}
+
+.rail-account-help > summary { list-style: none; }
+.rail-account-help-chevron { margin-left: auto; }
+.rail-account-help[open] .rail-account-help-chevron { transform: rotate(180deg); }
+
+.rail-account-help-links a {
+  color: var(--muted);
+  min-height: 32px;
+  padding-inline-start: 32px;
+  text-decoration: none;
+}
+
+.rail-account-popover .rail-account-sign-out {
+  border-top: 1px solid var(--line);
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+  color: var(--red);
+  margin-top: 4px;
 }
 
 .active-product-select {
@@ -7678,21 +7707,68 @@ a {
 }
 
 .account-settings-layout {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
   display: grid;
-  gap: 24px;
-  grid-template-columns: 165px minmax(0, 1fr);
-  margin: 0 auto;
-  max-width: 1180px;
-  padding: 24px;
+  grid-template-columns: 190px minmax(0, 1fr);
+  margin: 24px auto;
+  width: min(calc(100% - 40px), 1080px);
 }
 
-.account-settings-nav { align-content: start; display: grid; gap: 4px; }
-.account-settings-nav button[aria-current="page"] { font-weight: 700; }
-.account-settings-content { min-width: 0; }
-.account-settings-content h1 { font-size: 21px; margin: 0 0 16px; }
+.account-settings-nav {
+  align-content: start;
+  background: var(--panel-soft);
+  border-inline-end: 1px solid var(--line);
+  border-radius: 11px 0 0 11px;
+  display: grid;
+  gap: 4px;
+  padding: 13px 10px;
+}
+
+.account-settings-nav button { cursor: pointer; min-height: 38px; }
+.account-settings-nav button svg { color: var(--muted); flex: none; }
+
+.account-settings-nav button[aria-current="page"] {
+  background: var(--green-bg);
+  color: #087a49;
+  font-weight: 700;
+}
+
+.account-settings-nav button[aria-current="page"] svg { color: inherit; }
+.account-settings-content { min-width: 0; padding: clamp(16px, 3vw, 28px); }
+.account-settings-content h1 { font-size: 22px; margin: 0 0 18px; }
 .account-settings-content .integrations-page { min-height: auto; padding: 0; }
 .account-settings-content .integrations-wrap { max-width: none; }
 .account-settings-content .landing-pricing-card { max-width: 560px; }
+
+.account-export p { color: var(--muted); margin: 0 0 14px; }
+.account-export .runbtn { align-items: center; display: inline-flex; gap: 7px; }
+.account-export small { color: var(--muted); display: block; margin-top: 8px; }
+
+.account-model-settings { max-width: 660px; }
+
+.account-model-settings .workspace-ai-models-form {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  overflow: hidden;
+}
+
+.account-model-settings .account-model-fields > .product-settings-field {
+  margin: 0;
+  padding: 15px 18px;
+}
+
+.account-model-fields > .product-settings-field + .product-settings-field {
+  border-top: 1px solid var(--line);
+}
+
+.account-model-settings .workspace-ai-models-actions {
+  background: var(--panel-soft);
+  border-top: 1px solid var(--line);
+  min-height: 54px;
+  padding: 9px 18px;
+}
 
 .account-page-heading {
   align-items: flex-start;
@@ -7745,8 +7821,15 @@ a {
 .workspace-usage-table th, .workspace-usage-table td { border-bottom: 1px solid var(--line); padding: 8px 4px; text-align: left; }
 
 @media (max-width: 900px) {
-  .account-settings-layout { gap: 14px; grid-template-columns: minmax(0, 1fr); padding: 14px; }
-  .account-settings-nav { display: flex; overflow-x: auto; padding-bottom: 4px; }
+  .account-settings-layout { grid-template-columns: minmax(0, 1fr); margin: 12px auto; width: calc(100% - 24px); }
+  .account-settings-nav {
+    border-bottom: 1px solid var(--line);
+    border-inline-end: 0;
+    border-radius: 11px 11px 0 0;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 8px;
+  }
+  .account-settings-nav button { white-space: normal; }
   .mobile-topbar .active-product-select { margin-left: auto; max-width: 52vw; }
   .workflow-account-bar .active-product-select,
   .results-controlbar .active-product-select { display: none; }

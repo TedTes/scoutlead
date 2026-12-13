@@ -30,9 +30,9 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { AccountMenu, accountSections, type AccountSection } from "../components/AccountMenu";
+import { AccountMenu } from "../components/AccountMenu";
 import { renderScreen } from "../routes/screen-router";
-import { AccountSettingsScreen } from "../screens/AccountSettingsScreen";
+import { AccountSettingsScreen, settingsSections, type SettingsSection } from "../screens/AccountSettingsScreen";
 import { TraceDebugScreen } from "../screens/TraceDebugScreen";
 import { ExportBusinessesDialog, Modal, ToastProvider, useToast } from "../shared-ui";
 import { AppDataProvider, isActiveLead, useAppData } from "../state/app-data";
@@ -96,11 +96,11 @@ function AppShell({
   const [leadWorkflowView, setLeadWorkflowView] = useState<LeadWorkflowView>(() =>
     readStoredWorkflowView(workflowStorageKey),
   );
-  const [accountSection, setAccountSection] = useState<AccountSection>(() => {
+  const [accountSection, setAccountSection] = useState<SettingsSection>(() => {
     if (viewMode === "integrations") return "integrations";
     try {
       const stored = localStorage.getItem(accountStorageKey);
-      return accountSections.find(({ id }) => id === stored)?.id ?? "products";
+      return settingsSections.find(({ id }) => id === stored)?.id ?? "products";
     } catch {
       return "products";
     }
@@ -119,6 +119,9 @@ function AppShell({
   const [mobileRailOpen, setMobileRailOpen] = useState(false);
   const [workflowToolbarHost, setWorkflowToolbarHost] = useState<HTMLDivElement | null>(null);
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
+  const [localProfileOpen, setLocalProfileOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const contentRef = useRef<HTMLElement>(null);
   const [routePath, setRoutePath] = useState(() => window.location.pathname);
   const [railWidth, setRailWidth] = useState(() =>
     readStoredDimension("scoutlead:rail-width", RAIL_WIDTH_DEFAULT, RAIL_WIDTH_MIN, RAIL_WIDTH_MAX),
@@ -294,9 +297,41 @@ function AppShell({
     });
   };
 
-  const openAccountSection = (section: AccountSection) => {
+  const resetSettingsScroll = () => {
+    contentRef.current?.scrollTo({ top: 0 });
+    if (window.scrollY) window.scrollTo({ top: 0 });
+  };
+
+  const selectSettingsSection = (section: SettingsSection) => {
     setAccountSection(section);
+    resetSettingsScroll();
+  };
+
+  const openSettings = () => {
     selectScreen("account");
+    resetSettingsScroll();
+  };
+
+  const openProfile = () => {
+    setMobileRailOpen(false);
+    if (onManageProfile) onManageProfile();
+    else setLocalProfileOpen(true);
+  };
+
+  const signOut = async () => {
+    if (!onSignOut || signingOut) return;
+    setSigningOut(true);
+    try {
+      await onSignOut();
+    } catch (cause) {
+      showToast({
+        title: "Could not sign out",
+        message: cause instanceof Error ? cause.message : undefined,
+        tone: "red",
+      });
+    } finally {
+      setSigningOut(false);
+    }
   };
 
   const changeActiveProduct = (productId: string) => {
@@ -499,7 +534,7 @@ function AppShell({
         </nav>
 
         <AccountMenu imageUrl={accountImageUrl} name={accountName} email={accountEmail}
-          canExport={workspaceExportCount > 0} onExport={() => setExportDialogOpen(true)} onSelect={openAccountSection} />
+          onSettings={openSettings} onProfile={openProfile} onSignOut={onSignOut && !signingOut ? signOut : undefined} />
         <ResizeHandle
           ariaLabel="Resize navigation width"
           axis="x"
@@ -539,9 +574,7 @@ function AppShell({
             {accountSettingsOpen || activeScreen === "product" ? (
               <div className="desktop-settings-context">
                 <nav aria-label="Page context" className="results-breadcrumb">
-                  <span>Manage</span>
-                  <span aria-hidden="true">/</span>
-                  <strong>{accountSettingsOpen ? "Account settings" : "Product settings"}</strong>
+                  <strong>{accountSettingsOpen ? "Settings" : "Product settings"}</strong>
                 </nav>
                 {activeScreen === "product" && selectedProduct ? (
                   <div className="desktop-settings-stats" aria-label="Account summary">
@@ -563,14 +596,15 @@ function AppShell({
             </div>
           </div>
         ) : null}
-        <main className="content">
+        <main className="content" ref={contentRef}>
           {isTraceRoute ? (
             <TraceDebugScreen onExit={returnToApp} />
           ) : accountSettingsOpen ? (
-            <AccountSettingsScreen section={accountSection} name={accountName} email={accountEmail}
-              onSelect={setAccountSection} onAddProduct={() => setIsCreatingProduct(true)}
+            <AccountSettingsScreen section={accountSection} canExport={workspaceExportCount > 0}
+              onExport={() => setExportDialogOpen(true)} onSelect={selectSettingsSection}
+              onAddProduct={() => setIsCreatingProduct(true)}
               onProductSettings={(id) => { changeActiveProduct(id); selectScreen("product"); }}
-              onManageProfile={onManageProfile} onSignOut={onSignOut} />
+            />
           ) : !activeProducts.length && activeScreen !== "product" && !isGlobalResultsView ? (
             <FirstRunWorkspace
               onOpenDemo={() => window.open("/#lead-proof", "_blank", "noopener,noreferrer")}
@@ -625,6 +659,14 @@ function AppShell({
             return created;
           }}
         />
+      ) : null}
+      {localProfileOpen ? (
+        <Modal title="Profile" onClose={() => setLocalProfileOpen(false)}>
+          <dl className="account-profile">
+            {accountName ? <div><dt>Name</dt><dd>{accountName}</dd></div> : null}
+            <div><dt>Sign-in email</dt><dd>{accountEmail || "Local session"}</dd></div>
+          </dl>
+        </Modal>
       ) : null}
       {exportDialogOpen ? (
         <ExportBusinessesDialog
