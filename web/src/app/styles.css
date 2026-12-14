@@ -10471,6 +10471,24 @@ button.integration-summary:disabled { cursor: wait; }
 .search-signal-row { display: flex; flex-wrap: wrap; gap: 6px; }
 .search-signal-row .product-settings-input { flex: 1 1 120px; min-width: 0; }
 .search-signal-add { justify-self: start; }
+.search-signal-editor { display: grid; gap: 12px; }
+.search-signal-editor fieldset { border: 0; margin: 0; min-width: 0; padding: 0; }
+.search-signal-editor legend { font-size: 12px; font-weight: 650; padding: 0 0 6px; }
+.search-signal-defaults { justify-self: start; }
+
+.product-signal-suggestions {
+  background: var(--af-surface-sunken);
+  border: 1px solid var(--af-border);
+  border-radius: var(--af-radius-sm);
+  display: grid;
+  font-size: 12px;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 10px;
+}
+.product-signal-suggestions ul { display: grid; gap: 6px; margin: 4px 0 0; padding-inline-start: 17px; }
+.product-signal-suggestions small { color: var(--af-text-muted); display: block; overflow-wrap: anywhere; }
+.product-signal-suggestions button { justify-self: start; }
 
 .audience-compact-card {
   background: var(--af-surface);

@@ -2,7 +2,8 @@ import { ArrowRight, Check, ChevronDown, Copy, LoaderCircle, Pencil, Plus, Searc
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 
-import { emptySearchRule, SearchSignalFields } from "../components/SearchSignalFields";
+import { SearchSignalFields } from "../components/SearchSignalFields";
+import { ProductSignalSuggestionsPanel } from "../components/ProductSignalSuggestionsPanel";
 import { parseSearchFilters } from "../utils/search-filters";
 import { useToast } from "../shared-ui";
 import { useAppData } from "../state/app-data";
@@ -20,12 +21,13 @@ type FormMode = "create" | "edit" | "clone";
 
 export function AudienceProfileScreen({ defaultFolderId = "" }: { defaultFolderId?: string }) {
   const { audienceFolders, createProfile, updateProfile, profileBatch, selectedProduct, territories,
-    selectedProductId, selectedProfile, territoryApi } = useAppData();
+    selectedProductId, selectedProfile, territoryApi, autoSaveProduct } = useAppData();
   const productWorkflow = selectedProduct?.lead_workflow;
   const canChooseSignalType = !productWorkflow;
   const latestSearch = territories.find((search) =>
     search.product_id === selectedProductId && search.status !== "archived");
   const latestWorkflow = latestSearch?.search_contract?.attribute_workflow;
+  const defaultWorkflow = selectedProduct?.search_signal_defaults ?? latestWorkflow ?? productWorkflow;
   const isBasicProduct = selectedProduct?.source_evidence?.source === "basic_product";
   const productFolders = audienceFolders.filter((folder) => folder.product_id === selectedProductId);
   const { showToast } = useToast();
@@ -40,14 +42,16 @@ export function AudienceProfileScreen({ defaultFolderId = "" }: { defaultFolderI
     productId: string;
     kind: "website" | "attributes";
     rules: LeadMatchRule[];
+    excludeRules: LeadMatchRule[];
     match?: AttributeLeadWorkflow["match"];
   }>();
   const currentDraft = signalDraft?.productId === selectedProductId ? signalDraft : undefined;
   const usesAttributeRules = currentDraft
     ? currentDraft.kind === "attributes"
-    : Boolean(latestWorkflow || productWorkflow || (isBasicProduct && !latestSearch?.service_keys?.length));
-  const selectedRules = currentDraft?.rules ?? latestWorkflow?.rules ?? productWorkflow?.rules ?? [emptySearchRule()];
-  const matchMode = currentDraft?.match ?? latestWorkflow?.match ?? productWorkflow?.match ?? "all";
+    : Boolean(defaultWorkflow || (isBasicProduct && !latestSearch?.service_keys?.length));
+  const selectedRules = currentDraft?.rules ?? defaultWorkflow?.rules ?? [];
+  const excludeRules = currentDraft?.excludeRules ?? defaultWorkflow?.exclude_rules ?? [];
+  const matchMode = currentDraft?.match ?? defaultWorkflow?.match ?? "all";
   const [mode, setMode] = useState<FormMode>("create");
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState("");
@@ -71,6 +75,7 @@ export function AudienceProfileScreen({ defaultFolderId = "" }: { defaultFolderI
   const [services, setServices] = useState<string[]>([]);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [savingSignalDefaults, setSavingSignalDefaults] = useState(false);
   const [tradeAddOpen, setTradeAddOpen] = useState(false);
   const [newTrade, setNewTrade] = useState("");
   const [tradeActionBusy, setTradeActionBusy] = useState("");
@@ -206,8 +211,8 @@ export function AudienceProfileScreen({ defaultFolderId = "" }: { defaultFolderI
   const visibleBusinessTypes = moreTradesOpen ? orderedTrades : primaryTrades.concat(
     selectedNiche && !primaryTrades.includes(selectedNiche) ? [selectedNiche] : [],
   );
-  const setSearchRules = (rules: LeadMatchRule[], match = matchMode) =>
-    setSignalDraft({ productId: selectedProductId, kind: "attributes", rules, match });
+  const setSearchRules = (rules: LeadMatchRule[], match = matchMode, excludes = excludeRules) =>
+    setSignalDraft({ productId: selectedProductId, kind: "attributes", rules, excludeRules: excludes, match });
   const serviceOptions = profileOptions?.services || [];
   const enabledServices = serviceOptions.filter((service) => service.enabled && VISIBLE_OPPORTUNITY_KEYS.has(service.key));
   const enabledServiceKeys = new Set(enabledServices.map((service) => service.key));
@@ -222,14 +227,10 @@ export function AudienceProfileScreen({ defaultFolderId = "" }: { defaultFolderI
   }, [cityQuery, selectedCityIds, visibleCities]);
   const chosenServices = usesAttributeRules ? [] : services;
   const validSignals = usesAttributeRules
-    ? selectedRules.length > 0 && selectedRules.every((rule) =>
-      attributeCatalog.some(({ key }) => key === rule.attribute) &&
-      (rule.operator === "present" || (rule.value !== null &&
-        (typeof rule.value !== "string" || Boolean(rule.value.trim())))),
-    )
+    ? [...selectedRules, ...excludeRules].every((rule) => validSignalRule(rule, attributeCatalog))
     : services.length > 0 && services.every((service) => enabledServiceKeys.has(service));
   const attributeWorkflow: AttributeLeadWorkflow | null = usesAttributeRules
-    ? { kind: "business_attributes", match: matchMode, rules: selectedRules } : null;
+    ? { kind: "business_attributes", match: matchMode, rules: selectedRules, exclude_rules: excludeRules } : null;
   const valid = Boolean(selectedProductId && nicheId && selectedCities.length && selectedCities.length <= MAX_SELECTED_CITIES &&
     customerKinds.length && validSignals && ratingRangeValid && reviewRangeValid);
   const activeBatch = useMemo(() => profileBatch?.audience.id === selectedProfile?.id ? profileBatch : null, [profileBatch, selectedProfile?.id]);
@@ -280,7 +281,8 @@ export function AudienceProfileScreen({ defaultFolderId = "" }: { defaultFolderI
     setSignalDraft({
       productId: selectedProductId,
       kind: savedWorkflow ? "attributes" : "website",
-      rules: savedWorkflow?.rules ?? [emptySearchRule()],
+      rules: savedWorkflow?.rules ?? [],
+      excludeRules: savedWorkflow?.exclude_rules ?? [],
       match: savedWorkflow?.match,
     });
   };
@@ -325,6 +327,19 @@ export function AudienceProfileScreen({ defaultFolderId = "" }: { defaultFolderI
     }
   };
 
+  const saveSignalDefaults = async () => {
+    if (!attributeWorkflow || !validSignals || !selectedProductId || savingSignalDefaults) return;
+    setSavingSignalDefaults(true);
+    try {
+      await autoSaveProduct(selectedProductId, { search_signal_defaults: attributeWorkflow });
+      showToast({ title: "Product signal defaults saved", tone: "green" });
+    } catch (error) {
+      showToast({ title: "Could not save signal defaults", message: error instanceof Error ? error.message : String(error), tone: "red" });
+    } finally {
+      setSavingSignalDefaults(false);
+    }
+  };
+
   const fillSearch = () => {
     if (!searchText.trim()) return;
     const parsed = parseSearchFilters(searchText, businessTypes, cities, attributeCatalog, enabledServices);
@@ -341,7 +356,7 @@ export function AudienceProfileScreen({ defaultFolderId = "" }: { defaultFolderI
       setSearchRules(parsed.rules);
       applied.push("signals");
     } else if (parsed.serviceKeys.length && (!usesAttributeRules || canChooseSignalType)) {
-      setSignalDraft({ productId: selectedProductId, kind: "website", rules: selectedRules });
+      setSignalDraft({ productId: selectedProductId, kind: "website", rules: selectedRules, excludeRules });
       setServices(parsed.serviceKeys);
       applied.push("website opportunities");
     }
@@ -426,6 +441,10 @@ export function AudienceProfileScreen({ defaultFolderId = "" }: { defaultFolderI
           </section>
           <section className="audience-inline-criteria" aria-labelledby="audience-status-title">
             <header className="audience-section-heading"><span>04</span><h2 id="audience-status-title">{usesAttributeRules ? "Signals" : "Website status"}</h2></header>
+            {mode === "create" && isBasicProduct && selectedProductId && !selectedProduct?.search_signal_defaults && !attributeCatalogError ? (
+              <ProductSignalSuggestionsPanel key={selectedProductId} api={territoryApi} productId={selectedProductId}
+                catalog={attributeCatalog} onUse={(include, exclude) => setSearchRules(include, "all", exclude)} />
+            ) : null}
             {canChooseSignalType ? (
               <select className="product-settings-input search-signal-type" aria-label="Signal type"
                 value={usesAttributeRules ? "attributes" : "website"}
@@ -433,6 +452,7 @@ export function AudienceProfileScreen({ defaultFolderId = "" }: { defaultFolderI
                   productId: selectedProductId,
                   kind: event.target.value === "website" ? "website" : "attributes",
                   rules: selectedRules,
+                  excludeRules,
                   match: matchMode,
                 })}>
                 <option value="attributes">Business attributes</option>
@@ -441,7 +461,22 @@ export function AudienceProfileScreen({ defaultFolderId = "" }: { defaultFolderI
             ) : null}
             {usesAttributeRules ? (
               attributeCatalogError ? <p className="audience-row-error" role="alert">Signals are unavailable.</p>
-                : <SearchSignalFields catalog={attributeCatalog} rules={selectedRules} match={matchMode} onChange={setSearchRules} />
+                : <div className="search-signal-editor">
+                    <fieldset>
+                      <legend>Include</legend>
+                      <SearchSignalFields catalog={attributeCatalog} rules={selectedRules} match={matchMode} onChange={setSearchRules} />
+                    </fieldset>
+                    <fieldset>
+                      <legend>Exclude</legend>
+                      <SearchSignalFields catalog={attributeCatalog} rules={excludeRules} excluding
+                        onChange={(rules) => setSearchRules(selectedRules, matchMode, rules)} />
+                    </fieldset>
+                    {!selectedRules.length && !excludeRules.length ? <p className="audience-row-status">This search uses trade, places, and the other filters below.</p> : null}
+                    {selectedRules.length || excludeRules.length || selectedProduct?.search_signal_defaults ? (
+                      <button className="secondary search-signal-defaults" type="button" disabled={savingSignalDefaults || !validSignals}
+                        onClick={() => void saveSignalDefaults()}>{savingSignalDefaults ? "Saving…" : "Save as product defaults"}</button>
+                    ) : null}
+                  </div>
             ) : (
               <div className="audience-website-opportunity" role="group" aria-labelledby="audience-status-title">
                 <div className="audience-opportunity-options">
@@ -472,6 +507,16 @@ export function AudienceProfileScreen({ defaultFolderId = "" }: { defaultFolderI
       </footer>
     </form>
   </section>;
+}
+
+function validSignalRule(rule: LeadMatchRule, catalog: LeadMatchAttribute[]) {
+  const attribute = catalog.find(({ key }) => key === rule.attribute);
+  if (!attribute) return false;
+  if (rule.operator === "present") return true;
+  if (attribute.value_type === "number") return typeof rule.value === "number" && Number.isFinite(rule.value);
+  if (rule.operator !== "equals") return false;
+  return attribute.value_type === "boolean" ? typeof rule.value === "boolean"
+    : typeof rule.value === "string" && Boolean(rule.value.trim());
 }
 
 function DualRangeFilter({

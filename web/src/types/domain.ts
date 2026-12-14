@@ -17,6 +17,7 @@ export type Product = {
   offer_summary?: string | null;
   ideal_customer_signals: string[];
   lead_workflow?: AttributeLeadWorkflow | null;
+  search_signal_defaults?: AttributeLeadWorkflow | null;
   exclusions: string[];
   typical_deal_value?: string | null;
   source_url?: string | null;
@@ -47,6 +48,15 @@ export type AttributeLeadWorkflow = {
   kind: "business_attributes";
   match: "all" | "any";
   rules: LeadMatchRule[];
+  exclude_rules?: LeadMatchRule[];
+};
+
+export type ProductSignalSuggestion = { rule: LeadMatchRule; reason: string };
+
+export type ProductSignalSuggestions = {
+  status: "not_requested" | "pending" | "ready" | "unavailable";
+  include: ProductSignalSuggestion[];
+  exclude: ProductSignalSuggestion[];
 };
 
 export type LeadMatchEvidence = {

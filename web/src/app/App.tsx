@@ -1097,11 +1097,12 @@ function AddProductDialog({
   onboarding?: boolean;
   products: Product[];
   onClose: () => void;
-  onCreate: (input: { product_name: string; product_description?: string }) => Promise<Product | null>;
+  onCreate: (input: { product_name: string; product_description?: string; source_url?: string }) => Promise<Product | null>;
   onSkip?: () => void;
 }) {
   const [productName, setProductName] = useState("");
   const [description, setDescription] = useState("");
+  const [link, setLink] = useState("");
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
   const name = productName.trim();
@@ -1121,6 +1122,7 @@ function AddProductDialog({
           const created = await onCreate({
             product_name: name,
             product_description: description.trim() || undefined,
+            source_url: link.trim() || undefined,
           });
           if (created) onClose();
           else setError("The product could not be created.");
@@ -1138,7 +1140,11 @@ function AddProductDialog({
         </label>
         <label className="field">
           <span>Description (optional)</span>
-          <textarea rows={3} value={description} onChange={(event) => setDescription(event.target.value)} />
+          <textarea rows={3} maxLength={4000} value={description} onChange={(event) => setDescription(event.target.value)} />
+        </label>
+        <label className="field">
+          <span>Product link (optional)</span>
+          <input type="url" placeholder="https://" maxLength={1000} value={link} onChange={(event) => setLink(event.target.value)} />
         </label>
         {error ? <p className="form-error" role="alert">{error}</p> : null}
         <div className="dialog-actions">

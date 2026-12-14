@@ -5,18 +5,19 @@ export const emptySearchRule = (): LeadMatchRule => ({
   attribute: "", operator: "present", value: null, providers: [],
 });
 
-export function SearchSignalFields({ catalog, rules, match, onChange }: {
+export function SearchSignalFields({ catalog, rules, match, onChange, excluding = false }: {
   catalog: LeadMatchAttribute[];
   rules: LeadMatchRule[];
-  match: AttributeLeadWorkflow["match"];
+  match?: AttributeLeadWorkflow["match"];
   onChange: (rules: LeadMatchRule[], match?: AttributeLeadWorkflow["match"]) => void;
+  excluding?: boolean;
 }) {
   const update = (index: number, patch: Partial<LeadMatchRule>) =>
     onChange(rules.map((rule, position) => position === index ? { ...rule, ...patch } : rule));
 
   return (
     <div className="search-signal-fields">
-      {rules.length > 1 ? (
+      {rules.length > 1 && match ? (
         <label className="product-settings-field">
           <span className="product-settings-label">Match</span>
           <select className="product-settings-input" value={match}
@@ -28,7 +29,7 @@ export function SearchSignalFields({ catalog, rules, match, onChange }: {
       ) : null}
       {rules.map((rule, index) => {
         const attribute = catalog.find(({ key }) => key === rule.attribute);
-        const fieldName = `Signal ${index + 1}`;
+        const fieldName = `${excluding ? "Exclusion" : "Signal"} ${index + 1}`;
         return (
           <div className="search-signal-row" key={index}>
             <select className="product-settings-input" aria-label={fieldName} value={rule.attribute}
@@ -61,16 +62,14 @@ export function SearchSignalFields({ catalog, rules, match, onChange }: {
               <input className="product-settings-input" aria-label={`Value for ${fieldName}`}
                 value={String(rule.value ?? "")} onChange={(event) => update(index, { value: event.target.value })} />
             ) : null}
-            {rules.length > 1 ? (
-              <button className="secondary" type="button" aria-label={`Remove ${fieldName}`}
-                onClick={() => onChange(rules.filter((_, position) => position !== index))}><X size={14} /></button>
-            ) : null}
+            <button className="secondary" type="button" aria-label={`Remove ${fieldName}`}
+              onClick={() => onChange(rules.filter((_, position) => position !== index))}><X size={14} /></button>
           </div>
         );
       })}
       {rules.length < 12 ? (
         <button className="secondary search-signal-add" type="button" onClick={() => onChange([...rules, emptySearchRule()])}>
-          <Plus size={14} /> Add signal
+          <Plus size={14} /> {excluding ? "Add exclusion" : "Add signal"}
         </button>
       ) : null}
     </div>

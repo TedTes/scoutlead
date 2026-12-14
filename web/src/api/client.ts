@@ -276,6 +276,10 @@ export class ApiClient {
     return this.request<Product>("/products", { method: "POST", body: product });
   }
 
+  getProductSignalSuggestions(productId: string) {
+    return this.request<import("../types/domain").ProductSignalSuggestions>(`/products/${productId}/signal-suggestions`);
+  }
+
   createProductFromDescription(input: ProductDescriptionInput) {
     return this.request<Product>("/products/from-description", { method: "POST", body: input });
   }
