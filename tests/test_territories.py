@@ -2060,6 +2060,15 @@ def test_product_signal_suggestions_are_queued_and_only_publish_supported_rules(
             assert context["product_page"] == "Contractor bookings"
             assert {entry["key"] for entry in context["catalog"]} >= {"online_booking_present", "google_review_count"}
             return response_model.model_validate({
+                "target": "Contractors without online scheduling",
+                "source": "local_businesses",
+                "trade": "Plumbing",
+                "places": ["Toronto"],
+                "unavailable": [{
+                    "effect": "include",
+                    "label": "Uses manual scheduling",
+                    "evidence_needed": "Scheduling records or a statement by the business",
+                }],
                 "include": [
                     {"rule": {"attribute": "online_booking_present", "operator": "equals", "value": False}, "reason": "Booking gap"},
                     {"rule": {"attribute": "unknown_signal", "operator": "present"}, "reason": "Unsupported"},
@@ -2082,9 +2091,23 @@ def test_product_signal_suggestions_are_queued_and_only_publish_supported_rules(
 
         suggestions = read_product_signal_suggestions(session, product)
         assert suggestions.status == "ready"
+        assert suggestions.draft_id == job_id
+        assert suggestions.source == "local_businesses"
+        assert suggestions.places == ["Toronto"]
+        assert suggestions.unavailable[0].label == "Uses manual scheduling"
         assert [(item.rule.attribute, item.rule.value) for item in suggestions.include] == [("online_booking_present", False)]
         assert [(item.rule.attribute, item.rule.value) for item in suggestions.exclude] == [("google_review_count", 2)]
         assert product.search_signal_defaults is None
+        assert product.search_draft is None
+
+        refinement = signal_suggestions.DraftRefinement(guidance="Focus on Ottawa contractors")
+        signal_suggestions.queue_product_search_draft(session, product, refinement)
+        signal_suggestions.queue_product_search_draft(session, product, refinement)
+        assert read_product_signal_suggestions(session, product).status == "pending"
+        refreshed = queue.claim_next()
+        assert refreshed.id != job_id
+        assert refreshed.payload["refinement"]["guidance"] == "Focus on Ottawa contractors"
+        assert queue.claim_next() is None
 
 
 def test_product_link_fetch_skips_nonpublic_addresses(monkeypatch) -> None:
@@ -2124,10 +2147,27 @@ def test_product_signal_defaults_and_search_exclusions_are_independent() -> None
         existing = create(attribute_workflow={"rules": []})
         exclusion = {"attribute": "google_review_count", "operator": "at_least", "value": 35}
         workflow = {"rules": [], "exclude_rules": [exclusion]}
-        products.update(product.id, ProductUpdate(search_signal_defaults=workflow))
+        intent = {
+            "target": "HVAC contractors",
+            "source": "local_businesses",
+            "unavailable": [{
+                "effect": "include",
+                "label": "Has a maintenance team",
+                "evidence_needed": "Staff directory",
+            }],
+        }
+        products.update(product.id, ProductUpdate(
+            search_signal_defaults=workflow,
+            search_draft={**intent, "workflow": workflow, "city_ids": ["toronto"]},
+        ))
+        assert products.get(product.id).search_draft["city_ids"] == ["toronto"]
+        assert products.get(product.id).search_draft["unavailable"] == intent["unavailable"]
         assert products.get(product.id).search_signal_defaults["exclude_rules"][0]["value"] == 35
         assert products.get(product.id).lead_workflow_version == 0
-        updated = create()
+        with pytest.raises(ValueError, match="confirm which criteria"):
+            create(draft_context=intent)
+        updated = create(draft_context=intent, allow_partial=True)
+        assert updated.audience.search_contract["draft_context"]["unavailable"] == intent["unavailable"]
         assert {item.business_id for item in existing.batch.leads} == {first.id, second.id}
         assert [item.business_id for item in updated.batch.leads] == [first.id]
         runs = AudienceRunService(session, workspace_id=workspace)

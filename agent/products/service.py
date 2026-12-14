@@ -9,8 +9,6 @@ from sqlalchemy.orm import Session
 from agents.llm import LLMClient
 from prompts.discovery_plan import DISCOVERY_PLAN_PROMPT, DISCOVERY_PLAN_SYSTEM
 from db.models import ProductModel
-from job_queue.repository import QueueRepository
-from job_queue.schemas import JobType
 from prompts.product_inference import (
     PRODUCT_CONFIG_PROMPT,
     PRODUCT_CONFIG_SYSTEM,
@@ -18,6 +16,7 @@ from prompts.product_inference import (
     PRODUCT_EVIDENCE_SYSTEM,
 )
 from products.repository import ProductRepository
+from products.signal_suggestions import queue_product_search_draft
 from products.schemas import (
     BasicProductCreate,
     DiscoverySource,
@@ -71,13 +70,7 @@ class ProductService:
             )
             session = self.products.session
             model = self.products.create(product, commit=False)
-            QueueRepository(session).enqueue(
-                JobType.PRODUCT_SIGNAL_SUGGESTIONS,
-                {"product_id": model.id},
-                parent_run_id=model.id,
-                max_attempts=2,
-                commit=False,
-            )
+            queue_product_search_draft(session, model, commit=False)
             session.commit()
             session.refresh(model)
             return model

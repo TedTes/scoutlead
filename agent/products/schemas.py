@@ -5,6 +5,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
 
 from products.lead_workflow import AttributeLeadWorkflow
+from products.search_draft import ProductSearchDraft
 from products.integrations import ProductIntegrationPreferences
 
 
@@ -140,6 +141,7 @@ class ProductRead(ProductBase):
 
     id: str
     search_signal_defaults: AttributeLeadWorkflow | None = None
+    search_draft: ProductSearchDraft | None = None
     workspace_id: str | None = None
     archived_at: datetime | None = None
     created_at: datetime
@@ -186,6 +188,7 @@ class ProductUpdate(BaseModel):
     ideal_customer_signals: list[str] | None = None
     lead_workflow: AttributeLeadWorkflow | None = None
     search_signal_defaults: AttributeLeadWorkflow | None = None
+    search_draft: ProductSearchDraft | None = None
     exclusions: list[str] | None = None
     typical_deal_value: str | None = Field(default=None, min_length=1)
     source_url: str | None = None

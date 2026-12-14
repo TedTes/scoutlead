@@ -145,7 +145,11 @@ class TerritoryService:
                 )
             coordinates = (resolved_market.latitude, resolved_market.longitude)
         contract_payload = (
-            {}
+            {
+                key: value
+                for key, value in (data.search_contract or {}).items()
+                if key == "draft_context"
+            }
             if is_profile
             else data.search_contract
             or {
@@ -298,8 +302,12 @@ class TerritoryService:
             "limit": data.limit,
             "exclude_already_delivered": True,
         }
+        profile_contract = {}
         if workflow:
-            criteria["attribute_workflow"] = workflow
+            profile_contract["attribute_workflow"] = workflow
+        if data.draft_context:
+            profile_contract["draft_context"] = data.draft_context.model_dump(mode="json")
+        criteria.update(profile_contract)
         profile = self.create(
             TerritoryCreate(
                 product_id=data.product_id,
@@ -343,7 +351,7 @@ class TerritoryService:
                 ),
                 refill_policy=data.refill_policy,
                 batch_size=data.limit,
-                search_contract={"attribute_workflow": workflow} if workflow else {},
+                search_contract=profile_contract,
                 criteria_hash=_criteria_hash(criteria),
                 confirmed=True,
             ),
@@ -778,6 +786,8 @@ class TerritoryService:
             }
             if attribute_workflow := (model.search_contract or {}).get("attribute_workflow"):
                 criteria["attribute_workflow"] = attribute_workflow
+            if draft_context := (model.search_contract or {}).get("draft_context"):
+                criteria["draft_context"] = draft_context
             model.criteria_hash = _criteria_hash(criteria)
             if model.status == "active" and (existing_workflow or workflow):
                 model.match_state = "queued"

@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from audience_runs.schemas import AudienceLeadRead
 from job_queue.schemas import QueueJobRead
 from products.lead_workflow import AttributeLeadWorkflow
+from products.search_draft import SearchDraftIntent
 
 
 UNBOUNDED_REVIEW_COUNT_SENTINEL = 500
@@ -324,6 +325,8 @@ class ProfileCreate(BaseModel):
     markets: list[ProfileMarket] = Field(default_factory=list, max_length=5)
     services: list[str] = Field(default_factory=list, max_length=20)
     attribute_workflow: AttributeLeadWorkflow | None = None
+    draft_context: SearchDraftIntent | None = None
+    allow_partial: bool = False
     signals: list[str] = Field(default_factory=list, max_length=50)
     exclude: list[ProfileExclusion] = Field(
         default_factory=lambda: list(ProfileExclusion)
@@ -345,6 +348,11 @@ class ProfileCreate(BaseModel):
 
     @model_validator(mode="after")
     def require_valid_review_range(self):
+        if self.draft_context:
+            if self.draft_context.source != "local_businesses":
+                raise ValueError("the selected draft requires a supported source")
+            if self.draft_context.unavailable and not self.allow_partial:
+                raise ValueError("confirm which criteria can be used before running this search")
         if self.market is None and not self.markets:
             raise ValueError("at least one city is required")
         if (

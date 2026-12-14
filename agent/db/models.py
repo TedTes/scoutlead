@@ -162,6 +162,7 @@ class ProductModel(TimestampMixin, Base):
     lead_workflow: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
     lead_workflow_version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     search_signal_defaults: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
+    search_draft: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
     exclusions: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
     typical_deal_value: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)

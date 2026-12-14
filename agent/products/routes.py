@@ -14,7 +14,13 @@ from products.schemas import (
     ProductUpdate,
 )
 from products.service import ProductService
-from products.signal_suggestions import ProductSignalSuggestionsRead, read_product_signal_suggestions
+from products.signal_suggestions import (
+    DraftRefinement,
+    ProductSignalSuggestionsRead,
+    queue_product_search_draft,
+    read_product_signal_suggestions,
+)
+from shared.errors import ValidationError
 
 router = APIRouter(prefix="/products", tags=["products"])
 
@@ -99,6 +105,21 @@ def product_signal_suggestions(
 ):
     product = _service(session, services, auth).get(product_id)
     return read_product_signal_suggestions(session, product)
+
+
+@router.post("/{product_id}/signal-suggestions", response_model=ProductSignalSuggestionsRead)
+def refine_product_search_draft(
+    product_id: str,
+    request: DraftRefinement,
+    session: DbSession,
+    services: Annotated[AppServices, Depends(get_services)],
+    auth: CurrentAuth,
+):
+    product = _service(session, services, auth).get(product_id)
+    if product.archived_at:
+        raise ValidationError("Archived products cannot generate a search draft.")
+    queue_product_search_draft(session, product, request)
+    return ProductSignalSuggestionsRead(status="pending")
 
 
 @router.patch("/{product_id}", response_model=ProductRead)
