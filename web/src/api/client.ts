@@ -280,6 +280,12 @@ export class ApiClient {
     return this.request<import("../types/domain").ProductSignalSuggestions>(`/products/${productId}/signal-suggestions`);
   }
 
+  refineProductSearchDraft(productId: string, guidance: string, draft?: import("../types/domain").ProductSearchDraft) {
+    return this.request<import("../types/domain").ProductSignalSuggestions>(`/products/${productId}/signal-suggestions`, {
+      method: "POST", body: { guidance, draft },
+    });
+  }
+
   createProductFromDescription(input: ProductDescriptionInput) {
     return this.request<Product>("/products/from-description", { method: "POST", body: input });
   }

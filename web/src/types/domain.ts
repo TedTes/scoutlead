@@ -18,6 +18,7 @@ export type Product = {
   ideal_customer_signals: string[];
   lead_workflow?: AttributeLeadWorkflow | null;
   search_signal_defaults?: AttributeLeadWorkflow | null;
+  search_draft?: ProductSearchDraft | null;
   exclusions: string[];
   typical_deal_value?: string | null;
   source_url?: string | null;
@@ -53,8 +54,42 @@ export type AttributeLeadWorkflow = {
 
 export type ProductSignalSuggestion = { rule: LeadMatchRule; reason: string };
 
-export type ProductSignalSuggestions = {
+export type UnsupportedSearchCriterion = {
+  effect: "include" | "exclude";
+  label: string;
+  evidence_needed: string;
+};
+
+export type SearchDraftIntent = {
+  schema_version: 1;
+  target: string;
+  source: "local_businesses" | "needs_source" | null;
+  source_label: string | null;
+  trade: string | null;
+  places: string[];
+  country_code: "CA" | "US" | "MX" | null;
+  unavailable: UnsupportedSearchCriterion[];
+};
+
+export type ProductSearchDraft = SearchDraftIntent & {
+  generated_from?: string | null;
+  customer_kind?: ProfileCustomerKind;
+  min_google_rating?: number | null;
+  max_google_rating?: number | null;
+  min_review_count?: number | null;
+  max_review_count?: number | null;
+  batch_size?: number;
+  refill_policy?: Territory["refill_policy"];
+  niche_id: string | null;
+  region_code: string;
+  city_ids: string[];
+  website_services: string[];
+  workflow: AttributeLeadWorkflow | null;
+};
+
+export type ProductSignalSuggestions = SearchDraftIntent & {
   status: "not_requested" | "pending" | "ready" | "unavailable";
+  draft_id?: string | null;
   include: ProductSignalSuggestion[];
   exclude: ProductSignalSuggestion[];
 };
@@ -548,7 +583,7 @@ export type Territory = {
   batch_size: number;
   min_fit: "good_fit" | "maybe";
   search_prompt?: string | null;
-  search_contract: Record<string, unknown> & { attribute_workflow?: AttributeLeadWorkflow };
+  search_contract: Record<string, unknown> & { attribute_workflow?: AttributeLeadWorkflow; draft_context?: SearchDraftIntent };
   evidence_max_age_days: number;
   criteria_hash: string;
   next_run_at?: string | null;
@@ -717,6 +752,8 @@ export type ProfileCreateInput = {
   services: string[];
   attribute_workflow?: AttributeLeadWorkflow | null;
   signals: ProfileSignal[];
+  draft_context?: SearchDraftIntent;
+  allow_partial?: boolean;
   exclude: ProfileExclusion[];
   limit: number;
   refill_policy: Territory["refill_policy"];

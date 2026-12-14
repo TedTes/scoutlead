@@ -167,6 +167,7 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
   const profileSelectionRequestRef = useRef(0);
   const leadMutationVersionRef = useRef(new Map<string, number>());
   const leadMutationEpochRef = useRef(0);
+  const productSaveRequests = useRef(new Map<string, Promise<void>>());
   const [snapshot, setSnapshot] = useState<DiscoverySnapshot>(emptySnapshot);
   const [productContacts, setProductContacts] = useState<DiscoveryResult[]>([]);
   const [workspaceOverview, setWorkspaceOverview] = useState<WorkspaceAudienceOverview | null>(null);
@@ -799,15 +800,22 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
         }),
       autoSaveProduct: async (productId, update) => {
         if (!productId) return;
-        setError("");
-        try {
+        const previous = productSaveRequests.current.get(productId);
+        const request = (previous?.catch(() => {}) ?? Promise.resolve()).then(async () => {
+          setError("");
           const product = await api.updateProduct(productId, update);
           setProducts((current) =>
             current.map((existing) => (existing.id === product.id ? product : existing)),
           );
+        });
+        productSaveRequests.current.set(productId, request);
+        try {
+          await request;
         } catch (err) {
           setError(err instanceof Error ? err.message : String(err));
           throw err;
+        } finally {
+          if (productSaveRequests.current.get(productId) === request) productSaveRequests.current.delete(productId);
         }
       },
       updateProduct: (productId, update) =>
