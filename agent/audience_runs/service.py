@@ -14,6 +14,7 @@ from audience_runs.schemas import (
     AudienceRunState,
 )
 from canonical.normalization import normalize_domain, normalize_email, normalize_phone
+from business_index.eligibility import lead_eligible_business_conditions
 from db.models import (
     AudienceResultModel,
     BusinessModel,
@@ -22,10 +23,11 @@ from db.models import (
     NicheModel,
     TerritoryModel,
 )
-from leads.disposition import apply_business_review_status, dismissed_business_ids
+from leads.disposition import dismissed_business_ids
 from leads.evaluated import current_evaluation_exists, reviewable_business_ids
 from leads.repository import LeadRepository
 from leads.schemas import ContactPolicyStatus, LeadContactPolicyUpdate, LeadReviewStatus, LeadUpdate
+from products.lead_workflow import effective_workflow, saved_search_workflow
 from shared.errors import ConflictError, NotFoundError, WorkflowBoundaryError
 from shared.utils import new_id, utcnow
 from suppressions.repository import ContactSuppressionRepository
@@ -85,9 +87,9 @@ class AudienceRunService:
         self.session.flush()
 
         niches = _territory_niches(self.session, audience)
-        dismissed = dismissed_business_ids(
-            self.session, workspace_id=audience.workspace_id
-        )
+        dismissed = self._dismissed(audience)
+        product = audience.product
+        workflow = effective_workflow(audience)
         rows = ProfileMatchService(self.session).match(
             profile=audience,
             niche_ids=[niche.id for niche in niches],
@@ -95,7 +97,11 @@ class AudienceRunService:
             # hydration must not expand that into an 8x candidate batch.
             limit=audience.match_requested_count,
             exclude_business_ids=dismissed,
-            evaluation_condition=current_evaluation_exists(audience.workspace_id, qualified_only=True),
+            evaluation_condition=(
+                None if workflow is not None
+                else current_evaluation_exists(audience.workspace_id, qualified_only=True)
+            ),
+            workflow=workflow,
         )
 
         existing = {
@@ -116,6 +122,11 @@ class AudienceRunService:
         selected_ids: set[str] = set()
         new_count = 0
         for rank, row in enumerate(selected, start=1):
+            if saved_search_workflow(audience):
+                row["lead_workflow_version"] = 0
+                row["criteria_version"] = audience.criteria_version
+            else:
+                row["lead_workflow_version"] = product.lead_workflow_version
             business_id = _business_id(row)
             selected_ids.add(business_id)
             result = existing.get(business_id)
@@ -186,9 +197,7 @@ class AudienceRunService:
                 .order_by(AudienceResultModel.rank_position)
             )
         )
-        dismissed = dismissed_business_ids(
-            self.session, workspace_id=audience.workspace_id
-        )
+        dismissed = self._dismissed(audience)
         results = [row for row in results if row.business_id not in dismissed]
         return self._run_read(audience, results)
 
@@ -217,9 +226,7 @@ class AudienceRunService:
         after_rank: int | None = None,
     ) -> tuple[list[AudienceLeadRead], int | None]:
         audience = self._audience(audience_id)
-        dismissed = dismissed_business_ids(
-            self.session, workspace_id=audience.workspace_id
-        )
+        dismissed = self._dismissed(audience)
         statement = select(AudienceResultModel).where(*self._visible_results(audience))
         if dismissed:
             statement = statement.where(
@@ -309,9 +316,7 @@ class AudienceRunService:
 
     def remaining_lead_count(self, audience_id: str) -> int:
         audience = self._audience(audience_id)
-        dismissed = dismissed_business_ids(
-            self.session, workspace_id=audience.workspace_id
-        )
+        dismissed = self._dismissed(audience)
         statement = (
             select(func.count(AudienceResultModel.id))
             .outerjoin(
@@ -338,9 +343,7 @@ class AudienceRunService:
 
     def lead_count(self, audience_id: str) -> int:
         audience = self._audience(audience_id)
-        dismissed = dismissed_business_ids(
-            self.session, workspace_id=audience.workspace_id
-        )
+        dismissed = self._dismissed(audience)
         statement = select(func.count(AudienceResultModel.id)).where(*self._visible_results(audience))
         if dismissed:
             statement = statement.where(
@@ -349,18 +352,34 @@ class AudienceRunService:
         return int(self.session.scalar(statement) or 0)
 
     @staticmethod
-    def _visible_results(audience: TerritoryModel):
+    def _visible_results(audience: TerritoryModel, audience_ids: list[str] | None = None):
+        product = audience.product
+        business_ids = reviewable_business_ids(audience.workspace_id)
+        if workflow := effective_workflow(audience):
+            business_ids = select(BusinessModel.id).where(
+                *lead_eligible_business_conditions(), workflow.condition(audience),
+            )
         return (
-            AudienceResultModel.audience_id == audience.id,
+            AudienceResultModel.audience_id.in_(audience_ids) if audience_ids is not None
+            else AudienceResultModel.audience_id == audience.id,
             AudienceResultModel.rank_position > 0,
-            AudienceResultModel.business_id.in_(reviewable_business_ids(audience.workspace_id)),
+            func.coalesce(AudienceResultModel.match_snapshot["lead_workflow_version"].as_integer(), 0)
+            == (0 if saved_search_workflow(audience) else product.lead_workflow_version),
+            func.coalesce(
+                AudienceResultModel.match_snapshot["criteria_version"].as_integer(), audience.criteria_version,
+            ) == audience.criteria_version,
+            AudienceResultModel.business_id.in_(business_ids),
+        )
+
+    def _dismissed(self, audience: TerritoryModel) -> set[str]:
+        return dismissed_business_ids(
+            self.session, workspace_id=audience.workspace_id, product_id=audience.product_id,
         )
 
     def update_result(self, result_id: str, update: AudienceResultUpdate) -> AudienceLeadRead:
         result = self._result(result_id)
         audience = self._audience(result.audience_id)
         values = update.model_dump(exclude_unset=True)
-        now = utcnow()
 
         if values.get("shortlisted"):
             suppression = ContactSuppressionRepository(self.session).find_match(
@@ -393,16 +412,6 @@ class AudienceRunService:
         LeadRepository(self.session, workspace_id=self.workspace_id).update(
             lead_read.id, lead_update
         )
-        if "review_status" in values and values["review_status"] is not None:
-            status = values["review_status"]
-            normalized = str(status.value if hasattr(status, "value") else status)
-            apply_business_review_status(
-                self.session,
-                workspace_id=audience.workspace_id,
-                business_id=result.business_id,
-                review_status=normalized,
-                reviewed_at=now,
-            )
         return self._lead_read(result)
 
     def update_contact_policy(
@@ -551,6 +560,7 @@ class AudienceRunService:
             description=_optional_string(snapshot.get("snippet")),
             source=str(snapshot.get("source") or "business_index"),
             raw_sources=[raw] if raw else [],
+            lead_match=snapshot.get("lead_match"),
             review_status=LeadReviewStatus(lead.review_status) if lead else LeadReviewStatus.UNREVIEWED,
             review_note=lead.review_note if lead else None,
             reviewed_at=lead.reviewed_at if lead else None,

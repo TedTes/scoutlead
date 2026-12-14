@@ -301,6 +301,7 @@ class LeadRepository:
                     apply_business_review_status(
                         self.session,
                         workspace_id=workspace_id,
+                        product_id=model.product_id,
                         business_id=model.business_id,
                         review_status=next_review_status.value,
                         reviewed_at=reviewed_at,

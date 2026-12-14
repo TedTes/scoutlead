@@ -5,6 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ai_controls.service import AIBudgetError
+from audience_runs.scheduler import enqueue_searches_with_new_attributes
 from audience_runs.service import AudienceRunService
 from app.config import get_settings
 from app.dependencies import AppServices, create_app_services, get_ai_control
@@ -30,7 +31,10 @@ from job_queue.repository import QueueRepository
 from job_queue.schemas import JobStatus, JobType
 from job_queue.service import QueueService
 from leads.evaluation import evaluate_lead
-from leads.evaluation_scheduler import enqueue_lead_evaluations, enqueue_searches_with_new_evaluations
+from leads.evaluation_scheduler import (
+    enqueue_lead_evaluations,
+    enqueue_searches_with_new_evaluations,
+)
 from messages.service import MessageService
 from signal_collection.service import SignalCollectionService
 from signal_collection.scheduler import enqueue_due_signal_collections
@@ -411,7 +415,7 @@ def _scheduler_tick(session: Session, services: AppServices) -> None:
         _last_outreach_sync_tick = now
     if now - _last_demo_vetting_tick >= 300:
         job_types = (
-            JobType.LEAD_EVALUATION, JobType.GMAIL_SYNC, JobType.DEMO_VISIT_SYNC,
+            JobType.AUDIENCE_RUN, JobType.LEAD_EVALUATION, JobType.GMAIL_SYNC, JobType.DEMO_VISIT_SYNC,
             JobType.DEMO_GENERATE, JobType.LEGACY_DEMO_BUILD, JobType.DEMO_VET,
         )
         QueueRepository(session).recover_stale_running(
@@ -420,6 +424,7 @@ def _scheduler_tick(session: Session, services: AppServices) -> None:
         _last_demo_vetting_tick = now
     if now - _last_lead_evaluation_tick >= 60:
         enqueue_searches_with_new_evaluations(session)
+        enqueue_searches_with_new_attributes(session)
         enqueue_lead_evaluations(
             session, get_ai_control(services), daily_limit=services.settings.lead_evaluation_daily_limit,
         )

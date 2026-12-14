@@ -174,10 +174,10 @@ def create_audience(
     auth: CurrentAuth,
     services: Services = None,
 ):
-    if not data.services and not data.signals:
+    if not data.services and not data.signals and not data.attribute_workflow:
         raise ValidationError(
             "at least one service is required",
-            {"user_message": "Choose at least one service before creating an audience."},
+            {"user_message": "Choose at least one signal before creating a search."},
         )
     service = _service(session, auth, services)
     profile = service.create_profile(data, commit=False)
@@ -242,8 +242,10 @@ def audience_performance_summary(
 @audience_router.get("/overview", response_model=WorkspaceOverviewRead)
 def workspace_audience_overview(session: DbSession, auth: CurrentAuth):
     workspace_id = auth.workspace_id or "workspace_default"
+    counts, counts_by_product = WorkspaceLeadService(session, workspace_id=workspace_id).overview_counts()
     return WorkspaceOverviewRead(
-        counts=WorkspaceLeadService(session, workspace_id=workspace_id).counts(),
+        counts=counts,
+        counts_by_product=counts_by_product,
         audiences=TerritoryMetricsService(
             session,
             workspace_id=workspace_id,

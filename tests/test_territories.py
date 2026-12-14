@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.orm import sessionmaker
 
 import job_queue.worker as queue_worker
@@ -12,6 +12,7 @@ from campaigns.repository import CampaignRepository
 from audience_runs.service import AudienceRunService, _territory_niches
 from audience_runs.outreach import AudienceOutreachService
 from audience_runs.schemas import AudienceResultUpdate
+from audience_runs.scheduler import enqueue_searches_with_new_attributes
 from campaigns.service import CampaignService
 from business_attributes.repository import (
     BusinessAttributeKey,
@@ -44,12 +45,14 @@ from job_queue.schemas import JobType
 from job_queue.repository import QueueRepository
 from job_queue.service import QueueService
 from products.repository import ProductRepository
-from products.schemas import ProductCreate, QualificationCriterion
+from products.schemas import BasicProductCreate, ProductCreate, ProductUpdate, QualificationCriterion
+from products.service import ProductService
 from shared.errors import ConflictError, NotFoundError, ValidationError
 from shared.utils import new_id, utcnow
 from territories.routes import (
     create_audience as create_profile_route,
     current_audience_batch as current_profile_batch,
+    workspace_audience_overview,
 )
 from territories.schemas import (
     ProfileCreate,
@@ -74,7 +77,10 @@ from leads.evaluation import (
 )
 from website_capture.contracts import ViewportCapture, WebsiteCaptureResult
 from leads.workspace import WorkspaceLeadService
-from leads.evaluation_scheduler import enqueue_lead_evaluations, enqueue_searches_with_new_evaluations
+from leads.evaluation_scheduler import (
+    enqueue_lead_evaluations,
+    enqueue_searches_with_new_evaluations,
+)
 from leads.assessment import POLICY_VERSION
 from leads.evaluated import update_evaluation_review
 from leads.opportunity import OPPORTUNITY_FINDING_ORDER, OPPORTUNITY_SORT_VERSION
@@ -1857,6 +1863,156 @@ def test_dismissed_business_stays_out_of_refills_and_can_be_restored() -> None:
         assert next(
             lead for lead in restored if lead.business_id == dismissed.business_id
         ).review_status.value == "unreviewed"
+
+
+def test_offer_workflows_match_and_dismiss_the_same_business_independently() -> None:
+    workspace = "workspace:first"
+    with _session_factory()() as session:
+        website_offer = _offer(session, workspace_id=workspace)
+        products = ProductRepository(session, workspace_id=workspace)
+        attributes_offer = products.create(ProductCreate(
+            product_name="Scheduling tool",
+            target_customer="HVAC contractors",
+            target_geography="Toronto",
+            qualification_criteria=[QualificationCriterion(label="Local service business")],
+        ))
+        _niche(session, slug="home_service_hvac", label="HVAC contractors")
+        _seed_hvac_businesses(session)
+        first, second = session.scalars(select(BusinessModel).order_by(BusinessModel.display_name)).all()
+        _store_test_evaluation(session, first.id, workspace_id=workspace)
+        _store_google_reviews(session, second.id, 30)
+        session.add(SignalDefinitionModel(
+            id=new_id("signal"), key="google_review_count", label="Google review count",
+            value_type="number", category="reputation", status="active",
+        ))
+        session.commit()
+        territories = TerritoryService(session, workspace_id=workspace)
+        profiles = [
+            territories.create_profile(_profile_create(
+                session, product_id=offer.id, trades=["hvac"], customer_kind="residential",
+                market={"city": "Toronto", "radius_km": 25}, signals=[], exclude=[], limit=3,
+            ))
+            for offer in (website_offer, attributes_offer)
+        ]
+        workflow = {
+            "kind": "business_attributes",
+            "rules": [
+                {"attribute": "google_review_count", "operator": "at_least", "value": 20,
+                 "providers": ["google_places"]},
+            ],
+        }
+        patch = ProductUpdate(lead_workflow=workflow)
+        products.update(attributes_offer.id, patch)
+        products.update(attributes_offer.id, patch)
+        assert attributes_offer.lead_workflow_version == 1
+        jobs = list(session.scalars(select(QueueJobModel).where(
+            QueueJobModel.type == JobType.AUDIENCE_RUN.value,
+        )))
+        assert [job.payload["audience_run_id"] for job in jobs] == [profiles[1].id]
+
+        searches = AudienceRunService(session, workspace_id=workspace)
+        for profile in profiles:
+            searches.process(searches.create(profile.id).id)
+        website, attribute = [searches.latest_leads_for_audience(profile.id) for profile in profiles]
+        assert [item.business_id for item in website] == [first.id]
+        assert [item.business_id for item in attribute] == [first.id, second.id]
+        assert attribute[1].lead_match[0].value == 30
+        assert attribute[1].lead_match[0].source == "google_places"
+        assert session.get(LeadEvaluationModel, (workspace, second.id)) is None
+        all_leads = WorkspaceLeadService(session, workspace_id=workspace).page().items
+        assert sum(item.business_id == first.id for item in all_leads) == 2
+
+        overview = workspace_audience_overview(session, SimpleNamespace(workspace_id=workspace))
+        assert overview.counts.leads == 3
+        assert overview.counts_by_product[website_offer.id].leads == 1
+        assert overview.counts_by_product[attributes_offer.id].leads == 2
+
+        searches.update_result(website[0].id, AudienceResultUpdate(review_status="not_fit"))
+        reader = WorkspaceLeadService(session, workspace_id=workspace)
+        assert not reader.page(product_id=website_offer.id).items
+        assert {item.business_id for item in reader.page(product_id=attributes_offer.id).items} == {
+            first.id, second.id,
+        }
+        overview = workspace_audience_overview(session, SimpleNamespace(workspace_id=workspace))
+        assert overview.counts_by_product[website_offer.id].dismissed == 1
+        assert overview.counts_by_product[attributes_offer.id].dismissed == 0
+
+        workflow["rules"][0]["value"] = 25
+        products.update(attributes_offer.id, ProductUpdate(lead_workflow=workflow))
+        assert not WorkspaceLeadService(session, workspace_id=workspace).page(product_id=attributes_offer.id).items
+        with pytest.raises(ConflictError):
+            AudienceOutreachService(session, workspace_id=workspace).promote(attribute[1].id)
+        searches.process(profiles[1].id)
+        assert [item.business_id for item in searches.latest_leads_for_audience(profiles[1].id)] == [second.id]
+
+        _store_google_reviews(session, first.id, 50)
+        assert enqueue_searches_with_new_attributes(session) == 1
+        searches.process(profiles[1].id)
+        assert {item.business_id for item in searches.latest_leads_for_audience(profiles[1].id)} == {
+            first.id, second.id,
+        }
+
+        fact = session.scalar(select(BusinessAttributeModel).where(
+            BusinessAttributeModel.business_id == second.id,
+            BusinessAttributeModel.attribute_key == "google_review_count",
+        ))
+        fact.expires_at = utcnow() - timedelta(seconds=1)
+        session.commit()
+        assert [item.business_id for item in searches.latest_leads_for_audience(profiles[1].id)] == [first.id]
+        assert [item.business_id for item in WorkspaceLeadService(
+            session, workspace_id=workspace,
+        ).page(product_id=attributes_offer.id).items] == [first.id]
+
+
+def test_search_rules_are_saved_and_run_independently_for_one_product() -> None:
+    workspace = "workspace:first"
+    with _session_factory()() as session:
+        session.execute(text("PRAGMA foreign_keys = ON"))
+        products = ProductService(session, workspace_id=workspace, llm=None, browser=None, search=None)
+        product = products.create(BasicProductCreate(product_name="Scheduling"))
+        assert product.product_description is None
+        _niche(session, slug="home_service_hvac", label="HVAC contractors")
+        _seed_hvac_businesses(session)
+        first, second = session.scalars(select(BusinessModel).order_by(BusinessModel.display_name)).all()
+        _store_google_reviews(session, first.id, 20)
+        _store_google_reviews(session, second.id, 40)
+        session.add(SignalDefinitionModel(
+            id=new_id("signal"), key="google_review_count", label="Google review count",
+            value_type="number", category="reputation", status="active",
+        ))
+        session.commit()
+
+        def workflow(operator: str, threshold: int) -> dict:
+            return {"rules": [{"attribute": "google_review_count", "operator": operator, "value": threshold}]}
+
+        def create(operator: str, threshold: int):
+            return create_profile_route(
+                _profile_create(
+                    session, product_id=product.id, trades=["hvac"], customer_kind="residential",
+                    market={"city": "Toronto", "radius_km": 25}, attribute_workflow=workflow(operator, threshold),
+                ),
+                session, SimpleNamespace(workspace_id=workspace), services=None,
+            )
+
+        low = create("at_most", 25)
+        high = create("at_least", 35)
+        assert low.audience.id != high.audience.id
+        assert [item.business_id for item in low.batch.leads] == [first.id]
+        assert [item.business_id for item in high.batch.leads] == [second.id]
+        assert low.batch.leads[0].lead_match[0].value == 20
+        assert {item.business_id for item in WorkspaceLeadService(session, workspace_id=workspace).page().items} == {
+            first.id, second.id,
+        }
+
+        service = TerritoryService(session, workspace_id=workspace)
+        service.update(low.audience.id, TerritoryUpdate(attribute_workflow=workflow("at_most", 10)))
+        assert session.get(TerritoryModel, low.audience.id).match_state == "queued"
+        reader = WorkspaceLeadService(session, workspace_id=workspace)
+        assert [item.business_id for item in reader.page().items] == [second.id]
+        AudienceOutreachService(session, workspace_id=workspace).promote(high.batch.leads[0].id)
+        products.delete(product.id)
+        assert not session.scalars(select(TerritoryModel).where(TerritoryModel.product_id == product.id)).all()
+        assert len(session.scalars(select(BusinessModel)).all()) == 2
 
 
 def test_dismissed_business_stays_out_of_other_saved_searches_in_workspace() -> None:

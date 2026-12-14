@@ -28,6 +28,7 @@ def enqueue_refill_if_depleted(
         .outerjoin(LeadModel, LeadModel.id == AudienceResultModel.outreach_lead_id)
         .where(
             AudienceResultModel.audience_id == territory.id,
+            AudienceResultModel.rank_position > 0,
             LeadModel.shortlisted_at.is_(None),
             LeadModel.last_contacted_at.is_(None),
             or_(

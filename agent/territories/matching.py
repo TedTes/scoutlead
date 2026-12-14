@@ -28,6 +28,7 @@ from db.models import (
     ContactModel,
     SignalDefinitionModel,
 )
+from products.lead_workflow import AttributeLeadWorkflow, rule_evidence
 from shared.errors import ConflictError
 from shared.geospatial import haversine_distance_km_expression
 from shared.utils import utcnow
@@ -82,11 +83,12 @@ class ProfileMatchService:
         limit: int,
         exclude_business_ids: set[str] | None = None,
         evaluation_condition=None,
+        workflow: AttributeLeadWorkflow | None = None,
     ) -> list[dict[str, Any]]:
         if not niche_ids or limit <= 0:
             return []
         statement, cutoff, signal_specs = self._ranked_candidates(
-            profile, niche_ids, limit, exclude_business_ids, evaluation_condition,
+            profile, niche_ids, limit, exclude_business_ids, evaluation_condition, workflow,
         )
         ranked = self.session.execute(statement).mappings().all()
         business_ids = [str(item["id"]) for item in ranked]
@@ -106,6 +108,11 @@ class ProfileMatchService:
                 rank_position=rank_position,
                 selected_services=profile.service_keys or [],
                 signal_specs=signal_specs,
+                workflow_evidence=[
+                    rule_evidence(rule, facts_by_business[business_id][rule.attribute])
+                    for index, rule in enumerate(workflow.rules)
+                    if item[f"rule_{index}"] and rule.attribute in facts_by_business[business_id]
+                ] if workflow else None,
             )
             for rank_position, (business_id, item) in enumerate(zip(business_ids, ranked), start=1)
         ]
@@ -116,7 +123,7 @@ class ProfileMatchService:
         )
         return list(self.session.scalars(statement))
 
-    def _ranked_candidates(self, profile, niche_ids, limit, exclude_business_ids, condition):
+    def _ranked_candidates(self, profile, niche_ids, limit, exclude_business_ids, condition, workflow=None):
         cutoff = utcnow() - timedelta(days=profile.evidence_max_age_days)
         statement = (
             select(BusinessModel.id)
@@ -130,6 +137,13 @@ class ProfileMatchService:
         )
         if condition is not None:
             statement = statement.where(condition)
+        if workflow is not None:
+            checks = workflow.conditions(profile)
+            combine = and_ if workflow.match == "all" else or_
+            statement = statement.where(combine(*checks)).add_columns(*(
+                case((check, True), else_=False).label(f"rule_{index}")
+                for index, check in enumerate(checks)
+            ))
         if exclude_business_ids:
             statement = statement.where(BusinessModel.id.not_in(exclude_business_ids))
         location_market_keys = _profile_location_market_keys(profile)
@@ -220,7 +234,7 @@ class ProfileMatchService:
                 continue
             statement = statement.where(or_(field.is_(False), field.is_(None)))
 
-        selected_signals = _selected_profile_signals(profile)
+        selected_signals = [] if workflow is not None else _selected_profile_signals(profile)
         signal_specs = self._signal_specs(selected_signals)
         matches = {}
         missing_website = []
@@ -410,6 +424,7 @@ class ProfileMatchService:
         rank_position: int,
         selected_services: list[str],
         signal_specs: list[SignalMatchSpec],
+        workflow_evidence: list[dict] | None,
     ) -> dict[str, Any]:
         contact = next(
             (
@@ -519,7 +534,10 @@ class ProfileMatchService:
             },
             "search_match": {
                 "status": "matched",
-                "reason": "This business matches the saved-search filters.",
+                "reason": (
+                    "This business matches the offer's verified attribute rules."
+                    if workflow_evidence is not None else "This business matches the saved-search filters."
+                ),
             },
         }
         return {
@@ -529,6 +547,7 @@ class ProfileMatchService:
             "geography": business.geography or business.address,
             "contact_email": contact.email if contact else None,
             "source": observation.source if observation else "business_index",
+            **({"lead_match": workflow_evidence} if workflow_evidence is not None else {}),
             "raw": raw,
         }
 

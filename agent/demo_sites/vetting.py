@@ -64,7 +64,9 @@ def enqueue_nightly_vetting(
         session.rollback()
         return
     excluded = {str(job.payload["business_id"]) for job in prior_jobs if job.payload.get("review")}
-    excluded.update(dismissed_business_ids(session, workspace_id=audience.workspace_id))
+    excluded.update(dismissed_business_ids(
+        session, workspace_id=audience.workspace_id, product_id=audience.product_id,
+    ))
     candidates = session.scalars(
         select(AudienceResultModel.business_id)
         .where(
@@ -121,7 +123,9 @@ def vet_business(session: Session, settings: Settings, llm: LLMClient, job: Queu
         audience is None or audience.workspace_id != settings.demo_workspace_id
         or audience.id != settings.demo_vetting_audience_id or audience.status != "active"
         or result is None or result.outreach_lead_id or business is None
-        or business_id in dismissed_business_ids(session, workspace_id=audience.workspace_id)
+        or business_id in dismissed_business_ids(
+            session, workspace_id=audience.workspace_id, product_id=audience.product_id,
+        )
     ):
         return
     attributes = BusinessAttributeRepository(session).map_for_businesses([business_id]).get(business_id, {})

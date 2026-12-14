@@ -3,7 +3,9 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Response, status
 
 from app.dependencies import AppServices, CurrentAuth, DbSession, get_services
+from products.lead_workflow import LeadMatchAttribute, rule_catalog
 from products.schemas import (
+    BasicProductCreate,
     ProductCreate,
     ProductDescriptionCreate,
     ProductDuplicate,
@@ -32,7 +34,7 @@ def _service(
 
 @router.post("", response_model=ProductRead)
 def create_product(
-    product: ProductCreate,
+    product: ProductCreate | BasicProductCreate,
     session: DbSession,
     services: Annotated[AppServices, Depends(get_services)],
     auth: CurrentAuth,
@@ -67,6 +69,14 @@ def list_products(
     auth: CurrentAuth,
 ):
     return _service(session, services, auth).list()
+
+
+@router.get("/lead-match-attributes", response_model=list[LeadMatchAttribute])
+def lead_match_attributes(session: DbSession, auth: CurrentAuth):
+    return [
+        {"key": definition.key, "label": definition.label, "value_type": definition.value_type}
+        for definition in rule_catalog(session)
+    ]
 
 
 @router.get("/{product_id}", response_model=ProductRead)

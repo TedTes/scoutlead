@@ -28,6 +28,7 @@ def _reset_scheduler_state(monkeypatch) -> None:
     monkeypatch.setattr(worker, "monotonic", lambda: 100.0)
     monkeypatch.setattr(worker, "enqueue_due_business_index_refreshes", lambda session: 0)
     monkeypatch.setattr(worker, "enqueue_searches_with_new_evaluations", lambda session: 0)
+    monkeypatch.setattr(worker, "enqueue_searches_with_new_attributes", lambda session: 0)
     monkeypatch.setattr(worker, "get_ai_control", lambda services: object())
 
 

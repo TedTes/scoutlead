@@ -4,6 +4,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from products.lead_workflow import AttributeLeadWorkflow
 from products.integrations import ProductIntegrationPreferences
 
 
@@ -45,6 +46,7 @@ class ProductBase(BaseModel):
     constraints: list[str] = Field(default_factory=list)
     offer_summary: str | None = Field(default=None, min_length=1)
     ideal_customer_signals: list[str] = Field(default_factory=list)
+    lead_workflow: AttributeLeadWorkflow | None = None
     exclusions: list[str] = Field(default_factory=list)
     typical_deal_value: str | None = Field(default=None, min_length=1)
     source_url: str | None = None
@@ -68,6 +70,13 @@ class ProductBase(BaseModel):
 
 class ProductCreate(ProductBase):
     pass
+
+
+class BasicProductCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    product_name: str = Field(min_length=1, max_length=255)
+    product_description: str | None = None
 
 
 class ProductDuplicate(BaseModel):
@@ -164,6 +173,7 @@ class ProductUpdate(BaseModel):
     constraints: list[str] | None = None
     offer_summary: str | None = Field(default=None, min_length=1)
     ideal_customer_signals: list[str] | None = None
+    lead_workflow: AttributeLeadWorkflow | None = None
     exclusions: list[str] | None = None
     typical_deal_value: str | None = Field(default=None, min_length=1)
     source_url: str | None = None

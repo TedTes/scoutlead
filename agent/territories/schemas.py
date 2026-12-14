@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from audience_runs.schemas import AudienceLeadRead
 from job_queue.schemas import QueueJobRead
+from products.lead_workflow import AttributeLeadWorkflow
 
 
 UNBOUNDED_REVIEW_COUNT_SENTINEL = 500
@@ -186,6 +187,7 @@ class TerritoryUpdate(BaseModel):
     min_review_count: int | None = Field(default=None, ge=0)
     max_review_count: int | None = Field(default=None, ge=0)
     service_keys: list[str] | None = None
+    attribute_workflow: AttributeLeadWorkflow | None = None
     signal_keys: list[str] | None = None
     exclusion_keys: list[str] | None = None
     refill_policy: TerritoryRefillPolicy | None = None
@@ -321,6 +323,7 @@ class ProfileCreate(BaseModel):
     market: ProfileMarket | None = None
     markets: list[ProfileMarket] = Field(default_factory=list, max_length=5)
     services: list[str] = Field(default_factory=list, max_length=20)
+    attribute_workflow: AttributeLeadWorkflow | None = None
     signals: list[str] = Field(default_factory=list, max_length=50)
     exclude: list[ProfileExclusion] = Field(
         default_factory=lambda: list(ProfileExclusion)

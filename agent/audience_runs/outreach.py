@@ -2,13 +2,15 @@ from __future__ import annotations
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from audience_runs.service import AudienceRunService
 
 from campaigns.repository import CampaignRepository
 from campaigns.schemas import CampaignCreate, CampaignGoalType
 from db.models import AudienceResultModel, TerritoryModel
 from leads.repository import LeadRepository
 from leads.schemas import LeadRead, LeadReviewStatus, LeadUpdate, QualificationResult
-from shared.errors import NotFoundError
+from products.lead_workflow import effective_workflow
+from shared.errors import ConflictError, NotFoundError
 
 
 class AudienceOutreachService:
@@ -36,6 +38,12 @@ class AudienceOutreachService:
         leads = LeadRepository(self.session, workspace_id=self.workspace_id)
         if result.outreach_lead_id:
             return LeadRead.model_validate(leads.get(result.outreach_lead_id))
+        if effective_workflow(audience) is not None and self.session.scalar(
+            select(AudienceResultModel.id).where(
+                AudienceResultModel.id == result.id, *AudienceRunService._visible_results(audience),
+            )
+        ) is None:
+            raise ConflictError("The saved-search match is no longer current. Refresh the search.")
         campaign_id = audience.outreach_campaign_id
         if campaign_id is None:
             campaign = CampaignRepository(

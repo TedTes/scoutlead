@@ -6,6 +6,7 @@ from enum import StrEnum
 from pydantic import BaseModel, ConfigDict, Field
 
 from leads.schemas import LeadReviewStatus
+from products.lead_workflow import LeadMatchEvidence
 
 
 class AudienceRunState(StrEnum):
@@ -65,6 +66,7 @@ class AudienceLeadRead(BaseModel):
     description: str | None = None
     source: str
     raw_sources: list[dict] = Field(default_factory=list)
+    lead_match: list[LeadMatchEvidence] | None = None
     status: str = "qualified"
     review_status: LeadReviewStatus = LeadReviewStatus.UNREVIEWED
     review_note: str | None = None

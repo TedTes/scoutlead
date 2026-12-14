@@ -59,6 +59,7 @@ class AudiencePerformanceRead(BaseModel):
 
 class WorkspaceOverviewRead(BaseModel):
     counts: WorkspaceLeadCounts
+    counts_by_product: dict[str, WorkspaceLeadCounts]
     audiences: list[AudiencePerformanceRead]
 
 

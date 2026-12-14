@@ -17,6 +17,7 @@ from prompts.product_inference import (
 )
 from products.repository import ProductRepository
 from products.schemas import (
+    BasicProductCreate,
     DiscoverySource,
     DiscoverySourceType,
     ProductCreate,
@@ -50,7 +51,21 @@ class ProductService:
         self.browser = browser
         self.search = search
 
-    def create(self, product: ProductCreate) -> ProductModel:
+    def create(self, product: ProductCreate | BasicProductCreate) -> ProductModel:
+        if isinstance(product, BasicProductCreate):
+            name = normalize_text(product.product_name)
+            if not name:
+                raise ValidationError("Enter a product name.")
+            description = (product.product_description or "").strip() or None
+            product = ProductCreate(
+                product_name=name,
+                product_description=description,
+                offer_summary=description,
+                target_customer="Defined in saved searches",
+                target_geography="Defined in saved searches",
+                qualification_criteria=[{"label": "Saved search criteria"}],
+                source_evidence={"source": "basic_product"},
+            )
         return self.products.create(product)
 
     def create_from_description(self, request: ProductDescriptionCreate) -> ProductModel:
@@ -154,6 +169,7 @@ class ProductService:
         data["source_url"] = None
         data["source_fingerprint"] = None
         data["source_last_checked_at"] = None
+        data["lead_workflow"] = None
         evidence = data.get("source_evidence") if isinstance(data.get("source_evidence"), dict) else {}
         evidence.update(
             {
@@ -272,6 +288,7 @@ class ProductService:
             },
         )
         self._assert_grounded_inference(draft, inspection, context)
+        draft.lead_workflow = None
         draft = self._attach_source_metadata(
             draft,
             source_url=source_url,

@@ -1219,7 +1219,18 @@ def _page_signals(
             dom_complete=dom_complete,
         )
 
+    booking_evidence = [
+        _evidence(page.url, "Booking form or booking link")
+        for page in pages
+        if page.has_booking_form or any(
+            re.search(r"/(?:book(?:-now|-online)?|booking|appointments?|schedule(?:-online)?)(?:[/?#]|$)",
+                      urlparse(link.lower()).path)
+            or any(marker in link.lower() for marker in EMBEDDED_BOOKING_MARKERS)
+            for link in page.links
+        ) or any(marker in page.html.lower() for marker in EMBEDDED_BOOKING_MARKERS)
+    ]
     signal_evidence = {
+        "online_booking_present": booking_evidence,
         "primary_cta_present": _aggregate_evidence(pages, "primary_cta"),
         "click_to_call_present": _aggregate_evidence(pages, "click_to_call"),
         "online_payment_or_financing_present": _aggregate_evidence(
@@ -1274,6 +1285,7 @@ def _page_signals(
         "contact_page_url": contact_page_url,
         "contact_form_url": None,
         "booking_url": None,
+        "online_booking_present": _known_boolean(bool(booking_evidence), dom_complete=dom_complete),
         "local_business_schema_present": local_business_schema_present,
         "title_and_meta_present": _known_boolean(
             bool(homepage and homepage.title and homepage.description),

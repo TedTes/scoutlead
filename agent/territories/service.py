@@ -20,6 +20,7 @@ from db.models import (
 )
 from outcomes.policy import CONTACT_ATTEMPT_OUTCOMES, POSITIVE_OUTCOMES
 from niches.resolver import resolve_niche
+from products.lead_workflow import validate_workflow
 from products.repository import DEFAULT_WORKSPACE_ID, ProductRepository
 from shared.errors import NotFoundError, ValidationError
 from shared.utils import new_id, normalize_text, utcnow
@@ -242,6 +243,10 @@ class TerritoryService:
                 "profile contains unknown website opportunities",
                 {"service_keys": unknown_services},
             )
+        workflow = data.attribute_workflow.model_dump(mode="json") if data.attribute_workflow else None
+        validate_workflow(self.session, workflow)
+        if workflow and service_keys:
+            raise ValidationError("Choose website opportunities or business attributes for this search.")
         mapped_signals = signal_keys_for_opportunities(service_keys)
         signals = list(dict.fromkeys([*mapped_signals, *data.signals]))
         allowed_signals = {option["key"] for option in self.profile_signal_options()}
@@ -293,6 +298,8 @@ class TerritoryService:
             "limit": data.limit,
             "exclude_already_delivered": True,
         }
+        if workflow:
+            criteria["attribute_workflow"] = workflow
         profile = self.create(
             TerritoryCreate(
                 product_id=data.product_id,
@@ -336,6 +343,7 @@ class TerritoryService:
                 ),
                 refill_policy=data.refill_policy,
                 batch_size=data.limit,
+                search_contract={"attribute_workflow": workflow} if workflow else {},
                 criteria_hash=_criteria_hash(criteria),
                 confirmed=True,
             ),
@@ -701,7 +709,14 @@ class TerritoryService:
             "batch_size",
             "min_fit",
         }
-        criteria_changed = bool(criteria_fields & values.keys())
+        existing_workflow = (model.search_contract or {}).get("attribute_workflow")
+        workflow_changed = "attribute_workflow" in values
+        workflow = values.pop("attribute_workflow", None)
+        if workflow_changed:
+            validate_workflow(self.session, workflow)
+            if workflow and values.get("service_keys", model.service_keys):
+                raise ValidationError("Choose website opportunities or business attributes for this search.")
+        criteria_changed = workflow_changed or bool(criteria_fields & values.keys())
         prospective_min_rating = values.get("min_google_rating", model.min_google_rating)
         prospective_max_rating = values.get("max_google_rating", model.max_google_rating)
         if (
@@ -736,6 +751,13 @@ class TerritoryService:
         model = self.territories.update(territory_id, normalized, commit=False)
         if "market_key" in values:
             model.market_key = values["market_key"]
+        if workflow_changed:
+            contract = dict(model.search_contract or {})
+            if workflow:
+                contract["attribute_workflow"] = workflow
+            else:
+                contract.pop("attribute_workflow", None)
+            model.search_contract = contract
         if criteria_changed:
             model.criteria_version += 1
             criteria = {
@@ -754,7 +776,11 @@ class TerritoryService:
                 "batch_size": model.batch_size,
                 "min_fit": model.min_fit,
             }
+            if attribute_workflow := (model.search_contract or {}).get("attribute_workflow"):
+                criteria["attribute_workflow"] = attribute_workflow
             model.criteria_hash = _criteria_hash(criteria)
+            if model.status == "active" and (existing_workflow or workflow):
+                model.match_state = "queued"
         if "refill_policy" in values:
             policy = (
                 values["refill_policy"].value

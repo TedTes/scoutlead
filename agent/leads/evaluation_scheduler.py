@@ -46,7 +46,10 @@ def enqueue_lead_evaluations(session, ai, *, daily_limit: int) -> int:
 
     profiles = list(session.scalars(
         select(TerritoryModel).join(NicheModel, NicheModel.id == TerritoryModel.niche_id)
+        .join(ProductModel, ProductModel.id == TerritoryModel.product_id)
         .where(TerritoryModel.status == "active", NicheModel.active.is_(True),
+               ProductModel.lead_workflow.is_(None),
+               TerritoryModel.search_contract["attribute_workflow"]["kind"].as_string().is_(None), ProductModel.archived_at.is_(None),
                TerritoryModel.match_started_at.is_not(None))
         .order_by(TerritoryModel.updated_at.desc(), TerritoryModel.id)
     ))
@@ -70,7 +73,9 @@ def enqueue_lead_evaluations(session, ai, *, daily_limit: int) -> int:
         try:
             candidates = matcher.candidate_ids(
                 profile=profile, niche_ids=[profile.niche_id], limit=1,
-                condition=_evaluation_candidate(workspace, now, include_websites=model is not None),
+                condition=_evaluation_candidate(
+                    workspace, profile.product_id, now, include_websites=model is not None,
+                ),
             )
         except ConflictError:
             # A legacy saved search without usable geography cannot be matched.
@@ -84,7 +89,7 @@ def enqueue_lead_evaluations(session, ai, *, daily_limit: int) -> int:
     return queued
 
 
-def _evaluation_candidate(workspace: str, now, *, include_websites: bool):
+def _evaluation_candidate(workspace: str, product_id: str, now, *, include_websites: bool):
     recent_attempt = exists(select(QueueJobModel.id).where(
         QueueJobModel.type == JobType.LEAD_EVALUATION,
         QueueJobModel.payload["workspace_id"].as_string() == workspace,
@@ -95,8 +100,8 @@ def _evaluation_candidate(workspace: str, now, *, include_websites: bool):
                  QueueJobModel.updated_at > now - timedelta(days=1)),
         ),
     ).correlate(BusinessModel))
-    worked = exists(select(LeadModel.id).join(ProductModel, ProductModel.id == LeadModel.product_id).where(
-        ProductModel.workspace_id == workspace, LeadModel.business_id == BusinessModel.id,
+    worked = exists(select(LeadModel.id).where(
+        LeadModel.product_id == product_id, LeadModel.business_id == BusinessModel.id,
         or_(LeadModel.shortlisted_at.is_not(None), LeadModel.last_contacted_at.is_not(None),
             LeadModel.review_status == "not_fit"),
     ).correlate(BusinessModel))
@@ -133,8 +138,11 @@ def enqueue_searches_with_new_evaluations(session) -> int:
             ),
         ).correlate(TerritoryModel)
     )
-    profiles = list(session.scalars(select(TerritoryModel.id).where(
-        TerritoryModel.status == "active", new_review,
+    profiles = list(session.scalars(select(TerritoryModel.id)
+        .join(ProductModel, ProductModel.id == TerritoryModel.product_id).where(
+        TerritoryModel.status == "active", ProductModel.lead_workflow.is_(None),
+               TerritoryModel.search_contract["attribute_workflow"]["kind"].as_string().is_(None),
+        ProductModel.archived_at.is_(None), new_review,
     ).order_by(TerritoryModel.match_started_at, TerritoryModel.id).limit(20)))
     queue = QueueService(session)
     for profile_id in profiles:

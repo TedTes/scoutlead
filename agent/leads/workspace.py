@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import json
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Literal
@@ -36,6 +37,7 @@ from leads.opportunity import (
 from leads.schemas import ContactVerificationStatus, LeadRead, WorkspaceLeadCounts
 from outcomes.follow_ups import OUTREACH_ZONE, REPLYABLE, display_stage
 from outcomes.policy import CONTACT_ATTEMPT_OUTCOMES
+from products.lead_workflow import saved_search_workflow
 from shared.utils import utcnow
 from suppressions.repository import SUPPRESSED_STATUSES, normalize_domain, normalize_email, normalize_phone
 from tools.verify import EMAIL_RE
@@ -96,6 +98,8 @@ class _Candidate:
     due_at: datetime | None = None
     contact_email: str | None = None
     email_status: str | None = None
+    qualifying_match: bool = False
+    attribute_search: bool = False
 
     @property
     def business_id(self) -> str:
@@ -106,10 +110,11 @@ class _Candidate:
         return self.review_status == "not_fit" or self.contact_policy_status != "allowed"
 
     @property
-    def priority(self) -> tuple[int, int, int, float]:
+    def priority(self) -> tuple[int, int, int, int, float]:
         return (
             int(self.shortlisted_at is not None),
             int(self.contacted_at is not None),
+            int(self.qualifying_match),
             int(self.kind == "audience_result"),
             self.updated_at.timestamp(),
         )
@@ -132,6 +137,14 @@ class WorkspaceLeadService:
         self.session = session
         self.workspace_id = workspace_id
         self._touches: tuple[set[str], set[str]] | None = None
+        self.attribute_products = set(session.scalars(select(ProductModel.id).where(
+            ProductModel.workspace_id == workspace_id, ProductModel.lead_workflow.is_not(None),
+        )))
+
+    def _uses_attributes(self, item):
+        return item.product_id in self.attribute_products or bool(
+            getattr(item, "attribute_search", False) or getattr(item, "lead_match", None)
+        )
 
     def _logged_touches(self) -> tuple[set[str], set[str]]:
         """Lead IDs with a logged reply-worthy touch, and with any logged attempt."""
@@ -160,6 +173,15 @@ class WorkspaceLeadService:
 
     def counts(self) -> WorkspaceLeadCounts:
         return self._counts(self._visible_candidates())
+
+    def overview_counts(self) -> tuple[WorkspaceLeadCounts, dict[str, WorkspaceLeadCounts]]:
+        candidates = self._visible_candidates()
+        by_product: dict[str, list[_Candidate]] = defaultdict(list)
+        for candidate in candidates:
+            by_product[candidate.product_id].append(candidate)
+        return self._counts(candidates), {
+            product_id: self._counts(rows) for product_id, rows in by_product.items()
+        }
 
     def page(
         self,
@@ -194,7 +216,8 @@ class WorkspaceLeadService:
         if view == "inbox" and website != "all":
             filtered = [
                 item for item in filtered
-                if (row := opportunity_rows.get(item.business_id)) and row.website == website
+                if not self._uses_attributes(item)
+                and (row := opportunity_rows.get(item.business_id)) and row.website == website
             ]
         contactable: set[str] = set()
         if by_opportunity:
@@ -234,12 +257,16 @@ class WorkspaceLeadService:
                         else opportunity_findings(reviews[item.business_id])[:2]
                     ),
                 )
-                for item in selected if item.business_id in opportunity_rows and item.business_id in reviews
+                for item in selected if not self._uses_attributes(item)
+                and item.business_id in opportunity_rows and item.business_id in reviews
             } if by_opportunity else {},
         )
 
     def _page_reviews(self, items: list[LeadRead | AudienceLeadRead]) -> dict[str, dict]:
-        business_ids = {item.business_id for item in items if item.business_id}
+        business_ids = {
+            item.business_id for item in items
+            if item.business_id and not self._uses_attributes(item)
+        }
         if not business_ids:
             return {}
         stored = self.session.execute(
@@ -257,9 +284,8 @@ class WorkspaceLeadService:
             for row in stored if not row.review.get("verdict_stale")
         }
 
-    @staticmethod
-    def _opportunity_order(item: _Candidate, rows: dict[str, _Opportunity], contactable: set[str]):
-        row = rows.get(item.business_id)
+    def _opportunity_order(self, item: _Candidate, rows: dict[str, _Opportunity], contactable: set[str]):
+        row = rows.get(item.business_id) if not self._uses_attributes(item) else None
         return (
             item.model_id in contactable,
             row.key if row else EMPTY_OPPORTUNITY_KEY,
@@ -267,7 +293,10 @@ class WorkspaceLeadService:
         )
 
     def _opportunity_rows(self, candidates: list[_Candidate]) -> dict[str, _Opportunity]:
-        business_ids = {item.business_id for item in candidates if item.business_id}
+        business_ids = {
+            item.business_id for item in candidates
+            if item.business_id and not self._uses_attributes(item)
+        }
         if not business_ids:
             return {}
         evaluation = LeadEvaluationModel
@@ -388,7 +417,8 @@ class WorkspaceLeadService:
         return [
             item for item in canonical
             if not self._matches_view(item, "inbox") or (
-                item.key.startswith("business:") and item.key.removeprefix("business:") in reviewable
+                item.qualifying_match if self._uses_attributes(item)
+                else item.business_id in reviewable
             )
         ]
 
@@ -400,11 +430,14 @@ class WorkspaceLeadService:
         else:
             requested = set(lead_ids)
             candidates = [*self._audience_candidates(), *self._legacy_candidates()]
-            keys = {item.key for item in candidates if item.model_id in requested}
+            keys = {(item.product_id, item.key) for item in candidates if item.model_id in requested}
             canonical = self._canonical_candidates(
-                [item for item in candidates if item.key in keys]
+                [item for item in candidates if (item.product_id, item.key) in keys]
             )
-        return sorted(item.key for item in self._filter(canonical, "inbox", search))
+        return sorted({
+            item.key for item in self._filter(canonical, "inbox", search)
+            if not self._uses_attributes(item)
+        })
 
     def _filter(
         self, candidates: list[_Candidate], view: WorkspaceLeadView, search: str | None,
@@ -545,14 +578,15 @@ class WorkspaceLeadService:
     ) -> list[_Candidate]:
         if candidates is None:
             candidates = [*self._audience_candidates(product_id), *self._legacy_candidates(product_id)]
-        canonical: dict[str, _Candidate] = {}
+        canonical: dict[tuple[str, str], _Candidate] = {}
         for candidate in candidates:
-            current = canonical.get(candidate.key)
+            key = (candidate.product_id, candidate.key)
+            current = canonical.get(key)
             if current is None:
-                canonical[candidate.key] = candidate
+                canonical[key] = candidate
                 continue
             representative = candidate if candidate.priority > current.priority else current
-            canonical[candidate.key] = replace(
+            canonical[key] = replace(
                 representative,
                 review_status=(
                     "not_fit" if current.dismissed or candidate.dismissed
@@ -572,6 +606,7 @@ class WorkspaceLeadService:
                 ),
                 due_at=representative.due_at,
                 outreach_stage=representative.outreach_stage,
+                qualifying_match=current.qualifying_match or candidate.qualifying_match,
                 created_at=min(
                     current.created_at,
                     candidate.created_at,
@@ -587,12 +622,17 @@ class WorkspaceLeadService:
         return list(canonical.values())
 
     def _audience_candidates(self, product_id: str | None = None) -> list[_Candidate]:
+        has_search_rules = (
+            TerritoryModel.search_contract["attribute_workflow"]["kind"].as_string() == "business_attributes"
+        )
         selected = self.session.execute(
             select(
                 AudienceResultModel.id,
+                AudienceResultModel.audience_id,
                 AudienceResultModel.business_id,
                 AudienceResultModel.outreach_lead_id,
                 TerritoryModel.product_id,
+                has_search_rules.label("attribute_search"),
                 case(
                     (LeadModel.id.is_not(None), LeadModel.contact_email),
                     else_=AudienceResultModel.match_snapshot["contact_email"].as_string(),
@@ -612,14 +652,45 @@ class WorkspaceLeadService:
                 LeadModel.next_follow_up_at,
             )
             .join(TerritoryModel, AudienceResultModel.audience_id == TerritoryModel.id)
+            .join(ProductModel, ProductModel.id == TerritoryModel.product_id)
             .outerjoin(LeadModel, AudienceResultModel.outreach_lead_id == LeadModel.id)
             .where(
                 TerritoryModel.workspace_id == self.workspace_id,
                 TerritoryModel.status != "archived",
                 TerritoryModel.product_id == product_id if product_id is not None else True,
-                or_(AudienceResultModel.rank_position >= 1, AudienceResultModel.outreach_lead_id.is_not(None)),
+                or_(
+                    and_(
+                        AudienceResultModel.rank_position >= 1,
+                        func.coalesce(AudienceResultModel.match_snapshot["lead_workflow_version"].as_integer(), 0)
+                        == case((has_search_rules, 0), else_=ProductModel.lead_workflow_version),
+                        func.coalesce(
+                            AudienceResultModel.match_snapshot["criteria_version"].as_integer(),
+                            TerritoryModel.criteria_version,
+                        ) == TerritoryModel.criteria_version,
+                    ),
+                    AudienceResultModel.outreach_lead_id.is_not(None),
+                ),
             )
         ).all()
+        attribute_audiences = {
+            item.audience_id for item in selected if self._uses_attributes(item)
+        }
+        eligible = set()
+        if attribute_audiences:
+            groups: dict[tuple[str, int, int, str], list[TerritoryModel]] = defaultdict(list)
+            for audience in self.session.scalars(
+                select(TerritoryModel)
+                .where(TerritoryModel.id.in_(attribute_audiences))
+            ):
+                key = (audience.product_id, audience.evidence_max_age_days, audience.criteria_version,
+                       json.dumps(saved_search_workflow(audience), sort_keys=True))
+                groups[key].append(audience)
+            for group in groups.values():
+                eligible.update(self.session.scalars(
+                    select(AudienceResultModel.id).where(
+                        *AudienceRunService._visible_results(group[0], [audience.id for audience in group])
+                    )
+                ))
         candidates: list[_Candidate] = []
         for item in selected:
             policy = item.contact_policy_status or "allowed"
@@ -652,6 +723,8 @@ class WorkspaceLeadService:
                     due_at=item.next_follow_up_at,
                     contact_email=item.contact_email,
                     email_status=item.verification_status,
+                    qualifying_match=item.id in eligible,
+                    attribute_search=bool(item.attribute_search),
                 )
             )
         return candidates

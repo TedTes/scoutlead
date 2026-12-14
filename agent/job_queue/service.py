@@ -18,12 +18,16 @@ class QueueService:
         audience_run_id: str,
         *,
         delay_seconds: int = 0,
+        workflow_version: int | None = None,
         commit: bool = True,
     ):
         return self.queue.enqueue_once(
             JobType.AUDIENCE_RUN,
             {"audience_run_id": audience_run_id},
-            dedupe_key=audience_run_id,
+            dedupe_key=(
+                f"{audience_run_id}:workflow:{workflow_version}"
+                if workflow_version is not None else audience_run_id
+            ),
             parent_run_id=audience_run_id,
             delay_seconds=delay_seconds,
             max_attempts=3,
