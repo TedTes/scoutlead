@@ -3,7 +3,6 @@ export type Screen =
   | "audiences"
   | "overview"
   | "integrations"
-  | "product"
   | "results";
 
 export type LeadWorkflowView = "inbox" | "this_week" | "shortlisted" | "contacted" | "dismissed" | "all";

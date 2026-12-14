@@ -1,4 +1,4 @@
-import { ChevronDown, CircleHelp, LogOut, Settings, User } from "lucide-react";
+import { ChevronRight, ChevronUp, CircleHelp, ExternalLink, LogOut, Settings, User } from "lucide-react";
 import { useRef } from "react";
 
 export function AccountMenu({ imageUrl, name, email, onSettings, onProfile, onSignOut }: {
@@ -39,7 +39,7 @@ export function AccountMenu({ imageUrl, name, email, onSettings, onProfile, onSi
           {imageUrl ? <img src={imageUrl} alt="" referrerPolicy="no-referrer" /> : <User size={17} aria-hidden="true" />}
         </span>
         <span className="rail-account-label">{name || email || "Account"}</span>
-        <ChevronDown size={14} aria-hidden="true" />
+        <ChevronUp size={14} aria-hidden="true" />
       </summary>
       <div className="rail-account-popover">
         <button type="button" onClick={() => { close(true); onSettings(); }}>
@@ -51,11 +51,15 @@ export function AccountMenu({ imageUrl, name, email, onSettings, onProfile, onSi
         <details className="rail-account-help" ref={help}>
           <summary>
             <CircleHelp size={15} aria-hidden="true" /> Help
-            <ChevronDown className="rail-account-help-chevron" size={13} aria-hidden="true" />
+            <ChevronRight className="rail-account-help-chevron" size={13} aria-hidden="true" />
           </summary>
           <div className="rail-account-help-links">
-            <a href="/privacy.html" target="_blank" rel="noreferrer" onClick={() => close(true)}>Privacy Policy</a>
-            <a href="/terms.html" target="_blank" rel="noreferrer" onClick={() => close(true)}>Terms of Service</a>
+            <a href="/privacy.html" target="_blank" rel="noreferrer" onClick={() => close(true)}>
+              Privacy Policy <ExternalLink size={13} aria-hidden="true" />
+            </a>
+            <a href="/terms.html" target="_blank" rel="noreferrer" onClick={() => close(true)}>
+              Terms of Service <ExternalLink size={13} aria-hidden="true" />
+            </a>
           </div>
         </details>
         <button className="rail-account-sign-out" type="button" disabled={!onSignOut}

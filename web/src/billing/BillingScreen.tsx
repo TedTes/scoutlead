@@ -35,7 +35,7 @@ export function BillingScreen({ getAuthToken, accountSlot }: {
   );
 }
 
-export function BillingPlan({ api }: { api: ApiClient | null }) {
+export function BillingPlan({ api, compact = false }: { api: ApiClient | null; compact?: boolean }) {
   const [billing, setBilling] = useState<BillingStatus | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(Boolean(api));
@@ -80,9 +80,12 @@ export function BillingPlan({ api }: { api: ApiClient | null }) {
   const confirming = billing?.configured && checkout === "success" && !status;
 
   return (
-        <div className="landing-pricing-card">
-          <h2>Early access</h2>
-          <p className="billing-price"><strong>{BILLING_PRICE}</strong> <span>/ month</span></p>
+        <div className={compact ? "settings-plan" : "landing-pricing-card"}>
+          {compact ? (
+            <div className="settings-plan-heading"><h2>Plan</h2><span>Early access · {BILLING_PRICE}/month</span></div>
+          ) : (
+            <><h2>Early access</h2><p className="billing-price"><strong>{BILLING_PRICE}</strong> <span>/ month</span></p></>
+          )}
           {billing?.test_mode && <p className="billing-copy">Stripe test mode. No real charge.</p>}
           {!api && <p className="billing-copy">Subscriptions require a signed-in account.</p>}
           {loading && <p className="billing-copy" role="status">Loading billing…</p>}

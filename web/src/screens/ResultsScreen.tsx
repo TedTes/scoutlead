@@ -1911,7 +1911,7 @@ function OutreachWorkspace({
                       )
                     ) : null}
                     {activeGeneratedChannel === "email" && touchContacts.email && !gmailDraftConnected && gmailDrafts?.configured ? (
-                      <em>{gmailDrafts.connected ? "Reconnect" : "Connect"} Gmail drafts in Integrations.</em>
+                      <em>Connect Gmail drafts under Tools in Settings.</em>
                     ) : null}
                     {channelCopy && activeGeneratedChannel === "sms" && integrations?.sms !== false ? (
                       <SmsSendControl api={territoryApi} leadId={leadId} recipient={contactPhone} draft={channelCopy}

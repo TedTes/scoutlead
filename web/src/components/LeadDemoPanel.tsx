@@ -1,5 +1,5 @@
 import { ExternalLink, RotateCw } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import type { ApiClient } from "../api/client";
 import type { AnthropicConnection, DemoVisit, LeadDemo, VettingReview } from "../types/domain";
 
@@ -20,15 +20,23 @@ export function LeadDemoPanel({
   const [emailLink, setEmailLink] = useState("");
   const [copiedLink, setCopiedLink] = useState(false);
   const [connection, setConnection] = useState<AnthropicConnection | null>(null);
+  const [demoModel, setDemoModel] = useState("");
+  const [savingModel, setSavingModel] = useState(false);
   const [previewWidth, setPreviewWidth] = useState<"desktop" | "mobile">("desktop");
+  const demoModelId = useId();
   const running = demo.generation_status === "queued" || demo.generation_status === "generating";
-  const connectedModel = connection?.models.find((option) => option.id === connection.model);
+  const selectedModel = connection?.models.find((option) => option.id === demoModel);
+  const modelChanged = demoModel !== connection?.model;
 
   useEffect(() => {
     if (!generationAllowed) return;
     let current = true;
     void api.getAnthropicConnection()
-      .then((next) => { if (current) setConnection(next); })
+      .then((next) => {
+        if (!current) return;
+        setConnection(next);
+        setDemoModel(next.model);
+      })
       .catch(() => { if (current) setError("Could not check your Anthropic connection."); });
     return () => { current = false; };
   }, [api, generationAllowed]);
@@ -51,6 +59,21 @@ export function LeadDemoPanel({
       window.clearInterval(timer);
     };
   }, [api, leadId, running, onChange]);
+
+  const saveModel = async () => {
+    if (savingModel || !modelChanged || !selectedModel) return;
+    setSavingModel(true);
+    setError("");
+    try {
+      const next = await api.saveAnthropicConnection(selectedModel.id);
+      setConnection(next);
+      setDemoModel(next.model);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "Could not save the website demo model.");
+    } finally {
+      setSavingModel(false);
+    }
+  };
 
   const run = async (action: () => Promise<LeadDemo>) => {
     setBusy(true);
@@ -86,16 +109,37 @@ export function LeadDemoPanel({
     <div className="outreach-input-canvas">
       <section className="outreach-input-form lead-demo">
         <div className="lead-demo-body">
+          {generationAllowed && connection?.configured && connection.connected && connection.models.length ? (
+            <form className="lead-demo-fields" onSubmit={(event) => {
+              event.preventDefault();
+              void saveModel();
+            }}>
+              <div className="field">
+                <label htmlFor={demoModelId}>Default website demo model</label>
+                <select id={demoModelId} className="product-settings-input" value={demoModel} disabled={busy || running || savingModel}
+                  onChange={(event) => setDemoModel(event.target.value)}>
+                  {connection.models.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+                </select>
+              </div>
+              {selectedModel ? <small className="product-settings-copy-hint">
+                ${selectedModel.input_usd_per_million} input · ${selectedModel.output_usd_per_million} output per 1M tokens (USD)
+              </small> : null}
+              {modelChanged ? <button className="secondary" type="submit" disabled={busy || running || savingModel}>
+                {savingModel ? "Saving…" : "Save model"}
+              </button> : null}
+            </form>
+          ) : null}
           <div className="lead-demo-actions">
             {generationAllowed && connection?.configured && connection.connected ? (
               <>
-                <button type="button" disabled={busy || running} onClick={() => void run(() => api.requestDemoDraft(leadId))}>
+                <button type="button" disabled={busy || running || savingModel || modelChanged}
+                  onClick={() => void run(() => api.requestDemoDraft(leadId))}>
                   {demo.draft ? "Generate another draft" : "Generate demo draft"}
                 </button>
-                <small>{connectedModel?.label || connection.model} · Billed to your Anthropic account</small>
+                <small>Billed to your Anthropic account</small>
               </>
             ) : null}
-            {connection?.configured && !connection.connected ? <p>Connect your Anthropic API key in Settings to generate a demo draft.</p> : null}
+            {connection?.configured && !connection.connected ? <p>Connect your Anthropic API key under Tools in Settings to generate a demo draft.</p> : null}
             {connection && !connection.configured ? <p>The Anthropic connection is unavailable.</p> : null}
             {!generationAllowed ? <p>Anthropic demo drafts are turned off for this product.</p> : null}
           </div>

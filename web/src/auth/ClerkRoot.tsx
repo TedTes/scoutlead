@@ -1176,7 +1176,7 @@ function PreviewRail({
       <div className="preview-manage">
         <span>Manage</span>
         <PreviewManageRow icon={<Settings size={13} />} active={activeManage === "Settings"} label="Settings" />
-        <PreviewManageRow icon={<Plug size={13} />} active={activeManage === "Integrations"} label="Integrations" />
+        <PreviewManageRow icon={<Plug size={13} />} active={activeManage === "Tools"} label="Tools" />
         <PreviewManageRow icon={<Download size={13} />} active={false} label="Export workspace" />
       </div>
       <div className="preview-account-row">

@@ -26,6 +26,7 @@ import type {
   SourceRequestSource,
   Territory,
   WorkspaceAudienceOverview,
+  WorkspaceLeadCounts,
   WorkspaceLeadPage,
 } from "../types/domain";
 import { normalizeActiveSourceIds } from "../utils/source-providers";
@@ -170,7 +171,8 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
   const [productContacts, setProductContacts] = useState<DiscoveryResult[]>([]);
   const [workspaceOverview, setWorkspaceOverview] = useState<WorkspaceAudienceOverview | null>(null);
   const [workspaceLeadPage, setWorkspaceLeadPage] = useState<WorkspaceLeadPage | null>(null);
-  const latestLeadPage = useRef<WorkspaceLeadPage | null>(null);
+  const latestLeadCounts = useRef(new Map<string, WorkspaceLeadCounts>());
+  const overviewRequestId = useRef(0);
   const leadPageRequest = useRef(0);
   const [territories, setTerritories] = useState<Territory[]>([]);
   const [audienceFolders, setAudienceFolders] = useState<AudienceFolder[]>([]);
@@ -245,12 +247,18 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
   );
 
   const refreshWorkspaceOverview = useCallback(async () => {
-    const previousLeadPage = latestLeadPage.current;
+    const requestId = ++overviewRequestId.current;
+    const countsAtStart = new Map(latestLeadCounts.current);
     const overview = await api.getWorkspaceOverview();
-    const currentLeadPage = latestLeadPage.current;
-    setWorkspaceOverview(currentLeadPage && currentLeadPage !== previousLeadPage
-      ? { ...overview, counts: currentLeadPage.counts }
-      : overview);
+    if (requestId !== overviewRequestId.current) return overview;
+    const countsByProduct = overview.counts_by_product && { ...overview.counts_by_product };
+    let counts = overview.counts;
+    for (const [productId, latest] of latestLeadCounts.current) {
+      if (countsAtStart.get(productId) === latest) continue;
+      if (!productId) counts = latest;
+      else if (countsByProduct) countsByProduct[productId] = latest;
+    }
+    setWorkspaceOverview({ ...overview, counts, counts_by_product: countsByProduct });
     return overview;
   }, [api]);
 
@@ -266,10 +274,16 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
       view, limit: 25, offset, search, contacted, productId, includeEvaluations: view === "inbox",
     });
     if (request !== leadPageRequest.current) return page;
-    if (!productId) latestLeadPage.current = page;
+    latestLeadCounts.current.set(productId ?? "", page.counts);
     setWorkspaceLeadPage(page);
     setProductContacts(page.items);
-    if (!productId) setWorkspaceOverview((current) => current ? { ...current, counts: page.counts } : current);
+    setWorkspaceOverview((current) => {
+      if (!current) return current;
+      if (!productId) return { ...current, counts: page.counts };
+      return current.counts_by_product
+        ? { ...current, counts_by_product: { ...current.counts_by_product, [productId]: page.counts } }
+        : current;
+    });
     return page;
   }, [api]);
 
@@ -595,13 +609,10 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
           setGmailConnectionStatus(status);
         }),
       createProduct: async (input) => {
-        let created: Product | null = null;
-        await mutate(async () => {
-          const product = await api.createProduct(input);
-          localStorage.setItem("selectedProductId", product.id);
-          created = product;
-        });
-        return created;
+        const product = await api.createProduct(input);
+        localStorage.setItem("selectedProductId", product.id);
+        await refreshAll({ showLoading: false });
+        return product;
       },
       createProductFromDescription: async (input) => {
         let created: Product | null = null;

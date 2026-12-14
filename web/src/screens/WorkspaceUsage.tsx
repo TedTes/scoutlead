@@ -45,28 +45,35 @@ export function WorkspaceUsage({ api }: { api: ApiClient }) {
 
   return (
     <section className="workspace-usage">
-      <h2>AI spending and usage</h2>
-      <p>Usage billed to ScoutLead’s AI providers. Personal Anthropic demo charges appear in your Anthropic account.</p>
+      <h2>AI usage</h2>
       {error ? <p role="alert">{error}</p> : null}
       {!usage && !error ? <p role="status">Loading usage…</p> : null}
       {usage ? (
         <>
+          <dl className="workspace-usage-totals">
+            <div><dt>Today’s spend</dt><dd>{formatAIUsd(usage.daily_used_micros)}</dd></div>
+            <div><dt>This month’s spend</dt><dd>{formatAIUsd(usage.monthly_used_micros)}</dd></div>
+          </dl>
           <form className="workspace-usage-limits" onSubmit={(event) => { event.preventDefault(); void save(); }}>
-            <label className="field"><span>Daily limit (USD)</span>
-              <input type="number" min="0" max="100000" step="0.000001" placeholder="Default"
-                value={daily} onChange={(event) => { setDaily(event.target.value); setSaved(false); }} />
-            </label>
-            <label className="field"><span>Monthly limit (USD)</span>
-              <input type="number" min="0" max="100000" step="0.000001" placeholder="Default"
-                value={monthly} onChange={(event) => { setMonthly(event.target.value); setSaved(false); }} />
-            </label>
-            <button className="runbtn" type="submit" disabled={saving ||
-              (inMicros(daily) === usage.daily_limit_micros && inMicros(monthly) === usage.monthly_limit_micros)}>
-              {saving ? "Saving…" : "Save limits"}
-            </button>
-            {saved ? <small role="status">Saved</small> : null}
+            <h3>Spending limits</h3>
+            <div className="workspace-usage-fields">
+              <label className="field"><span>Daily limit (USD)</span>
+                <input type="number" min="0" max="100000" step="0.000001" placeholder="Default"
+                  value={daily} onChange={(event) => { setDaily(event.target.value); setSaved(false); }} />
+              </label>
+              <label className="field"><span>Monthly limit (USD)</span>
+                <input type="number" min="0" max="100000" step="0.000001" placeholder="Default"
+                  value={monthly} onChange={(event) => { setMonthly(event.target.value); setSaved(false); }} />
+              </label>
+            </div>
+            <div className="settings-form-actions">
+              {saved ? <small role="status">Saved</small> : null}
+              <button className="runbtn" type="submit" disabled={saving ||
+                (inMicros(daily) === usage.daily_limit_micros && inMicros(monthly) === usage.monthly_limit_micros)}>
+                {saving ? "Saving…" : "Save limits"}
+              </button>
+            </div>
           </form>
-          <p>{formatAIUsd(usage.daily_used_micros)} today · {formatAIUsd(usage.monthly_used_micros)} this month</p>
           {usage.products.length ? (
             <table className="workspace-usage-table">
               <caption>Usage this month</caption>

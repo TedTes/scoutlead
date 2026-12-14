@@ -1,4 +1,5 @@
 import {
+  ArrowLeft,
   ArrowRight,
   ChevronDown,
   CircleX,
@@ -31,20 +32,20 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { AccountMenu } from "../components/AccountMenu";
+import { ProductSwitcher } from "../components/ProductSwitcher";
 import { renderScreen } from "../routes/screen-router";
-import { AccountSettingsScreen, settingsSections, type SettingsSection } from "../screens/AccountSettingsScreen";
+import { AccountSettingsNavigation, AccountSettingsScreen, settingsSections, type SettingsSection } from "../screens/AccountSettingsScreen";
 import { TraceDebugScreen } from "../screens/TraceDebugScreen";
 import { ExportBusinessesDialog, Modal, ToastProvider, useToast } from "../shared-ui";
-import { AppDataProvider, isActiveLead, useAppData } from "../state/app-data";
+import { AppDataProvider, useAppData } from "../state/app-data";
 import type {
   AudienceFolder,
   Product,
-  ProductProfileInput,
   Territory,
+  WorkspaceLeadCounts,
 } from "../types/domain";
-import type { LeadWorkflowCounts, LeadWorkflowView, Screen } from "../types/navigation";
+import type { LeadWorkflowView, Screen } from "../types/navigation";
 import { defaultExportFileName } from "../utils/export-file";
-import { formatDate } from "../utils/format";
 
 type AppProps = {
   getAuthToken?: () => Promise<string | null>;
@@ -62,6 +63,7 @@ type AppViewMode = "auto" | Screen;
 const RAIL_WIDTH_DEFAULT = 244;
 const RAIL_WIDTH_MIN = 220;
 const RAIL_WIDTH_MAX = 420;
+const EMPTY_LEAD_COUNTS = { leads: 0, shortlisted: 0, contacted: 0, dismissed: 0, all: 0 };
 
 export function App({ getAuthToken, accountImageUrl, accountId, accountEmail, accountName, approverLabel, onManageProfile, onSignOut }: AppProps = {}) {
   return (
@@ -93,6 +95,7 @@ function AppShell({
   const workflowStorageKey = `scoutlead:last-workflow:${accountId || "local"}`;
   const accountStorageKey = `scoutlead:account-section:${accountId || "local"}`;
   const [viewMode, setViewMode] = useState<AppViewMode>(() => readStoredAppView(navigationStorageKey));
+  const settingsReturnView = useRef<AppViewMode>("audiences");
   const [leadWorkflowView, setLeadWorkflowView] = useState<LeadWorkflowView>(() =>
     readStoredWorkflowView(workflowStorageKey),
   );
@@ -106,6 +109,7 @@ function AppShell({
     }
   });
   const [leadListRequestId, setLeadListRequestId] = useState(0);
+  const [fallbackLeadCounts, setFallbackLeadCounts] = useState<{ productId: string; counts: WorkspaceLeadCounts }>();
   const [isCreatingProduct, setIsCreatingProduct] = useState(false);
   const [renameAudience, setRenameAudience] = useState<Territory | null>(null);
   const [deleteAudience, setDeleteAudience] = useState<Territory | null>(null);
@@ -142,13 +146,12 @@ function AppShell({
     switchingProfileId,
     profileBatch,
     productDiscoveryRuns,
-    productContacts,
     territoryApi,
     workspaceOverview,
     workspaceLeadPage,
     territories,
     audienceFolders,
-    createProductFromProfile,
+    createProduct,
     renameProfile,
     deleteProfile,
     createAudienceFolder,
@@ -170,46 +173,39 @@ function AppShell({
   );
   const activeScreen = resolveActiveScreen(viewMode, selectedRunExists || Boolean(selectedProfileId));
   const accountSettingsOpen = activeScreen === "account" || activeScreen === "integrations";
-  const recentProductContacts = productContacts.filter((contact) => isWithinLastSevenDays(contact.created_at));
-  const activeProductContacts = productContacts.filter(isActiveLead);
-  const overviewCounts = workspaceLeadPage?.counts;
-  const workflowCounts: LeadWorkflowCounts = {
-    inbox: overviewCounts?.leads ?? activeProductContacts.filter((contact) => (
-      !contact.shortlisted_at
-      && !contact.last_contacted_at
-    )).length,
-    this_week: recentProductContacts.length,
-    shortlisted: overviewCounts?.shortlisted ?? productContacts.filter((contact) => Boolean(
-      contact.shortlisted_at
-      && !contact.last_contacted_at
-    )).length,
-    contacted: overviewCounts?.contacted ?? productContacts.filter((contact) => Boolean(contact.last_contacted_at)).length,
-    dismissed: overviewCounts?.dismissed ?? productContacts.filter((contact) => contact.review_status === "not_fit" || Boolean(contact.contact_policy_status && contact.contact_policy_status !== "allowed")).length,
-    all: overviewCounts?.all ?? productContacts.length,
-  };
-  const leadWorkflowItems: Array<{ id: LeadWorkflowView; label: string; count: number; icon: ReactNode }> = [
+  const settingsNavigationOpen = !isTraceRoute && accountSettingsOpen;
+  const isGlobalResultsView = activeScreen === "results" && !isTraceRoute && (loading || activeProducts.length > 0)
+    && !selectedProfileId && !selectedDiscoveryRunId;
+  const countsByProduct = workspaceOverview?.counts_by_product;
+  const scopedFallbackCounts = fallbackLeadCounts?.productId === selectedProductId ? fallbackLeadCounts.counts : undefined;
+  const leadCounts = selectedProductId && countsByProduct
+    ? countsByProduct[selectedProductId] ?? EMPTY_LEAD_COUNTS
+    : workspaceLeadPage?.counts ?? scopedFallbackCounts ?? (!loading && !selectedProductId ? workspaceOverview?.counts : undefined);
+  const needsLeadCountFallback = Boolean(selectedProduct && (workspaceOverview || error) && !countsByProduct
+    && !workspaceLeadPage && !isGlobalResultsView && !isTraceRoute);
+  const leadWorkflowItems: Array<{ id: LeadWorkflowView; label: string; count?: number; icon: ReactNode }> = [
     {
       id: "inbox",
       label: "Leads",
-      count: workflowCounts.inbox,
+      count: leadCounts?.leads,
       icon: <List size={17} />,
     },
     {
       id: "shortlisted",
       label: "Shortlisted",
-      count: workflowCounts.shortlisted,
+      count: leadCounts?.shortlisted,
       icon: <Star size={17} />,
     },
     {
       id: "contacted",
       label: "Contacted",
-      count: workflowCounts.contacted,
+      count: leadCounts?.contacted,
       icon: <Send size={17} />,
     },
     {
       id: "dismissed",
       label: "Dismissed",
-      count: workflowCounts.dismissed,
+      count: leadCounts?.dismissed,
       icon: <CircleX size={17} />,
     },
   ];
@@ -270,7 +266,7 @@ function AppShell({
     setNewAudienceFolderId(folderId);
   };
 
-  const selectScreen = (screen: Screen) => {
+  const selectScreen = (screen: AppViewMode) => {
     if (isTraceRoute) returnToApp();
     setViewMode(screen);
     setMobileRailOpen(false);
@@ -304,11 +300,19 @@ function AppShell({
 
   const selectSettingsSection = (section: SettingsSection) => {
     setAccountSection(section);
+    selectScreen("account");
     resetSettingsScroll();
   };
 
-  const openSettings = () => {
+  const openSettings = (section?: SettingsSection) => {
+    if (!accountSettingsOpen) settingsReturnView.current = viewMode;
+    if (section) setAccountSection(section);
     selectScreen("account");
+    resetSettingsScroll();
+  };
+
+  const backFromSettings = () => {
+    selectScreen(settingsReturnView.current);
     resetSettingsScroll();
   };
 
@@ -339,13 +343,10 @@ function AppShell({
     setSelectedProductId(productId);
     setSelectedProfileId("");
     setSelectedDiscoveryRunId("");
+    setNewAudienceFolderId("");
     if (activeScreen === "results") setViewMode("results");
   };
 
-  const workspaceCounts = workspaceOverview?.counts;
-  const workspaceExportCount = workspaceCounts
-    ? workspaceCounts.leads + workspaceCounts.shortlisted + workspaceCounts.contacted + workspaceCounts.dismissed
-    : productContacts.length;
   const loadWorkspaceBusinessesForExport = useCallback(async () => {
     const [active, dismissed] = await Promise.all([
       territoryApi.getAllWorkspaceLeads({ view: "all" }),
@@ -358,6 +359,18 @@ function AppShell({
     if (!error) return;
     showToast({ title: "Request failed", message: error, tone: "red" });
   }, [error, showToast]);
+
+  useEffect(() => {
+    if (!needsLeadCountFallback) return;
+    let active = true;
+    void territoryApi.getWorkspaceLeads({ productId: selectedProductId, limit: 1 }).then(
+      ({ counts }) => {
+        if (active) setFallbackLeadCounts({ productId: selectedProductId, counts });
+      },
+      () => {},
+    );
+    return () => { active = false; };
+  }, [needsLeadCountFallback, selectedProductId, territoryApi, workspaceOverview]);
 
   useEffect(() => {
     const handlePopState = () => setRoutePath(window.location.pathname);
@@ -399,31 +412,47 @@ function AppShell({
   const railStyle = {
     "--rail-width": `${railWidth}px`,
   } as CSSProperties;
-  const isGlobalResultsView = activeScreen === "results" && !isTraceRoute && (loading || activeProducts.length > 0)
-    && !selectedProfileId && !selectedDiscoveryRunId;
   const productControl = activeProducts.length ? (
-    <select className="active-product-select" aria-label="Active product" title={selectedProduct?.product_name}
-      value={selectedProduct?.id || ""} onChange={(event) => changeActiveProduct(event.target.value)}>
-      {activeProducts.map((product) => <option key={product.id} value={product.id}>{product.product_name}</option>)}
-    </select>
+    <ProductSwitcher products={activeProducts} selectedId={selectedProductId}
+      countsByProduct={countsByProduct} onSelect={changeActiveProduct}
+      onNewProduct={() => setIsCreatingProduct(true)} onManageProducts={() => openSettings("products")} />
   ) : null;
+  const settingsBackControl = settingsNavigationOpen ? (
+    <button className="mobile-icon-button settings-back-button" type="button"
+      aria-label="Back to workspace" title="Back to workspace" onClick={backFromSettings}>
+      <ArrowLeft size={17} aria-hidden="true" />
+      <span className="settings-back-label">Back to workspace</span>
+      <span className="settings-back-short-label" aria-hidden="true">Back</span>
+    </button>
+  ) : null;
+  const headerAction = settingsNavigationOpen ? (
+    accountSection === "products" ? (
+      <button className="secondary settings-add-product" type="button" onClick={() => setIsCreatingProduct(true)}>
+        <Plus size={15} aria-hidden="true" /> Add product
+      </button>
+    ) : null
+  ) : productControl;
 
   return (
     <div className={mobileRailOpen ? "console rail-open" : "console"}>
       <header className="mobile-topbar">
         <button
           aria-label={mobileRailOpen ? "Close menu" : "Open menu"}
+          aria-expanded={mobileRailOpen}
           className="mobile-icon-button"
           type="button"
           onClick={() => setMobileRailOpen((open) => !open)}
         >
           <Menu size={18} />
         </button>
-        <div className="mobile-brand">
-          <span className="brand-mark">S</span>
-          <strong>ScoutLead</strong>
-        </div>
-        {productControl}
+        {settingsBackControl}
+        {!settingsNavigationOpen ? (
+          <div className="mobile-brand">
+            <span className="brand-mark">S</span>
+            <strong>ScoutLead</strong>
+          </div>
+        ) : null}
+        {headerAction}
       </header>
 
       {mobileRailOpen ? (
@@ -453,85 +482,92 @@ function AppShell({
           </div>
         </div>
 
-        <button className="rail-new-audience" type="button" onClick={() => startNewAudience()}>
-          <Plus size={16} />
-          <span>Find leads</span>
-        </button>
-
-        <nav className="lead-workflow-nav" aria-label="Lead workflow">
-          <div className="lead-workflow-links">
-            <button
-              className={activeScreen === "audiences" ? "active" : ""}
-              aria-label={`Overview, ${productProfiles.length} saved searches`}
-              title={`Overview (${productProfiles.length} saved searches)`}
-              type="button"
-              onClick={openAudienceOverview}
-            >
-              <ChartPie size={17} />
-              <span>Overview</span>
-              <em>{productProfiles.length}</em>
+        {settingsNavigationOpen ? (
+          <AccountSettingsNavigation section={accountSection} onSelect={selectSettingsSection}
+            onExport={() => { setMobileRailOpen(false); setExportDialogOpen(true); }} />
+        ) : (
+          <>
+            <button className="rail-new-audience" type="button" onClick={() => startNewAudience()}>
+              <Plus size={16} />
+              <span>Find leads</span>
             </button>
-            {leadWorkflowItems.map((item) => (
-              <button
-                className={activeScreen === "results" && leadWorkflowView === item.id ? "active" : ""}
-                key={item.id}
-                aria-label={`${item.label}, ${item.count}`}
-                aria-current={activeScreen === "results" && leadWorkflowView === item.id ? "page" : undefined}
-                title={`${item.label} (${item.count})`}
-                type="button"
-                onClick={() => openWorkflowView(item.id)}
-              >
-                {item.icon}
-                <span>{item.label}</span>
-                <em>{item.count}</em>
-              </button>
-            ))}
-          </div>
-          <div className="lead-workspace-heading">
-            <span>Saved searches</span>
-            <button className="audience-new-folder" aria-label="New folder" title="New folder" type="button" onClick={() => setEditFolder("new")}><Plus size={15} /></button>
-          </div>
-          <div className="lead-workspace-list">
-            <>
-                {audienceFolders.map((folder) => {
-                  const profiles = productProfiles.filter((profile) => profile.folder_id === folder.id);
-                  const containsSelected = profiles.some((profile) => profile.id === selectedProfileId);
-                  const explicitlySet = expandedFolders[folder.id];
-                  const open = explicitlySet === undefined ? containsSelected : explicitlySet;
-                  return <section className="audience-folder" key={folder.id}>
-                    <div className="audience-folder-row">
-                      <button aria-expanded={open} className={open ? "audience-folder-main is-open" : "audience-folder-main"} type="button" onClick={() => setExpandedFolders((current) => ({ ...current, [folder.id]: !open }))}>
-                        <ChevronDown className="audience-folder-chevron" size={13} />
-                        {open ? <FolderOpen size={15} /> : <Folder size={15} />}<span>{folder.name}</span><em>{profiles.length}</em>
-                      </button>
-                      <div className="audience-folder-actions"><button aria-expanded={folderMenuId === folder.id} aria-label={`Actions for ${folder.name}`} type="button" onClick={() => { setAudienceMenuId(""); setFolderMenuId((current) => current === folder.id ? "" : folder.id); }}><MoreVertical size={15} /></button>{folderMenuId === folder.id ? <div className="audience-sidebar-menu"><button type="button" onClick={() => { setFolderMenuId(""); startNewAudience(folder.id); }}><Plus size={13} />New search</button><button type="button" onClick={() => { setFolderMenuId(""); setEditFolder(folder); }}><Pencil size={13} />Rename</button><button className="is-danger" type="button" onClick={() => { setFolderMenuId(""); setDeleteFolder(folder); }}><Trash2 size={13} />Delete</button></div> : null}</div>
-                    </div>
-                    <div className={open ? "audience-folder-children is-open" : "audience-folder-children"}><div className="audience-folder-children-inner">{profiles.length ? profiles.map((profile) => {
-                      const menuKey = `folder:${folder.id}:${profile.id}`;
+
+            <nav className="lead-workflow-nav" aria-label="Lead workflow">
+              <div className="lead-workflow-links">
+                <button
+                  className={activeScreen === "audiences" ? "active" : ""}
+                  aria-label={`Overview, ${productProfiles.length} saved searches`}
+                  title={`Overview (${productProfiles.length} saved searches)`}
+                  type="button"
+                  onClick={openAudienceOverview}
+                >
+                  <ChartPie size={17} />
+                  <span>Overview</span>
+                  <em>{productProfiles.length}</em>
+                </button>
+                {leadWorkflowItems.map((item) => (
+                  <button
+                    className={activeScreen === "results" && leadWorkflowView === item.id ? "active" : ""}
+                    key={item.id}
+                    aria-label={item.count === undefined ? item.label : `${item.label}, ${item.count}`}
+                    aria-current={activeScreen === "results" && leadWorkflowView === item.id ? "page" : undefined}
+                    title={item.count === undefined ? item.label : `${item.label} (${item.count})`}
+                    type="button"
+                    onClick={() => openWorkflowView(item.id)}
+                  >
+                    {item.icon}
+                    <span>{item.label}</span>
+                    <em aria-hidden="true">{item.count ?? "–"}</em>
+                  </button>
+                ))}
+              </div>
+              <div className="lead-workspace-heading">
+                <span>Saved searches</span>
+                <button className="audience-new-folder" aria-label="New folder" title="New folder" type="button" onClick={() => setEditFolder("new")}><Plus size={15} /></button>
+              </div>
+              <div className="lead-workspace-list">
+                <>
+                    {audienceFolders.map((folder) => {
+                      const profiles = productProfiles.filter((profile) => profile.folder_id === folder.id);
+                      const containsSelected = profiles.some((profile) => profile.id === selectedProfileId);
+                      const explicitlySet = expandedFolders[folder.id];
+                      const open = explicitlySet === undefined ? containsSelected : explicitlySet;
+                      return <section className="audience-folder" key={folder.id}>
+                        <div className="audience-folder-row">
+                          <button aria-expanded={open} className={open ? "audience-folder-main is-open" : "audience-folder-main"} type="button" onClick={() => setExpandedFolders((current) => ({ ...current, [folder.id]: !open }))}>
+                            <ChevronDown className="audience-folder-chevron" size={13} />
+                            {open ? <FolderOpen size={15} /> : <Folder size={15} />}<span>{folder.name}</span><em>{profiles.length}</em>
+                          </button>
+                          <div className="audience-folder-actions"><button aria-expanded={folderMenuId === folder.id} aria-label={`Actions for ${folder.name}`} type="button" onClick={() => { setAudienceMenuId(""); setFolderMenuId((current) => current === folder.id ? "" : folder.id); }}><MoreVertical size={15} /></button>{folderMenuId === folder.id ? <div className="audience-sidebar-menu"><button type="button" onClick={() => { setFolderMenuId(""); startNewAudience(folder.id); }}><Plus size={13} />New search</button><button type="button" onClick={() => { setFolderMenuId(""); setEditFolder(folder); }}><Pencil size={13} />Rename</button><button className="is-danger" type="button" onClick={() => { setFolderMenuId(""); setDeleteFolder(folder); }}><Trash2 size={13} />Delete</button></div> : null}</div>
+                        </div>
+                        <div className={open ? "audience-folder-children is-open" : "audience-folder-children"}><div className="audience-folder-children-inner">{profiles.length ? profiles.map((profile) => {
+                          const menuKey = `folder:${folder.id}:${profile.id}`;
+                          return <AudienceSidebarRow key={profile.id} menuOpen={audienceMenuId === menuKey} profile={profile} selected={profile.id === selectedProfileId} switching={switchingProfileId === profile.id} onDelete={() => { setAudienceMenuId(""); setDeleteAudience(profile); }} onMenuToggle={() => { setFolderMenuId(""); setAudienceMenuId((current) => current === menuKey ? "" : menuKey); }} onMove={() => { setAudienceMenuId(""); setMoveAudience(profile); }} onOpen={() => openAudienceProfile(profile)} onRename={() => { setAudienceMenuId(""); setRenameAudience(profile); }} />;
+                        }) : <small className="audience-folder-empty">No saved searches</small>}</div></div>
+                      </section>;
+                    })}
+                    {recentProfiles.length ? <div className="audience-recents-heading"><span>Recents</span><em>{recentProfiles.length}</em></div> : null}
+                    {recentProfiles.map((profile) => {
+                      const menuKey = `recent:${profile.id}`;
                       return <AudienceSidebarRow key={profile.id} menuOpen={audienceMenuId === menuKey} profile={profile} selected={profile.id === selectedProfileId} switching={switchingProfileId === profile.id} onDelete={() => { setAudienceMenuId(""); setDeleteAudience(profile); }} onMenuToggle={() => { setFolderMenuId(""); setAudienceMenuId((current) => current === menuKey ? "" : menuKey); }} onMove={() => { setAudienceMenuId(""); setMoveAudience(profile); }} onOpen={() => openAudienceProfile(profile)} onRename={() => { setAudienceMenuId(""); setRenameAudience(profile); }} />;
-                    }) : <small className="audience-folder-empty">No saved searches</small>}</div></div>
-                  </section>;
-                })}
-                {recentProfiles.length ? <div className="audience-recents-heading"><span>Recents</span><em>{recentProfiles.length}</em></div> : null}
-                {recentProfiles.map((profile) => {
-                  const menuKey = `recent:${profile.id}`;
-                  return <AudienceSidebarRow key={profile.id} menuOpen={audienceMenuId === menuKey} profile={profile} selected={profile.id === selectedProfileId} switching={switchingProfileId === profile.id} onDelete={() => { setAudienceMenuId(""); setDeleteAudience(profile); }} onMenuToggle={() => { setFolderMenuId(""); setAudienceMenuId((current) => current === menuKey ? "" : menuKey); }} onMove={() => { setAudienceMenuId(""); setMoveAudience(profile); }} onOpen={() => openAudienceProfile(profile)} onRename={() => { setAudienceMenuId(""); setRenameAudience(profile); }} />;
-                })}
-            </>
-            {productProfiles.length > 5 ? (
-              <button
-                className="workspace-more"
-                type="button"
-                onClick={openAudienceOverview}
-              >
-                <span>{`View all (${productProfiles.length})`}</span>
-              </button>
-            ) : null}
-            {!productProfiles.length ? (
-              <p className="lead-workspace-empty">Create a lead search to start receiving leads.</p>
-            ) : null}
-          </div>
-        </nav>
+                    })}
+                </>
+                {productProfiles.length > 5 ? (
+                  <button
+                    className="workspace-more"
+                    type="button"
+                    onClick={openAudienceOverview}
+                  >
+                    <span>{`View all (${productProfiles.length})`}</span>
+                  </button>
+                ) : null}
+                {!productProfiles.length ? (
+                  <p className="lead-workspace-empty">Create a lead search to start receiving leads.</p>
+                ) : null}
+              </div>
+            </nav>
+          </>
+        )}
 
         <AccountMenu imageUrl={accountImageUrl} name={accountName} email={accountEmail}
           onSettings={openSettings} onProfile={openProfile} onSignOut={onSignOut && !signingOut ? signOut : undefined} />
@@ -548,7 +584,7 @@ function AppShell({
       </aside>
 
       <section
-        className={(activeScreen === "product" || accountSettingsOpen) ? "main main-settings-screen" : "main"}
+        className={settingsNavigationOpen ? "main main-settings-screen main-account-settings" : "main"}
       >
         {isGlobalResultsView ? (
           <header className="desktop-account-bar workflow-account-bar">
@@ -556,7 +592,8 @@ function AppShell({
             {productControl}
           </header>
         ) : activeScreen !== "results" ? (
-          <header className={activeScreen === "product" ? "desktop-account-bar has-summary" : "desktop-account-bar"}>
+          <header className={settingsNavigationOpen ? "desktop-account-bar settings-app-bar" : "desktop-account-bar"}>
+            {settingsBackControl}
             {activeScreen === "overview" || activeScreen === "audiences" ? (
               activeScreen === "audiences" ? (
                 <div className="desktop-overview-context">
@@ -571,21 +608,7 @@ function AppShell({
                 </nav>
               )
             ) : null}
-            {accountSettingsOpen || activeScreen === "product" ? (
-              <div className="desktop-settings-context">
-                <nav aria-label="Page context" className="results-breadcrumb">
-                  <strong>{accountSettingsOpen ? "Settings" : "Product settings"}</strong>
-                </nav>
-                {activeScreen === "product" && selectedProduct ? (
-                  <div className="desktop-settings-stats" aria-label="Account summary">
-                    <span><b>{productDiscoveryRuns.length}</b> {productDiscoveryRuns.length === 1 ? "run" : "runs"}</span>
-                    <span><b>{productContacts.length}</b> {productContacts.length === 1 ? "contact" : "contacts"}</span>
-                    <span>updated <b>{formatDate(selectedProduct.updated_at)}</b></span>
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
-            {productControl}
+            {headerAction}
           </header>
         ) : null}
         {loading && !isGlobalResultsView ? (
@@ -600,12 +623,8 @@ function AppShell({
           {isTraceRoute ? (
             <TraceDebugScreen onExit={returnToApp} />
           ) : accountSettingsOpen ? (
-            <AccountSettingsScreen section={accountSection} canExport={workspaceExportCount > 0}
-              onExport={() => setExportDialogOpen(true)} onSelect={selectSettingsSection}
-              onAddProduct={() => setIsCreatingProduct(true)}
-              onProductSettings={(id) => { changeActiveProduct(id); selectScreen("product"); }}
-            />
-          ) : !activeProducts.length && activeScreen !== "product" && !isGlobalResultsView ? (
+            <AccountSettingsScreen section={accountSection} />
+          ) : !activeProducts.length && !isGlobalResultsView ? (
             <FirstRunWorkspace
               onOpenDemo={() => window.open("/#lead-proof", "_blank", "noopener,noreferrer")}
               onSetUp={() => setIsCreatingProduct(true)}
@@ -622,7 +641,6 @@ function AppShell({
               },
               {
                 defaultFolderId: newAudienceFolderId,
-                onAddOffer: () => setIsCreatingProduct(true),
                 onOpenAudience: (audienceId) => {
                   setLeadWorkflowView("inbox");
                   void selectProfile(audienceId)
@@ -649,12 +667,11 @@ function AppShell({
             setIsCreatingProduct(false);
           }}
           onCreate={async (input) => {
-            const created = await createProductFromProfile(input);
+            const created = await createProduct(input);
             if (created) {
               localStorage.removeItem(onboardingStorageKey);
               setSelectedProductId(created.id);
-              setSelectedDiscoveryRunId("");
-              setViewMode("product");
+              startNewAudience();
             }
             return created;
           }}
@@ -934,7 +951,6 @@ function resolveActiveScreen(
   viewMode: AppViewMode,
   hasSelectedRun: boolean,
 ): Screen {
-  if (viewMode === "product" || viewMode === "integrations") return viewMode;
   if (viewMode !== "auto") return viewMode;
   return hasSelectedRun ? "results" : "audiences";
 }
@@ -1081,161 +1097,62 @@ function AddProductDialog({
   onboarding?: boolean;
   products: Product[];
   onClose: () => void;
-  onCreate: (input: ProductProfileInput) => Promise<Product | null>;
+  onCreate: (input: { product_name: string; product_description?: string }) => Promise<Product | null>;
   onSkip?: () => void;
 }) {
-  const { showToast } = useToast();
   const [productName, setProductName] = useState("");
-  const [offerSummary, setOfferSummary] = useState("");
-  const [targetCustomer, setTargetCustomer] = useState("");
-  const [problemBeingSolved, setProblemBeingSolved] = useState("");
-  const [opportunitySignals, setOpportunitySignals] = useState("");
-  const [exclusions, setExclusions] = useState("");
+  const [description, setDescription] = useState("");
   const [creating, setCreating] = useState(false);
-  const [localError, setLocalError] = useState("");
-  const normalizedProductName = productName.trim().toLowerCase();
-  const hasDuplicateProductName =
-    normalizedProductName.length > 0 &&
-    products.some((product) => product.product_name.trim().toLowerCase() === normalizedProductName);
-  const canCreateProduct =
-    productName.trim().length > 0 &&
-    offerSummary.trim().length > 0 &&
-    targetCustomer.trim().length > 0 &&
-    problemBeingSolved.trim().length > 0 &&
-    !hasDuplicateProductName &&
-    !creating;
-
-  const submit = async () => {
-    if (!canCreateProduct) return;
-    setCreating(true);
-    setLocalError("");
-    try {
-      const created = await onCreate({
-        product_name: productName.trim(),
-        offer_summary: offerSummary.trim(),
-        target_customer: targetCustomer.trim(),
-        problem_being_solved: problemBeingSolved.trim(),
-        ideal_customer_signals: parseProfileValues(opportunitySignals),
-        exclusions: parseProfileValues(exclusions),
-      });
-      if (!created) {
-        showToast({ title: "Setup was not completed", message: "Check the business details and try again.", tone: "red" });
-        return;
-      }
-      showToast({
-        title: "Setup complete",
-        message: "ScoutLead is ready for its first saved search.",
-        tone: "green",
-      });
-      onClose();
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      setLocalError(message);
-      showToast({ title: "Setup was not completed", message, tone: "red" });
-    } finally {
-      setCreating(false);
-    }
-  };
+  const [error, setError] = useState("");
+  const name = productName.trim();
+  const duplicate = products.some((product) => !product.archived_at &&
+    product.product_name.trim().toLowerCase() === name.toLowerCase());
+  const canCreate = Boolean(name) && !duplicate && !creating;
 
   return (
-    <Modal
-      className="add-product-modal"
-      title="Set up your business"
-      onClose={onboarding && onSkip ? onSkip : onClose}
-    >
-      <form
-        className="add-product-form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void submit();
-        }}
-      >
-        <div className="add-product-fields">
-          <label className="field add-product-name-field">
-            <span>Business or offer name</span>
-            <input
-              autoFocus
-              placeholder="Local Service Website Growth"
-              value={productName}
-              onChange={(event) => setProductName(event.target.value)}
-            />
-            {hasDuplicateProductName ? <em>This name is already in use.</em> : null}
-          </label>
-          <label className="field add-product-offer-field">
-            <span>What you sell</span>
-            <textarea
-              placeholder="Website and conversion improvements for local businesses."
-              rows={3}
-              value={offerSummary}
-              onChange={(event) => setOfferSummary(event.target.value)}
-            />
-          </label>
-          <label className="field">
-            <span>Ideal customer</span>
-            <textarea
-              placeholder="Independent home-service businesses."
-              rows={3}
-              value={targetCustomer}
-              onChange={(event) => setTargetCustomer(event.target.value)}
-            />
-          </label>
-          <label className="field">
-            <span>Problem solved</span>
-            <textarea
-              placeholder="Weak websites and missing quote or booking flows."
-              rows={3}
-              value={problemBeingSolved}
-              onChange={(event) => setProblemBeingSolved(event.target.value)}
-            />
-          </label>
-        </div>
-        <details className="add-product-advanced">
-          <summary>
-            <span>Advanced criteria</span>
-            <ChevronDown size={15} />
-          </summary>
-          <div className="add-product-advanced-fields">
-            <label className="field">
-              <span>Opportunity signals</span>
-              <textarea
-                placeholder="Active business, weak conversion flow, low review count"
-                rows={3}
-                value={opportunitySignals}
-                onChange={(event) => setOpportunitySignals(event.target.value)}
-              />
-            </label>
-            <label className="field">
-              <span>Exclude</span>
-              <textarea
-                placeholder="Agencies, directories, national chains"
-                rows={3}
-                value={exclusions}
-                onChange={(event) => setExclusions(event.target.value)}
-              />
-            </label>
-          </div>
-        </details>
-        {localError ? <p className="form-error">{localError}</p> : null}
+    <Modal className="add-product-modal" title="Add product"
+      onClose={() => { if (!creating) (onboarding && onSkip ? onSkip : onClose)(); }}>
+      <form className="add-product-form" onSubmit={async (event) => {
+        event.preventDefault();
+        if (!canCreate) return;
+        setCreating(true);
+        setError("");
+        try {
+          const created = await onCreate({
+            product_name: name,
+            product_description: description.trim() || undefined,
+          });
+          if (created) onClose();
+          else setError("The product could not be created.");
+        } catch (cause) {
+          setError(cause instanceof Error ? cause.message : "The product could not be created.");
+        } finally {
+          setCreating(false);
+        }
+      }}>
+        <label className="field">
+          <span>Product name</span>
+          <input autoFocus required maxLength={255} value={productName}
+            onChange={(event) => setProductName(event.target.value)} />
+          {duplicate ? <em>This name is already in use.</em> : null}
+        </label>
+        <label className="field">
+          <span>Description (optional)</span>
+          <textarea rows={3} value={description} onChange={(event) => setDescription(event.target.value)} />
+        </label>
+        {error ? <p className="form-error" role="alert">{error}</p> : null}
         <div className="dialog-actions">
-          <button className="secondary" type="button" onClick={onboarding && onSkip ? onSkip : onClose}>
+          <button className="secondary" disabled={creating} type="button"
+            onClick={onboarding && onSkip ? onSkip : onClose}>
             {onboarding ? "Skip for now" : "Cancel"}
           </button>
-          <button className="runbtn" disabled={!canCreateProduct} type="submit">
-            {creating ? "Saving..." : "Complete setup"}
+          <button className="runbtn" disabled={!canCreate} type="submit">
+            {creating ? "Adding…" : "Add product"}
           </button>
         </div>
       </form>
     </Modal>
   );
-}
-
-function parseProfileValues(value: string) {
-  return [...new Set(
-    value
-      .split(/[\n,;]+/)
-      .map((item) => item.trim())
-      .filter(Boolean),
-  )];
 }
 
 function readStoredDimension(key: string, fallback: number, min: number, max: number) {
@@ -1250,11 +1167,11 @@ function readStoredDimension(key: string, fallback: number, min: number, max: nu
 function readStoredAppView(key: string): AppViewMode {
   try {
     const value = localStorage.getItem(key);
+    if (value === "product") return "account";
     return value === "auto"
       || value === "audiences"
       || value === "account"
       || value === "integrations"
-      || value === "product"
       || value === "results"
       ? value
       : localStorage.getItem("selectedProfileId")
@@ -1295,9 +1212,4 @@ function writeStoredDimension(key: string, value: number) {
   } catch {
     // Resizing remains available when browser storage is disabled.
   }
-}
-
-function isWithinLastSevenDays(value: string) {
-  const timestamp = new Date(value).getTime();
-  return Number.isFinite(timestamp) && timestamp >= Date.now() - 7 * 24 * 60 * 60 * 1000;
 }

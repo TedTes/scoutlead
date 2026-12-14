@@ -1,117 +1,146 @@
-import { Archive, Copy, Pencil, Plus, Settings } from "lucide-react";
+import { Pencil, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Modal, useToast } from "../shared-ui";
 import { useAppData } from "../state/app-data";
 import type { Product } from "../types/domain";
 
-type Action = "rename" | "duplicate" | "archive";
-
-export function ManageProductsScreen({ onAdd, onSettings }: {
-  onAdd: () => void;
-  onSettings: (productId: string) => void;
-}) {
-  const { products, selectedProductId, territoryApi, autoSaveProduct, refreshAll } = useAppData();
+export function ManageProductsScreen() {
+  const { products, territories, selectedProductId, territoryApi, autoSaveProduct, refreshAll } = useAppData();
   const { showToast } = useToast();
-  const [selection, setSelection] = useState<{ action: Action; product: Product }>();
-  const [name, setName] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [details, setDetails] = useState<Product>();
   const sorted = [...products].sort((left, right) =>
     Number(Boolean(left.archived_at)) - Number(Boolean(right.archived_at)) ||
     left.product_name.localeCompare(right.product_name),
   );
 
-  const open = (action: Action, product: Product) => {
-    setName(action === "duplicate" ? `${product.product_name} copy`.slice(0, 255) : product.product_name);
-    setError("");
-    setSelection({ action, product });
-  };
-
-  const save = async () => {
-    if (!selection || busy) return;
-    const { action, product } = selection;
-    setBusy(true);
-    setError("");
-    try {
-      if (action === "rename") {
-        await autoSaveProduct(product.id, { product_name: name.trim() });
-      } else {
-        if (action === "archive") await territoryApi.archiveProduct(product.id);
-        else await territoryApi.duplicateProduct(product.id, name.trim());
-        await refreshAll({ showLoading: false });
-      }
-      showToast({
-        title: action === "rename" ? "Product renamed" : action === "archive" ? "Product archived" : "Product duplicated",
-        tone: "green",
-      });
-      setSelection(undefined);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not update the product.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
     <>
-      <header className="account-page-heading">
-        <h1>Manage products</h1>
-        <button className="secondary" type="button" onClick={onAdd}><Plus size={15} /> Add product</button>
-      </header>
       {sorted.length ? (
         <ul className="account-product-list">
-          {sorted.map((product) => (
-            <li key={product.id}>
-              <div>
-                <strong>{product.product_name}</strong>
-                {product.archived_at ? <small>Archived</small> : product.id === selectedProductId ? <small>Current product</small> : null}
-              </div>
-              <div className="account-product-actions">
-                {!product.archived_at ? (
-                  <>
-                    <button type="button" className="secondary" aria-label={`Settings for ${product.product_name}`} onClick={() => onSettings(product.id)}>
-                      <Settings size={14} /> Settings
-                    </button>
-                    <button type="button" className="secondary" aria-label={`Rename ${product.product_name}`} onClick={() => open("rename", product)}>
-                      <Pencil size={14} /> Rename
-                    </button>
-                  </>
-                ) : null}
-                <button type="button" className="secondary" aria-label={`Duplicate ${product.product_name}`} onClick={() => open("duplicate", product)}>
-                  <Copy size={14} /> Duplicate
+          {sorted.map((product) => {
+            const count = territories.filter((search) => search.product_id === product.id && search.status !== "archived").length;
+            return (
+              <li key={product.id}>
+                <button className="account-product-row" type="button" onClick={() => setDetails(product)}>
+                  <span className="account-product-name">
+                    <strong>{product.product_name}</strong>
+                    {product.archived_at ? <span className="account-product-status">Archived</span>
+                      : product.id === selectedProductId ? <span className="account-product-status active">Active</span> : null}
+                  </span>
+                  <small>{count ? `${count} saved ${count === 1 ? "search" : "searches"}` : "No saved searches"}</small>
+                  <Pencil className="account-product-edit-icon" size={15} aria-hidden="true" />
                 </button>
-                {!product.archived_at ? (
-                  <button type="button" className="secondary" aria-label={`Archive ${product.product_name}`} onClick={() => open("archive", product)}>
-                    <Archive size={14} /> Archive
-                  </button>
-                ) : null}
-              </div>
-            </li>
-          ))}
+              </li>
+            );
+          })}
         </ul>
       ) : <p>No products yet.</p>}
-      {selection ? (
-        <Modal title={selection.action === "rename" ? "Rename product" : selection.action === "duplicate" ? "Duplicate product" : "Archive product"}
-          onClose={() => { if (!busy) setSelection(undefined); }}>
-          <form onSubmit={(event) => { event.preventDefault(); void save(); }}>
-            {selection.action === "archive" ? (
-              <p>Archive {selection.product.product_name} and pause its saved searches? Its lead history stays in the workspace.</p>
-            ) : (
-              <label className="field">
-                <span>Product name</span>
-                <input autoFocus required maxLength={255} value={name} onChange={(event) => setName(event.target.value)} />
-              </label>
-            )}
-            {error ? <p role="alert">{error}</p> : null}
-            <div className="dialog-actions">
-              <button type="button" className="secondary" disabled={busy} onClick={() => setSelection(undefined)}>Cancel</button>
-              <button type="submit" className="runbtn" disabled={busy || (selection.action !== "archive" && !name.trim())}>
-                {busy ? "Saving…" : selection.action === "rename" ? "Save name" : selection.action === "duplicate" ? "Duplicate" : "Archive"}
-              </button>
-            </div>
-          </form>
-        </Modal>
+      {details ? (
+        <ProductDetailsDialog product={details} onClose={() => setDetails(undefined)}
+          onSave={async (changes) => {
+            await autoSaveProduct(details.id, changes);
+            showToast({ title: "Product saved", tone: "green" });
+          }}
+          onDelete={async () => {
+            await territoryApi.deleteProduct(details.id);
+            await refreshAll({ showLoading: false });
+            showToast({ title: "Product deleted", tone: "green" });
+          }} />
       ) : null}
     </>
+  );
+}
+
+function ProductDetailsDialog({ product, onClose, onSave, onDelete }: {
+  product: Product;
+  onClose: () => void;
+  onSave: (changes: Partial<Product>) => Promise<void>;
+  onDelete: () => Promise<void>;
+}) {
+  const originalName = product.product_name.trim();
+  const originalDescription = (product.product_description || product.offer_summary || "").trim();
+  const [name, setName] = useState(originalName);
+  const [description, setDescription] = useState(originalDescription);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const trimmedName = name.trim();
+  const trimmedDescription = description.trim();
+  const nameChanged = trimmedName !== originalName;
+  const descriptionChanged = trimmedDescription !== originalDescription;
+  const canSave = !busy && trimmedName !== "" && (nameChanged || descriptionChanged);
+
+  if (confirmDelete) {
+    const cancelDelete = () => {
+      if (busy) return;
+      setConfirmDelete(false);
+      setError("");
+    };
+    return (
+      <Modal title="Delete product" onClose={cancelDelete}>
+        <p>Permanently delete <strong>{product.product_name}</strong> and its saved searches and lead history?</p>
+        {error ? <p role="alert">{error}</p> : null}
+        <div className="dialog-actions">
+          <button autoFocus className="secondary" type="button" disabled={busy} onClick={cancelDelete}>Cancel</button>
+          <button className="danger" type="button" disabled={busy} onClick={async () => {
+            if (busy) return;
+            setBusy(true);
+            setError("");
+            try {
+              await onDelete();
+              onClose();
+            } catch (cause) {
+              setError(cause instanceof Error ? cause.message : "Could not delete the product.");
+            } finally {
+              setBusy(false);
+            }
+          }}>{busy ? "Deleting…" : "Delete product"}</button>
+        </div>
+      </Modal>
+    );
+  }
+
+  return (
+    <Modal title={product.product_name} onClose={() => { if (!busy) onClose(); }}>
+      <form onSubmit={async (event) => {
+        event.preventDefault();
+        if (!canSave) return;
+        setBusy(true);
+        setError("");
+        try {
+          const changes: Partial<Product> = {};
+          if (nameChanged) changes.product_name = trimmedName;
+          if (descriptionChanged) {
+            changes.product_description = trimmedDescription || null;
+            changes.offer_summary = changes.product_description;
+          }
+          await onSave(changes);
+          onClose();
+        } catch (cause) {
+          setError(cause instanceof Error ? cause.message : "Could not save the product.");
+        } finally {
+          setBusy(false);
+        }
+      }}>
+        <label className="field">
+          <span>Product name</span>
+          <input autoFocus required maxLength={255} value={name} disabled={busy}
+            onChange={(event) => setName(event.target.value)} />
+        </label>
+        <label className="field account-product-description">
+          <span>Description (optional)</span>
+          <textarea rows={4} value={description} disabled={busy}
+            onChange={(event) => setDescription(event.target.value)} />
+        </label>
+        {error ? <p role="alert">{error}</p> : null}
+        <div className="dialog-actions">
+          <button className="secondary account-product-delete" type="button" disabled={busy} onClick={() => {
+            setError("");
+            setConfirmDelete(true);
+          }}><Trash2 size={14} aria-hidden="true" /> Delete</button>
+          <button className="runbtn" type="submit" disabled={!canSave}>{busy ? "Saving…" : "Save"}</button>
+        </div>
+      </form>
+    </Modal>
   );
 }

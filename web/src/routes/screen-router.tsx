@@ -1,7 +1,6 @@
 import { AudienceProfileScreen } from "../screens/AudienceProfileScreen";
 import { AudiencesOverviewScreen } from "../screens/AudiencesOverviewScreen";
 import { IntegrationsScreen } from "../screens/IntegrationsScreen";
-import { ProductScreen } from "../screens/ProductScreen";
 import { ResultsScreen } from "../screens/ResultsScreen";
 import type { ReactNode } from "react";
 import type { LeadWorkflowView, Screen } from "../types/navigation";
@@ -19,7 +18,7 @@ export function renderScreen(
     view: "this_week",
     onViewChange: () => undefined,
   },
-  audienceNavigation: { defaultFolderId?: string; onOpenAudience: (id: string) => void; onAddOffer?: () => void } = {
+  audienceNavigation: { defaultFolderId?: string; onOpenAudience: (id: string) => void } = {
     onOpenAudience: () => undefined,
   },
 ) {
@@ -28,8 +27,6 @@ export function renderScreen(
       return <AudiencesOverviewScreen onOpenAudience={audienceNavigation.onOpenAudience} />;
     case "integrations":
       return <IntegrationsScreen />;
-    case "product":
-      return <ProductScreen onAddOffer={audienceNavigation.onAddOffer} />;
     case "results":
       return (
         <ResultsScreen
