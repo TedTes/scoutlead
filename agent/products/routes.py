@@ -14,6 +14,7 @@ from products.schemas import (
     ProductUpdate,
 )
 from products.service import ProductService
+from products.signal_suggestions import ProductSignalSuggestionsRead, read_product_signal_suggestions
 
 router = APIRouter(prefix="/products", tags=["products"])
 
@@ -87,6 +88,17 @@ def get_product(
     auth: CurrentAuth,
 ):
     return _service(session, services, auth).get(product_id)
+
+
+@router.get("/{product_id}/signal-suggestions", response_model=ProductSignalSuggestionsRead)
+def product_signal_suggestions(
+    product_id: str,
+    session: DbSession,
+    services: Annotated[AppServices, Depends(get_services)],
+    auth: CurrentAuth,
+):
+    product = _service(session, services, auth).get(product_id)
+    return read_product_signal_suggestions(session, product)
 
 
 @router.patch("/{product_id}", response_model=ProductRead)

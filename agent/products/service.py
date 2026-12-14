@@ -9,6 +9,8 @@ from sqlalchemy.orm import Session
 from agents.llm import LLMClient
 from prompts.discovery_plan import DISCOVERY_PLAN_PROMPT, DISCOVERY_PLAN_SYSTEM
 from db.models import ProductModel
+from job_queue.repository import QueueRepository
+from job_queue.schemas import JobType
 from prompts.product_inference import (
     PRODUCT_CONFIG_PROMPT,
     PRODUCT_CONFIG_SYSTEM,
@@ -64,8 +66,21 @@ class ProductService:
                 target_customer="Defined in saved searches",
                 target_geography="Defined in saved searches",
                 qualification_criteria=[{"label": "Saved search criteria"}],
+                source_url=str(product.source_url) if product.source_url else None,
                 source_evidence={"source": "basic_product"},
             )
+            session = self.products.session
+            model = self.products.create(product, commit=False)
+            QueueRepository(session).enqueue(
+                JobType.PRODUCT_SIGNAL_SUGGESTIONS,
+                {"product_id": model.id},
+                parent_run_id=model.id,
+                max_attempts=2,
+                commit=False,
+            )
+            session.commit()
+            session.refresh(model)
+            return model
         return self.products.create(product)
 
     def create_from_description(self, request: ProductDescriptionCreate) -> ProductModel:

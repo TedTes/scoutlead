@@ -39,6 +39,7 @@ from messages.service import MessageService
 from signal_collection.service import SignalCollectionService
 from signal_collection.scheduler import enqueue_due_signal_collections
 from products.repository import ProductRepository
+from products.signal_suggestions import generate_product_signal_suggestions
 from source_requests.service import SourceRequestService
 from outcomes.follow_ups import OUTREACH_ZONE
 from outcomes.maintenance import run_outcome_maintenance
@@ -106,6 +107,8 @@ def run_once() -> bool:
             # or dead-letter state; otherwise queue.fail() raises
             # InFailedSqlTransaction and terminates the worker.
             session.rollback()
+            if _deleted_product_suggestion(session, job_id, job_type):
+                return True
             public_error = exc.message if isinstance(exc, DemoGenerationError) or (
                 job_type == JobType.LEAD_EVALUATION.value and isinstance(exc, AIBudgetError)
             ) else None
@@ -145,6 +148,8 @@ def run_once() -> bool:
                     reason=str(exc),
                 )
             return True
+        if _deleted_product_suggestion(session, job_id, job_type):
+            return True
         queue.complete(job_id)
         logger.info("job_completed job_id=%s job_type=%s", job_id, job_type)
         return True
@@ -161,6 +166,8 @@ def _execute_job(
         MessageService(session=session, email=services.email).send(
             str(job.payload["message_id"])
         )
+    elif job.type == JobType.PRODUCT_SIGNAL_SUGGESTIONS.value:
+        generate_product_signal_suggestions(session, get_ai_control(services), job)
     elif job.type == JobType.AUDIENCE_RUN.value:
         audience = session.get(
             TerritoryModel,
@@ -255,6 +262,12 @@ def _execute_job(
         sync_mailbox(session, services.settings, job.payload["connection_id"])
     else:
         raise ValueError(f"unknown job type: {job.type}")
+
+
+def _deleted_product_suggestion(session: Session, job_id: str, job_type: str) -> bool:
+    return job_type == JobType.PRODUCT_SIGNAL_SUGGESTIONS.value and session.scalar(
+        select(QueueJobModel.id).where(QueueJobModel.id == job_id).with_for_update()
+    ) is None
 
 
 def _job_business_ids(job: QueueJobModel) -> list[str]:
@@ -417,6 +430,7 @@ def _scheduler_tick(session: Session, services: AppServices) -> None:
         job_types = (
             JobType.AUDIENCE_RUN, JobType.LEAD_EVALUATION, JobType.GMAIL_SYNC, JobType.DEMO_VISIT_SYNC,
             JobType.DEMO_GENERATE, JobType.LEGACY_DEMO_BUILD, JobType.DEMO_VET,
+            JobType.PRODUCT_SIGNAL_SUGGESTIONS,
         )
         QueueRepository(session).recover_stale_running(
             stale_after_seconds=900, job_types=job_types,

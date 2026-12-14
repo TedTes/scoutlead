@@ -2,7 +2,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator
 
 from products.lead_workflow import AttributeLeadWorkflow
 from products.integrations import ProductIntegrationPreferences
@@ -76,7 +76,17 @@ class BasicProductCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     product_name: str = Field(min_length=1, max_length=255)
-    product_description: str | None = None
+    product_description: str | None = Field(default=None, max_length=4000)
+    source_url: HttpUrl | None = None
+
+    @field_validator("source_url")
+    @classmethod
+    def without_url_credentials(cls, value: HttpUrl | None) -> HttpUrl | None:
+        if value is not None and (value.username is not None or value.password is not None):
+            raise ValueError("Enter a product link without credentials.")
+        if value is not None and len(str(value)) > 1000:
+            raise ValueError("Product links must be 1000 characters or fewer.")
+        return value
 
 
 class ProductDuplicate(BaseModel):

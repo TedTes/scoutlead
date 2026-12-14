@@ -37,7 +37,7 @@ class ProductRepository:
         self.session = session
         self.workspace_id = workspace_id
 
-    def create(self, product: ProductCreate) -> ProductModel:
+    def create(self, product: ProductCreate, *, commit: bool = True) -> ProductModel:
         data = product.model_dump(mode="python")
         validate_workflow(self.session, data["lead_workflow"])
         workspace_id = self.workspace_id or DEFAULT_WORKSPACE_ID
@@ -70,8 +70,11 @@ class ProductRepository:
             **data,
         )
         self.session.add(model)
-        self.session.commit()
-        self.session.refresh(model)
+        if commit:
+            self.session.commit()
+            self.session.refresh(model)
+        else:
+            self.session.flush()
         return model
 
     def _ensure_workspace(self, workspace_id: str) -> None:

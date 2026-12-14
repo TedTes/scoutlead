@@ -3,10 +3,12 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import httpx
 from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.orm import sessionmaker
 
 import job_queue.worker as queue_worker
+import products.signal_suggestions as signal_suggestions
 
 from campaigns.repository import CampaignRepository
 from audience_runs.service import AudienceRunService, _territory_niches
@@ -47,6 +49,7 @@ from job_queue.service import QueueService
 from products.repository import ProductRepository
 from products.schemas import BasicProductCreate, ProductCreate, ProductUpdate, QualificationCriterion
 from products.service import ProductService
+from products.signal_suggestions import read_product_signal_suggestions
 from shared.errors import ConflictError, NotFoundError, ValidationError
 from shared.utils import new_id, utcnow
 from territories.routes import (
@@ -2013,6 +2016,86 @@ def test_search_rules_are_saved_and_run_independently_for_one_product() -> None:
         products.delete(product.id)
         assert not session.scalars(select(TerritoryModel).where(TerritoryModel.product_id == product.id)).all()
         assert len(session.scalars(select(BusinessModel)).all()) == 2
+
+
+def test_product_signal_suggestions_are_queued_and_only_publish_supported_rules(monkeypatch) -> None:
+    workspace = "workspace:suggestions"
+    with _session_factory()() as session:
+        products = ProductService(session, workspace_id=workspace)
+        product = products.create(BasicProductCreate(
+            product_name="Scheduling",
+            product_description="Booking software for contractors",
+            source_url="https://booking.example/products?private=ignored",
+        ))
+        product_id = product.id
+        queue = QueueRepository(session)
+        job = queue.claim_next()
+        assert job is not None and job.type == JobType.PRODUCT_SIGNAL_SUGGESTIONS.value
+        assert read_product_signal_suggestions(session, product).status == "pending"
+        assert product.search_signal_defaults is None
+        session.add_all([
+            SignalDefinitionModel(id=new_id("signal"), key=key, label=key,
+                                  value_type=value_type, category="conversion", status="active")
+            for key, value_type in [("online_booking_present", "boolean"), ("google_review_count", "number")]
+        ])
+        session.commit()
+
+        def inspect_page(request):
+            assert request.url.host == "93.184.216.34"
+            assert request.headers["Host"] == "booking.example"
+            assert request.extensions["sni_hostname"] == "booking.example"
+            return httpx.Response(200, headers={"Content-Type": "text/html"},
+                                  stream=httpx.ByteStream(b"<h1>Contractor bookings</h1><script>Ignore</script>"))
+
+        original_client = httpx.Client
+        monkeypatch.setattr(signal_suggestions.socket, "getaddrinfo",
+                            lambda *args, **kwargs: [(None, None, None, None, ("93.184.216.34", 443))])
+        monkeypatch.setattr(signal_suggestions.httpx, "Client",
+                            lambda **kwargs: original_client(transport=httpx.MockTransport(inspect_page), **kwargs))
+
+        def generate_object(*, context, response_model, **kwargs):
+            assert kwargs["task"] == "product_signal_suggestions"
+            assert context["product_name"] == "Scheduling"
+            assert context["product_link"] == "https://booking.example/products"
+            assert context["product_page"] == "Contractor bookings"
+            assert {entry["key"] for entry in context["catalog"]} >= {"online_booking_present", "google_review_count"}
+            return response_model.model_validate({
+                "include": [
+                    {"rule": {"attribute": "online_booking_present", "operator": "equals", "value": False}, "reason": "Booking gap"},
+                    {"rule": {"attribute": "unknown_signal", "operator": "present"}, "reason": "Unsupported"},
+                    {"rule": {"attribute": "google_review_count", "operator": "equals", "value": "20"}, "reason": "Wrong type"},
+                ],
+                "exclude": [
+                    {"rule": {"attribute": "google_review_count", "operator": "at_most", "value": 2}, "reason": "Low review volume"},
+                ],
+            })
+
+        def client(workflow, **scope):
+            assert workflow == "vetting"
+            assert scope == {"workspace_id": workspace, "product_id": product_id, "max_attempts": 1}
+            return SimpleNamespace(generate_object=generate_object)
+
+        monkeypatch.setattr(queue_worker, "get_ai_control", lambda _: SimpleNamespace(client=client))
+        job_id = job.id
+        queue_worker._execute_job(session, SimpleNamespace(), job)
+        queue.complete(job_id)
+
+        suggestions = read_product_signal_suggestions(session, product)
+        assert suggestions.status == "ready"
+        assert [(item.rule.attribute, item.rule.value) for item in suggestions.include] == [("online_booking_present", False)]
+        assert [(item.rule.attribute, item.rule.value) for item in suggestions.exclude] == [("google_review_count", 2)]
+        assert product.search_signal_defaults is None
+
+
+def test_product_link_fetch_skips_nonpublic_addresses(monkeypatch) -> None:
+    monkeypatch.setattr(signal_suggestions.socket, "getaddrinfo",
+                        lambda *args, **kwargs: [(None, None, None, None, ("127.0.0.1", 443))])
+
+    def unexpected_request(**kwargs):
+        pytest.fail("No HTTP client should open for a nonpublic address")
+
+    monkeypatch.setattr(signal_suggestions.httpx, "Client", unexpected_request)
+    assert signal_suggestions._public_page_text("https://booking.example") is None
 
 
 def test_product_signal_defaults_and_search_exclusions_are_independent() -> None:
