@@ -146,6 +146,8 @@ def _ensure_offer_columns(engine: Engine) -> None:
             connection.execute(text("ALTER TABLE products ADD COLUMN typical_deal_value TEXT"))
         if "lead_workflow" not in existing_columns:
             connection.execute(text("ALTER TABLE products ADD COLUMN lead_workflow JSON"))
+        if "search_signal_defaults" not in existing_columns:
+            connection.execute(text("ALTER TABLE products ADD COLUMN search_signal_defaults JSON"))
         if "lead_workflow_version" not in existing_columns:
             connection.execute(text(
                 "ALTER TABLE products ADD COLUMN lead_workflow_version INTEGER NOT NULL DEFAULT 0"

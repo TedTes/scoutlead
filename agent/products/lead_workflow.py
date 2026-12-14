@@ -3,8 +3,8 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import and_, exists, func, or_, select
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
+from sqlalchemy import and_, exists, func, or_, select, true
 from sqlalchemy.orm import aliased
 
 from business_attributes.eligibility import DEFAULT_MINIMUM_FACT_CONFIDENCE, eligible_fact_condition
@@ -70,16 +70,30 @@ class AttributeLeadWorkflow(BaseModel):
 
     kind: Literal["business_attributes"] = "business_attributes"
     match: Literal["all", "any"] = "all"
-    rules: list[AttributeRule] = Field(min_length=1, max_length=12)
+    rules: list[AttributeRule] = Field(max_length=12)
+    exclude_rules: list[AttributeRule] = Field(default_factory=list, max_length=12)
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler):
+        data = handler(self)
+        if not self.exclude_rules:
+            data.pop("exclude_rules", None)
+        return data
 
     def conditions(self, profile, business_id=BusinessModel.id):
         now = utcnow()
         cutoff = now - timedelta(days=profile.evidence_max_age_days)
         return [rule.condition(business_id, now=now, cutoff=cutoff) for rule in self.rules]
 
-    def condition(self, profile, business_id=BusinessModel.id):
+    def condition(self, profile, business_id=BusinessModel.id, *, include_checks=None):
+        checks = self.conditions(profile, business_id) if include_checks is None else include_checks
         combine = and_ if self.match == "all" else or_
-        return combine(*self.conditions(profile, business_id))
+        now = utcnow()
+        cutoff = now - timedelta(days=profile.evidence_max_age_days)
+        return and_(
+            combine(*checks) if checks else true(),
+            *(~rule.condition(business_id, now=now, cutoff=cutoff) for rule in self.exclude_rules),
+        )
 
 
 class LeadMatchEvidence(BaseModel):
@@ -115,14 +129,19 @@ def validate_workflow(session, config: dict | None) -> None:
     if config is None:
         return
     types = {definition.key: definition.value_type for definition in rule_catalog(session)}
-    for rule in AttributeLeadWorkflow.model_validate(config).rules:
-        value_type = types.get(rule.attribute)
-        if value_type is None:
-            raise ValidationError("Attribute is unavailable for lead matching", {"attribute": rule.attribute})
-        if rule.operator != "present" and type(rule.value) is not {
-            "boolean": bool, "number": float, "text": str,
-        }[value_type]:
-            raise ValidationError("Rule value does not match the attribute type", {"attribute": rule.attribute})
+    workflow = AttributeLeadWorkflow.model_validate(config)
+    for rule in [*workflow.rules, *workflow.exclude_rules]:
+        validate_rule(rule, types)
+
+
+def validate_rule(rule: AttributeRule, types: dict[str, str]) -> None:
+    value_type = types.get(rule.attribute)
+    if value_type is None:
+        raise ValidationError("Attribute is unavailable for lead matching", {"attribute": rule.attribute})
+    if rule.operator != "present" and type(rule.value) is not {
+        "boolean": bool, "number": float, "text": str,
+    }[value_type]:
+        raise ValidationError("Rule value does not match the attribute type", {"attribute": rule.attribute})
 
 
 def saved_search_workflow(audience):

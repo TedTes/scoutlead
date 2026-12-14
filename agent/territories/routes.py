@@ -5,6 +5,7 @@ from sqlalchemy import select
 
 from audience_runs.service import AudienceRunService
 from app.dependencies import AppServices, CurrentAuth, DbSession, get_services
+from products.lead_workflow import AttributeLeadWorkflow
 from shared.errors import ValidationError
 from territories.metrics import (
     AudiencePerformanceRead,
@@ -174,12 +175,19 @@ def create_audience(
     auth: CurrentAuth,
     services: Services = None,
 ):
-    if not data.services and not data.signals and not data.attribute_workflow:
-        raise ValidationError(
-            "at least one service is required",
-            {"user_message": "Choose at least one signal before creating a search."},
-        )
     service = _service(session, auth, services)
+    if not data.services and not data.signals and not data.attribute_workflow:
+        defaults = None
+        if "attribute_workflow" not in data.model_fields_set and not data.clone_from_id:
+            defaults = service.products.get(data.product_id).search_signal_defaults
+        if defaults is None:
+            raise ValidationError(
+                "at least one service is required",
+                {"user_message": "Choose at least one signal before creating a search."},
+            )
+        data = data.model_copy(update={
+            "attribute_workflow": AttributeLeadWorkflow.model_validate(defaults),
+        })
     profile = service.create_profile(data, commit=False)
     # Register collection targets for Admin without fetching or validating data.
     # The client path only matches records already stored in the database.

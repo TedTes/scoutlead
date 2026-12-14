@@ -45,7 +45,7 @@ def enqueue_searches_with_new_attributes(session: Session) -> int:
             TerritoryModel.id == search_id,
             BusinessAttributeModel.attribute_key.in_({
                 "business_operational", "google_rating", "google_review_count",
-                *(rule["attribute"] for rule in (contract.get("attribute_workflow") or workflow)["rules"]),
+                *(rule["attribute"] for rule in _workflow_rules(contract.get("attribute_workflow") or workflow)),
             }),
         )
         for search_id, contract, workflow in searches
@@ -75,3 +75,7 @@ def enqueue_searches_with_new_attributes(session: Session) -> int:
     if profiles:
         session.commit()
     return len(profiles)
+
+
+def _workflow_rules(workflow: dict):
+    return [*workflow["rules"], *workflow.get("exclude_rules", [])]

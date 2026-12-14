@@ -129,6 +129,7 @@ class ProductRead(ProductBase):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
+    search_signal_defaults: AttributeLeadWorkflow | None = None
     workspace_id: str | None = None
     archived_at: datetime | None = None
     created_at: datetime
@@ -174,6 +175,7 @@ class ProductUpdate(BaseModel):
     offer_summary: str | None = Field(default=None, min_length=1)
     ideal_customer_signals: list[str] | None = None
     lead_workflow: AttributeLeadWorkflow | None = None
+    search_signal_defaults: AttributeLeadWorkflow | None = None
     exclusions: list[str] | None = None
     typical_deal_value: str | None = Field(default=None, min_length=1)
     source_url: str | None = None

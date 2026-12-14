@@ -2015,6 +2015,43 @@ def test_search_rules_are_saved_and_run_independently_for_one_product() -> None:
         assert len(session.scalars(select(BusinessModel)).all()) == 2
 
 
+def test_product_signal_defaults_and_search_exclusions_are_independent() -> None:
+    workspace = "workspace:defaults"
+    with _session_factory()() as session:
+        products = ProductRepository(session, workspace_id=workspace)
+        product = _offer(session, workspace_id=workspace)
+        _niche(session, slug="home_service_hvac", label="HVAC contractors")
+        _seed_hvac_businesses(session)
+        first, second = session.scalars(select(BusinessModel).order_by(BusinessModel.display_name)).all()
+        _store_google_reviews(session, first.id, 20)
+        _store_google_reviews(session, second.id, 40)
+        session.add(SignalDefinitionModel(
+            id=new_id("signal"), key="google_review_count", label="Google review count",
+            value_type="number", category="reputation", status="active",
+        ))
+        session.commit()
+
+        def create(**filters):
+            return create_profile_route(
+                _profile_create(session, product_id=product.id, trades=["hvac"], customer_kind="residential",
+                                market={"city": "Toronto", "radius_km": 25}, **filters),
+                session, SimpleNamespace(workspace_id=workspace), services=None,
+            )
+
+        existing = create(attribute_workflow={"rules": []})
+        exclusion = {"attribute": "google_review_count", "operator": "at_least", "value": 35}
+        workflow = {"rules": [], "exclude_rules": [exclusion]}
+        products.update(product.id, ProductUpdate(search_signal_defaults=workflow))
+        assert products.get(product.id).search_signal_defaults["exclude_rules"][0]["value"] == 35
+        assert products.get(product.id).lead_workflow_version == 0
+        updated = create()
+        assert {item.business_id for item in existing.batch.leads} == {first.id, second.id}
+        assert [item.business_id for item in updated.batch.leads] == [first.id]
+        runs = AudienceRunService(session, workspace_id=workspace)
+        runs.process(existing.audience.id)
+        assert {item.business_id for item in runs.latest_leads_for_audience(existing.audience.id)} == {first.id, second.id}
+
+
 def test_dismissed_business_stays_out_of_other_saved_searches_in_workspace() -> None:
     session_factory = _session_factory()
     with session_factory() as session:

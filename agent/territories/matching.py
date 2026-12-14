@@ -139,8 +139,7 @@ class ProfileMatchService:
             statement = statement.where(condition)
         if workflow is not None:
             checks = workflow.conditions(profile)
-            combine = and_ if workflow.match == "all" else or_
-            statement = statement.where(combine(*checks)).add_columns(*(
+            statement = statement.where(workflow.condition(profile, include_checks=checks)).add_columns(*(
                 case((check, True), else_=False).label(f"rule_{index}")
                 for index, check in enumerate(checks)
             ))

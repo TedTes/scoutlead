@@ -163,6 +163,8 @@ class ProductRepository:
     def update(self, product_id: str, update: ProductUpdate) -> ProductModel:
         data = update.model_dump(mode="python", exclude_unset=True)
         model = self.get(product_id)
+        if "search_signal_defaults" in data:
+            validate_workflow(self.session, data["search_signal_defaults"])
         if "lead_workflow" in data:
             self.session.refresh(model, with_for_update=True)
             validate_workflow(self.session, data["lead_workflow"])
