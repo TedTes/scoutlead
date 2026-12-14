@@ -16,6 +16,7 @@ export type Product = {
   constraints: string[];
   offer_summary?: string | null;
   ideal_customer_signals: string[];
+  lead_workflow?: AttributeLeadWorkflow | null;
   exclusions: string[];
   typical_deal_value?: string | null;
   source_url?: string | null;
@@ -27,6 +28,33 @@ export type Product = {
   archived_at?: string | null;
   created_at: string;
   updated_at: string;
+};
+
+export type LeadMatchAttribute = {
+  key: string;
+  label: string;
+  value_type: "boolean" | "number" | "text";
+};
+
+export type LeadMatchRule = {
+  attribute: string;
+  operator: "present" | "equals" | "at_least" | "at_most";
+  value: boolean | number | string | null;
+  providers: string[];
+};
+
+export type AttributeLeadWorkflow = {
+  kind: "business_attributes";
+  match: "all" | "any";
+  rules: LeadMatchRule[];
+};
+
+export type LeadMatchEvidence = {
+  label: string;
+  attribute_key: string;
+  value: boolean | number | string;
+  source: string | null;
+  observed_at: string;
 };
 
 export type ProductDescriptionInput = {
@@ -373,6 +401,7 @@ export type LeadEvaluation = {
 };
 
 export type DiscoveryResult = {
+  lead_match?: LeadMatchEvidence[] | null;
   outreach_stage?: OutreachStage | null;
   next_follow_up_at?: string | null;
   last_touch_at?: string | null;
@@ -498,6 +527,7 @@ export type Territory = {
   min_review_count?: number | null;
   max_review_count?: number | null;
   service_keys: string[];
+  attribute_workflow?: AttributeLeadWorkflow | null;
   signal_keys: string[];
   exclusion_keys: string[];
   label: string;
@@ -508,7 +538,7 @@ export type Territory = {
   batch_size: number;
   min_fit: "good_fit" | "maybe";
   search_prompt?: string | null;
-  search_contract: Record<string, unknown>;
+  search_contract: Record<string, unknown> & { attribute_workflow?: AttributeLeadWorkflow };
   evidence_max_age_days: number;
   criteria_hash: string;
   next_run_at?: string | null;
@@ -547,6 +577,7 @@ export type WorkspaceLeadCounts = {
 
 export type WorkspaceAudienceOverview = {
   counts: WorkspaceLeadCounts;
+  counts_by_product?: Record<string, WorkspaceLeadCounts>;
   audiences: AudiencePerformance[];
 };
 
@@ -674,6 +705,7 @@ export type ProfileCreateInput = {
     radius_km?: number;
   }>;
   services: string[];
+  attribute_workflow?: AttributeLeadWorkflow | null;
   signals: ProfileSignal[];
   exclude: ProfileExclusion[];
   limit: number;

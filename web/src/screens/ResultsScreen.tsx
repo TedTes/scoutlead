@@ -921,7 +921,7 @@ export function ResultsScreen({
                   selectionChecked={bulkSelectedContactIds.includes(contact.id)}
                   selectionEnabled
                   selected={contact.id === detailContact?.id}
-                  websiteSummary={workflowView === "inbox" && contact.business_id
+                  websiteSummary={workflowView === "inbox" && !contact.lead_match && contact.business_id
                     ? workspaceLeadPage?.evaluations?.[contact.business_id]
                     : undefined}
                   onOpen={() => {
@@ -4499,7 +4499,7 @@ function ContactDrawer({
                   type="button"
                   onClick={() => setActiveTab("evaluation")}
                 >
-                  Evaluation
+                  {contact.lead_match ? "Match" : "Evaluation"}
                 </button>
               ) : null}
               <button
@@ -4567,7 +4567,18 @@ function ContactDrawer({
             ) : null}
 
             <div className="drawer-body">
-              {activeTab === "evaluation" ? (
+              {activeTab === "evaluation" ? contact.lead_match ? (
+                <dl className="drawer-source-data drawer-business-attributes" aria-label="Offer match evidence">
+                  {contact.lead_match.map((item, index) => (
+                    <div key={`${item.attribute_key}-${index}`}>
+                      <dt>{item.label}</dt>
+                      <dd>{typeof item.value === "boolean" ? (item.value ? "Yes" : "No") : item.value}
+                        {item.source ? <small className="offer-match-source">{item.source.replace(/_/g, " ")}</small> : null}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              ) : (
                 <LeadWebsiteEvaluation
                   key={contact.business_id || contact.id}
                   api={api}

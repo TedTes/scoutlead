@@ -2,13 +2,16 @@ import { ArrowRight, Check, ChevronDown, Copy, LoaderCircle, Pencil, Plus, Searc
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 
+import { emptySearchRule, SearchSignalFields } from "../components/SearchSignalFields";
+import { parseSearchFilters } from "../utils/search-filters";
 import { useToast } from "../shared-ui";
 import { useAppData } from "../state/app-data";
-import type { LocationCity, LocationCountry, LocationRegion, ProfileCreateInput, ProfileCustomerKind, ProfileExclusion, ProfileOptions, Territory } from "../types/domain";
+import type { AttributeLeadWorkflow, LeadMatchAttribute, LeadMatchRule, LocationCity, LocationCountry, LocationRegion, ProfileCreateInput, ProfileCustomerKind, ProfileExclusion, ProfileOptions, Territory } from "../types/domain";
 
 const SYSTEM_EXCLUSIONS: ProfileExclusion[] = ["closed", "directories"];
 const VISIBLE_OPPORTUNITY_KEYS = new Set(["website_availability", "website_upgrade"]);
 const MAX_SELECTED_CITIES = 5;
+const PRIMARY_TRADE_COUNT = 6;
 const MIN_GOOGLE_RATING = 0;
 const MAX_GOOGLE_RATING = 5;
 const MIN_GOOGLE_REVIEWS = 0;
@@ -16,16 +19,39 @@ const MAX_GOOGLE_REVIEWS = 500;
 type FormMode = "create" | "edit" | "clone";
 
 export function AudienceProfileScreen({ defaultFolderId = "" }: { defaultFolderId?: string }) {
-  const { audienceFolders, createProfile, updateProfile, profileBatch, selectedProductId, selectedProfile, territoryApi } = useAppData();
+  const { audienceFolders, createProfile, updateProfile, profileBatch, selectedProduct, territories,
+    selectedProductId, selectedProfile, territoryApi } = useAppData();
+  const productWorkflow = selectedProduct?.lead_workflow;
+  const canChooseSignalType = !productWorkflow;
+  const latestSearch = territories.find((search) =>
+    search.product_id === selectedProductId && search.status !== "archived");
+  const latestWorkflow = latestSearch?.search_contract?.attribute_workflow;
+  const isBasicProduct = selectedProduct?.source_evidence?.source === "basic_product";
+  const productFolders = audienceFolders.filter((folder) => folder.product_id === selectedProductId);
   const { showToast } = useToast();
   const [profileOptions, setProfileOptions] = useState<ProfileOptions | null>(null);
   const [optionsError, setOptionsError] = useState(false);
+  const [attributeCatalog, setAttributeCatalog] = useState<LeadMatchAttribute[]>([]);
+  const [attributeCatalogError, setAttributeCatalogError] = useState(false);
+  const [searchText, setSearchText] = useState("");
+  const [searchFeedback, setSearchFeedback] = useState("");
+  const [moreTradesOpen, setMoreTradesOpen] = useState(false);
+  const [signalDraft, setSignalDraft] = useState<{
+    productId: string;
+    kind: "website" | "attributes";
+    rules: LeadMatchRule[];
+    match?: AttributeLeadWorkflow["match"];
+  }>();
+  const currentDraft = signalDraft?.productId === selectedProductId ? signalDraft : undefined;
+  const usesAttributeRules = currentDraft
+    ? currentDraft.kind === "attributes"
+    : Boolean(latestWorkflow || productWorkflow || (isBasicProduct && !latestSearch?.service_keys?.length));
+  const selectedRules = currentDraft?.rules ?? latestWorkflow?.rules ?? productWorkflow?.rules ?? [emptySearchRule()];
+  const matchMode = currentDraft?.match ?? latestWorkflow?.match ?? productWorkflow?.match ?? "all";
   const [mode, setMode] = useState<FormMode>("create");
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState("");
   const [nicheId, setNicheId] = useState("");
-  const [tradeQuery, setTradeQuery] = useState("");
-  const [tradeSearchOpen, setTradeSearchOpen] = useState(false);
   const [countries, setCountries] = useState<LocationCountry[]>([]);
   const [regions, setRegions] = useState<LocationRegion[]>([]);
   const [cities, setCities] = useState<LocationCity[]>([]);
@@ -58,6 +84,15 @@ export function AudienceProfileScreen({ defaultFolderId = "" }: { defaultFolderI
     void territoryApi.getProfileOptions().then(
       (options) => { if (active) setProfileOptions(options); },
       () => { if (active) setOptionsError(true); },
+    );
+    return () => { active = false; };
+  }, [territoryApi]);
+
+  useEffect(() => {
+    let active = true;
+    void territoryApi.getLeadMatchAttributes().then(
+      (catalog) => { if (active) setAttributeCatalog(catalog); },
+      () => { if (active) setAttributeCatalogError(true); },
     );
     return () => { active = false; };
   }, [territoryApi]);
@@ -105,7 +140,7 @@ export function AudienceProfileScreen({ defaultFolderId = "" }: { defaultFolderI
 
   useEffect(() => {
     if (mode === "create" && !editing) setFolderId(defaultFolderId);
-  }, [defaultFolderId, editing, mode]);
+  }, [defaultFolderId, editing, mode, selectedProductId]);
 
   useEffect(() => {
     let active = true;
@@ -158,13 +193,21 @@ export function AudienceProfileScreen({ defaultFolderId = "" }: { defaultFolderI
 
   const businessTypes = profileOptions?.business_types || [];
   const selectedNiche = businessTypes.find((option) => option.id === nicheId);
-  const canSearchTrades = businessTypes.length > 12;
-  const visibleBusinessTypes = useMemo(() => {
-    const query = tradeSearchOpen ? tradeQuery.trim().toLowerCase() : "";
-    return query
-      ? businessTypes.filter((option) => `${option.label} ${option.category || ""}`.toLowerCase().includes(query))
-      : businessTypes;
-  }, [businessTypes, tradeSearchOpen, tradeQuery]);
+  const tradeUse = new Map<string, number>();
+  for (const search of territories) {
+    if (search.product_id === selectedProductId && search.status !== "archived") {
+      tradeUse.set(search.niche_id, (tradeUse.get(search.niche_id) ?? 0) + 1);
+    }
+  }
+  const orderedTrades = [...businessTypes].sort((left, right) =>
+    (tradeUse.get(right.id) ?? 0) - (tradeUse.get(left.id) ?? 0));
+  const hasMoreTrades = orderedTrades.length > PRIMARY_TRADE_COUNT;
+  const primaryTrades = orderedTrades.slice(0, PRIMARY_TRADE_COUNT);
+  const visibleBusinessTypes = moreTradesOpen ? orderedTrades : primaryTrades.concat(
+    selectedNiche && !primaryTrades.includes(selectedNiche) ? [selectedNiche] : [],
+  );
+  const setSearchRules = (rules: LeadMatchRule[], match = matchMode) =>
+    setSignalDraft({ productId: selectedProductId, kind: "attributes", rules, match });
   const serviceOptions = profileOptions?.services || [];
   const enabledServices = serviceOptions.filter((service) => service.enabled && VISIBLE_OPPORTUNITY_KEYS.has(service.key));
   const enabledServiceKeys = new Set(enabledServices.map((service) => service.key));
@@ -177,7 +220,18 @@ export function AudienceProfileScreen({ defaultFolderId = "" }: { defaultFolderI
     const selected = new Set(selectedCityIds);
     return visibleCities.filter((city) => !selected.has(city.id));
   }, [cityQuery, selectedCityIds, visibleCities]);
-  const valid = Boolean(selectedProductId && nicheId && selectedCities.length && selectedCities.length <= MAX_SELECTED_CITIES && customerKinds.length && services.length && services.every((service) => enabledServiceKeys.has(service)) && ratingRangeValid && reviewRangeValid);
+  const chosenServices = usesAttributeRules ? [] : services;
+  const validSignals = usesAttributeRules
+    ? selectedRules.length > 0 && selectedRules.every((rule) =>
+      attributeCatalog.some(({ key }) => key === rule.attribute) &&
+      (rule.operator === "present" || (rule.value !== null &&
+        (typeof rule.value !== "string" || Boolean(rule.value.trim())))),
+    )
+    : services.length > 0 && services.every((service) => enabledServiceKeys.has(service));
+  const attributeWorkflow: AttributeLeadWorkflow | null = usesAttributeRules
+    ? { kind: "business_attributes", match: matchMode, rules: selectedRules } : null;
+  const valid = Boolean(selectedProductId && nicheId && selectedCities.length && selectedCities.length <= MAX_SELECTED_CITIES &&
+    customerKinds.length && validSignals && ratingRangeValid && reviewRangeValid);
   const activeBatch = useMemo(() => profileBatch?.audience.id === selectedProfile?.id ? profileBatch : null, [profileBatch, selectedProfile?.id]);
 
   const toggleCity = (city: LocationCity) => {
@@ -222,6 +276,13 @@ export function AudienceProfileScreen({ defaultFolderId = "" }: { defaultFolderI
     setRefillPolicy(selectedProfile.refill_policy);
     setFolderId(selectedProfile.folder_id || "");
     setServices(selectedProfile.service_keys);
+    const savedWorkflow = selectedProfile.search_contract?.attribute_workflow ?? productWorkflow;
+    setSignalDraft({
+      productId: selectedProductId,
+      kind: savedWorkflow ? "attributes" : "website",
+      rules: savedWorkflow?.rules ?? [emptySearchRule()],
+      match: savedWorkflow?.match,
+    });
   };
 
   if (selectedProfile && !editing) {
@@ -246,11 +307,11 @@ export function AudienceProfileScreen({ defaultFolderId = "" }: { defaultFolderI
     const markets = selectedCities.map((city) => ({ city: city.name, place_label: city.label, place_provider: "geonames", place_external_id: city.id, country_code: city.country_code, region_code: city.region_code, region_name: city.region_name, latitude: city.latitude, longitude: city.longitude }));
     try {
       if (mode === "edit" && selectedProfile) {
-        await updateProfile(selectedProfile.id, { label: name.trim() || autoName(selectedNiche?.label, selectedCities, services, serviceOptions), folder_id: folderId || null, niche_id: nicheId, ...fitFilters, locations: markets.map((market) => ({ id: market.place_external_id, city: market.city, label: market.place_label, provider: market.place_provider, external_id: market.place_external_id, country_code: market.country_code, region_code: market.region_code, region_name: market.region_name, latitude: market.latitude, longitude: market.longitude })), service_keys: services, batch_size: batchSize, refill_policy: refillPolicy, exclusion_keys: SYSTEM_EXCLUSIONS });
+        await updateProfile(selectedProfile.id, { label: name.trim() || autoName(selectedNiche?.label, selectedCities, chosenServices, serviceOptions), folder_id: folderId || null, niche_id: nicheId, ...fitFilters, locations: markets.map((market) => ({ id: market.place_external_id, city: market.city, label: market.place_label, provider: market.place_provider, external_id: market.place_external_id, country_code: market.country_code, region_code: market.region_code, region_name: market.region_name, latitude: market.latitude, longitude: market.longitude })), service_keys: chosenServices, attribute_workflow: attributeWorkflow, batch_size: batchSize, refill_policy: refillPolicy, exclusion_keys: SYSTEM_EXCLUSIONS });
         setEditing(false);
         showToast({ title: "Search updated", message: "New criteria will apply to the next batch.", tone: "green" });
       } else {
-        const input: ProfileCreateInput = { product_id: selectedProductId, folder_id: folderId || null, name: name.trim() || autoName(selectedNiche?.label, selectedCities, services, serviceOptions), niche_id: nicheId, ...fitFilters, markets, services, signals: [], exclude: SYSTEM_EXCLUSIONS, limit: batchSize, refill_policy: refillPolicy, exclude_already_delivered: true, ...(mode === "clone" && selectedProfile ? { clone_from_id: selectedProfile.id } : {}) };
+        const input: ProfileCreateInput = { product_id: selectedProductId, folder_id: folderId || null, name: name.trim() || autoName(selectedNiche?.label, selectedCities, chosenServices, serviceOptions), niche_id: nicheId, ...fitFilters, markets, services: chosenServices, attribute_workflow: attributeWorkflow, signals: [], exclude: SYSTEM_EXCLUSIONS, limit: batchSize, refill_policy: refillPolicy, exclude_already_delivered: true, ...(mode === "clone" && selectedProfile ? { clone_from_id: selectedProfile.id } : {}) };
         await createProfile(input);
         setEditing(false);
         setMode("create");
@@ -264,24 +325,63 @@ export function AudienceProfileScreen({ defaultFolderId = "" }: { defaultFolderI
     }
   };
 
-  const formHint = getFormHint(nicheId, selectedCities.length, customerKinds.length, services, ratingRangeValid, reviewRangeValid);
-  const generatedName = autoName(selectedNiche?.label, selectedCities, services, serviceOptions);
+  const fillSearch = () => {
+    if (!searchText.trim()) return;
+    const parsed = parseSearchFilters(searchText, businessTypes, cities, attributeCatalog, enabledServices);
+    const applied: string[] = [];
+    if (parsed.trade) {
+      setNicheId(parsed.trade.id);
+      applied.push("trade");
+    }
+    if (parsed.cities.length) {
+      setSelectedCityIds(parsed.cities.map(({ id }) => id));
+      applied.push("places");
+    }
+    if (parsed.rules.length && (usesAttributeRules || canChooseSignalType)) {
+      setSearchRules(parsed.rules);
+      applied.push("signals");
+    } else if (parsed.serviceKeys.length && (!usesAttributeRules || canChooseSignalType)) {
+      setSignalDraft({ productId: selectedProductId, kind: "website", rules: selectedRules });
+      setServices(parsed.serviceKeys);
+      applied.push("website opportunities");
+    }
+    setSearchFeedback(applied.length
+      ? `Filled ${applied.join(", ")}. Review the filters before running the search.`
+      : "Choose a supported trade, place, or signal below.");
+  };
+
+  const formHint = getFormHint(nicheId, selectedCities.length, customerKinds.length, validSignals, ratingRangeValid, reviewRangeValid);
+  const generatedName = autoName(selectedNiche?.label, selectedCities, chosenServices, serviceOptions);
 
   return <section className="audience-setup-screen audience-compact-screen">
     <form className="audience-compact-form" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+      <div className="audience-quick-search">
+        <label className="audience-quick-search-input">
+          <Search size={16} aria-hidden="true" />
+          <input aria-label="Describe your search" value={searchText} maxLength={250}
+            placeholder="Plumbers in Toronto with no online booking"
+            onChange={(event) => { setSearchText(event.target.value); setSearchFeedback(""); }}
+            onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); fillSearch(); } }} />
+        </label>
+        <button className="secondary" type="button" disabled={!searchText.trim() || citiesBusy}
+          onClick={fillSearch}>Fill filters</button>
+        {searchFeedback ? <p role="status">{searchFeedback}</p> : null}
+      </div>
       <div className="audience-compact-card">
         <section className="audience-compact-section" aria-labelledby="audience-trade-title">
           <header className="audience-section-heading"><span>01</span><h2 id="audience-trade-title">Trade</h2></header>
           <div className="audience-compact-field">
-            {tradeSearchOpen ? <div className="audience-trade-search"><Search aria-hidden="true" size={14} /><input autoComplete="off" autoFocus id="audience-trade-search" placeholder="Search trades…" type="search" value={tradeQuery} onChange={(event) => setTradeQuery(event.target.value)} /><button aria-label="Close trade search" type="button" onClick={() => { setTradeSearchOpen(false); setTradeQuery(""); }}><X size={13} /></button></div> : null}
             <div className="audience-trade-chips" role="group" aria-label="Trade">
               {visibleBusinessTypes.map((businessType) => <div className={`audience-trade-chip${nicheId === businessType.id ? " is-selected" : ""}`} key={businessType.id}><button aria-pressed={nicheId === businessType.id} className="audience-trade-select" disabled={tradeActionBusy === businessType.id} type="button" onClick={() => setNicheId(businessType.id)}>{nicheId === businessType.id ? <Check size={13} /> : null}{shortTradeLabel(businessType.label)}</button><button aria-label={`Hide ${shortTradeLabel(businessType.label)} from my trades`} className="audience-trade-hide" disabled={Boolean(tradeActionBusy)} title="Hide from my trades" type="button" onClick={() => void hideTrade(businessType.id, businessType.label)}>{tradeActionBusy === businessType.id ? <LoaderCircle className="sl-spin" size={12} /> : <X size={12} />}</button></div>)}
-              {canSearchTrades && !tradeSearchOpen ? <button aria-label="Search trades" className="audience-trade-add audience-trade-search-toggle" title="Search trades" type="button" onClick={() => setTradeSearchOpen(true)}><Search size={14} /></button> : null}
+              {hasMoreTrades ? (
+                <button type="button" className="audience-more-trades" aria-expanded={moreTradesOpen}
+                  onClick={() => setMoreTradesOpen((open) => !open)}>{moreTradesOpen ? "Fewer trades" : "More trades"}</button>
+              ) : null}
               {tradeAddOpen ? <div className="audience-trade-add-inline"><input aria-label="New trade name" autoFocus placeholder="Add a trade" size={Math.max(10, Math.min(22, newTrade.length + 2))} value={newTrade} onChange={(event) => setNewTrade(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void addTrade(); } if (event.key === "Escape") { setTradeAddOpen(false); setNewTrade(""); } }} /><button aria-label="Add trade" disabled={!newTrade.trim() || Boolean(tradeActionBusy)} type="button" onClick={() => void addTrade()}>{tradeActionBusy === "add" ? <LoaderCircle className="sl-spin" size={13} /> : <Check size={13} />}</button><button aria-label="Cancel adding trade" disabled={Boolean(tradeActionBusy)} type="button" onClick={() => { setTradeAddOpen(false); setNewTrade(""); }}><X size={13} /></button></div> : <button aria-label="Add trade" className="audience-trade-add" title="Add trade" type="button" onClick={() => { setTradeAddOpen(true); setTradeActionError(""); }}><Plus size={15} /></button>}
             </div>
             {tradeActionError ? <p className="audience-row-error">{tradeActionError}</p> : null}
             {!profileOptions && !optionsError ? <p className="audience-row-status"><LoaderCircle className="sl-spin" size={14} />Loading trades</p> : null}
-            {profileOptions && !visibleBusinessTypes.length ? <p className="audience-empty-options">No trades match “{tradeQuery}”.</p> : null}
+            {profileOptions && !visibleBusinessTypes.length ? <p className="audience-empty-options">No trades available.</p> : null}
             {optionsError ? <p className="audience-row-error">Trades are unavailable.</p> : null}
           </div>
         </section>
@@ -325,12 +425,30 @@ export function AudienceProfileScreen({ defaultFolderId = "" }: { defaultFolderI
             </div>
           </section>
           <section className="audience-inline-criteria" aria-labelledby="audience-status-title">
-            <header className="audience-section-heading"><span>04</span><h2 id="audience-status-title">Website status</h2></header>
-            <div className="audience-website-opportunity" role="group" aria-labelledby="audience-status-title">
-              <div className="audience-opportunity-options">
-                {enabledServices.map((service) => <label key={service.key}><input checked={services.includes(service.key)} type="checkbox" value={service.key} onChange={() => setServices(toggleValue(services, service.key))} /><span>{opportunityLabel(service.key, service.label)}</span></label>)}
+            <header className="audience-section-heading"><span>04</span><h2 id="audience-status-title">{usesAttributeRules ? "Signals" : "Website status"}</h2></header>
+            {canChooseSignalType ? (
+              <select className="product-settings-input search-signal-type" aria-label="Signal type"
+                value={usesAttributeRules ? "attributes" : "website"}
+                onChange={(event) => setSignalDraft({
+                  productId: selectedProductId,
+                  kind: event.target.value === "website" ? "website" : "attributes",
+                  rules: selectedRules,
+                  match: matchMode,
+                })}>
+                <option value="attributes">Business attributes</option>
+                <option value="website">Website opportunities</option>
+              </select>
+            ) : null}
+            {usesAttributeRules ? (
+              attributeCatalogError ? <p className="audience-row-error" role="alert">Signals are unavailable.</p>
+                : <SearchSignalFields catalog={attributeCatalog} rules={selectedRules} match={matchMode} onChange={setSearchRules} />
+            ) : (
+              <div className="audience-website-opportunity" role="group" aria-labelledby="audience-status-title">
+                <div className="audience-opportunity-options">
+                  {enabledServices.map((service) => <label key={service.key}><input checked={services.includes(service.key)} type="checkbox" value={service.key} onChange={() => setServices(toggleValue(services, service.key))} /><span>{opportunityLabel(service.key, service.label)}</span></label>)}
+                </div>
               </div>
-            </div>
+            )}
           </section>
           <section className="audience-inline-criteria" aria-labelledby="audience-rating-title">
             <header className="audience-section-heading"><span>05</span><h2 id="audience-rating-title">Rating</h2></header>
@@ -344,7 +462,7 @@ export function AudienceProfileScreen({ defaultFolderId = "" }: { defaultFolderI
 
         <section className="audience-advanced-section audience-compact-advanced">
           <button aria-expanded={advancedOpen} className="audience-advanced-toggle" type="button" onClick={() => setAdvancedOpen((open) => !open)}><span><strong>Advanced</strong><small>Folder, batch size, automatic refill, and exclusions</small></span><ChevronDown className={advancedOpen ? "is-open" : ""} size={17} /></button>
-          {advancedOpen ? <div className="audience-advanced-fields audience-compact-advanced-fields"><label className="audience-field"><span>Folder</span><select className="audience-input" value={folderId} onChange={(event) => setFolderId(event.target.value)}><option value="">Automatic by trade</option>{audienceFolders.map((folder) => <option key={folder.id} value={folder.id}>{folder.name}</option>)}</select></label><label className="audience-field"><span>First batch</span><select className="audience-input" value={batchSize} onChange={(event) => setBatchSize(Number(event.target.value))}>{(profileOptions?.batch_size_presets || [15, 25, 40]).map((value) => <option key={value} value={value}>{value} leads</option>)}</select></label><label className="audience-field"><span>Refill</span><select className="audience-input" value={refillPolicy} onChange={(event) => setRefillPolicy(event.target.value as Territory["refill_policy"])}><option value="when_depleted">When depleted</option><option value="manual">Manual</option><option value="weekly">Weekly</option><option value="biweekly">Every two weeks</option><option value="monthly">Monthly</option></select></label><p>Always excludes closed businesses and directories.</p></div> : null}
+          {advancedOpen ? <div className="audience-advanced-fields audience-compact-advanced-fields"><label className="audience-field"><span>Folder</span><select className="audience-input" value={folderId} onChange={(event) => setFolderId(event.target.value)}><option value="">Automatic by trade</option>{productFolders.map((folder) => <option key={folder.id} value={folder.id}>{folder.name}</option>)}</select></label><label className="audience-field"><span>First batch</span><select className="audience-input" value={batchSize} onChange={(event) => setBatchSize(Number(event.target.value))}>{(profileOptions?.batch_size_presets || [15, 25, 40]).map((value) => <option key={value} value={value}>{value} leads</option>)}</select></label><label className="audience-field"><span>Refill</span><select className="audience-input" value={refillPolicy} onChange={(event) => setRefillPolicy(event.target.value as Territory["refill_policy"])}><option value="when_depleted">When depleted</option><option value="manual">Manual</option><option value="weekly">Weekly</option><option value="biweekly">Every two weeks</option><option value="monthly">Monthly</option></select></label><p>Always excludes closed businesses and directories.</p></div> : null}
         </section>
       </div>
 
@@ -406,7 +524,7 @@ function shortTradeLabel(label: string) {
   return shortened.replace(/\bhvac\b/gi, "HVAC");
 }
 function toggleValue<T extends string>(values: T[], value: T): T[] { return values.includes(value) ? values.filter((item) => item !== value) : [...values, value]; }
-function getFormHint(nicheId: string, cityCount: number, customerKindCount: number, services: string[], ratingRangeValid: boolean, reviewRangeValid: boolean) { if (!nicheId) return "Choose a trade to continue."; if (!customerKindCount) return "Choose at least one customer type."; if (!cityCount) return "Select at least one city to continue."; if (cityCount > MAX_SELECTED_CITIES) return `Choose no more than ${MAX_SELECTED_CITIES} cities.`; if (!services.length) return "Choose a website opportunity to continue."; if (!ratingRangeValid) return "Minimum rating cannot exceed maximum rating."; if (!reviewRangeValid) return "Minimum reviews cannot exceed maximum reviews."; return `Ready to collect ${cityCount} ${cityCount === 1 ? "city" : "cities"} in the background.`; }
+function getFormHint(nicheId: string, cityCount: number, customerKindCount: number, hasQualification: boolean, ratingRangeValid: boolean, reviewRangeValid: boolean) { if (!nicheId) return "Choose a trade to continue."; if (!customerKindCount) return "Choose at least one customer type."; if (!cityCount) return "Select at least one city to continue."; if (cityCount > MAX_SELECTED_CITIES) return `Choose no more than ${MAX_SELECTED_CITIES} cities.`; if (!hasQualification) return "Choose a signal to continue."; if (!ratingRangeValid) return "Minimum rating cannot exceed maximum rating."; if (!reviewRangeValid) return "Minimum reviews cannot exceed maximum reviews."; return `Ready to collect ${cityCount} ${cityCount === 1 ? "city" : "cities"} in the background.`; }
 function boundedMinimum(value: string, lowerBound: number): number | null { const parsed = Number(value); return Number.isFinite(parsed) && parsed > lowerBound ? parsed : null; }
 function boundedMaximum(value: string, upperBound: number): number | null { const parsed = Number(value); return Number.isFinite(parsed) && parsed < upperBound ? parsed : null; }
 function optionalNumberInput(value: number | null | undefined, fallback: number): string { return String(value == null ? fallback : value); }

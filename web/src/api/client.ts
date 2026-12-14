@@ -288,6 +288,12 @@ export class ApiClient {
     return this.request<Product>(`/products/${id}`, { method: "PATCH", body: product });
   }
 
+  getLeadMatchAttributes() {
+    return this.request<import("../types/domain").LeadMatchAttribute[]>(
+      "/products/lead-match-attributes",
+    );
+  }
+
   deleteProduct(id: string) {
     return this.request<void>(`/products/${id}`, { method: "DELETE" });
   }
