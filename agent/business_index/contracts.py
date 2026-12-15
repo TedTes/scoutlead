@@ -45,7 +45,7 @@ def compile_search_contract(intent: SourceRequestIntent) -> SearchContract:
     unsupported: list[str] = []
 
     for criterion in intent.criteria:
-        predicate = _known_fact_predicate(criterion)
+        predicate = compile_fact_predicate(criterion)
         if predicate is not None:
             if criterion.mode == SearchCriterionMode.ALTERNATIVE:
                 any_of.append(predicate)
@@ -106,7 +106,7 @@ def fact_catalog_for_prompt() -> dict[str, dict[str, Any]]:
     return SUPPORTED_FACTS
 
 
-def _known_fact_predicate(criterion: SearchIntentCriterion) -> FactPredicate | None:
+def compile_fact_predicate(criterion: SearchIntentCriterion) -> FactPredicate | None:
     if not criterion.attribute_key or criterion.attribute_key not in SUPPORTED_FACTS:
         return None
     definition = SUPPORTED_FACTS[criterion.attribute_key]

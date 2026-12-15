@@ -18,6 +18,7 @@ from db.models import (
     AudienceResultModel,
     BusinessAttributeModel,
     BusinessModel,
+    CampaignModel,
     ContactModel,
     ContactSuppressionModel,
     LeadEvaluationModel,
@@ -750,8 +751,11 @@ class WorkspaceLeadService:
                 LeadModel.contact_policy_status,
                 LeadModel.created_at,
                 LeadModel.updated_at,
+                CampaignModel.source_inputs["buyer_plan_version"].as_string().is_not(None).label("buyer_search"),
+                (CampaignModel.status == "completed").label("completed_search"),
             )
             .join(ProductModel, ProductModel.id == LeadModel.product_id)
+            .outerjoin(CampaignModel, CampaignModel.id == LeadModel.campaign_id)
             .where(
                 ProductModel.workspace_id == self.workspace_id,
                 LeadModel.product_id == product_id if product_id is not None else True,
@@ -802,6 +806,8 @@ class WorkspaceLeadService:
                 due_at=lead.next_follow_up_at,
                 contact_email=lead.contact_email,
                 email_status=lead.verification_status,
+                qualifying_match=lead.buyer_search and lead.completed_search,
+                attribute_search=lead.buyer_search,
                 searchable=" ".join(
                     value or "" for value in (lead.company_name, lead.geography, lead.description)
                 ).casefold(),

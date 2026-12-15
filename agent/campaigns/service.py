@@ -334,6 +334,10 @@ class CampaignService:
                 product_id=product.id,
                 result=row,
             )
+            if (campaign.source_inputs or {}).get("buyer_plan_version"):
+                lead = self.leads.sync_search_match(lead.id, row)
+                discovered.append(LeadRead.model_validate(lead))
+                continue
             lead = self.leads.attach_research(
                 lead.id,
                 build_cached_lead_research(

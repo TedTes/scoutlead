@@ -7,6 +7,8 @@ from pydantic import BaseModel, ConfigDict, Field
 class JobType(StrEnum):
     MESSAGE_SEND = "message.send"
     PRODUCT_SIGNAL_SUGGESTIONS = "product.signal_suggestions"
+    PRODUCT_SEARCH_PLAN = "product.search_plan"
+    PRODUCT_SEARCH_RUN = "product.search_run"
     AUDIENCE_RUN = "audience.run"
     BUSINESS_INDEX_REFRESH = "business_index.refresh"
     SOURCE_FETCH = "source.fetch"

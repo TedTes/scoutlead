@@ -10479,6 +10479,10 @@ button.integration-summary:disabled { cursor: wait; }
   gap: 14px;
 }
 .audience-product-draft:only-child { border-bottom: 0; }
+.audience-plan-target { font-size: 15px; font-weight: 650; margin: 0; }
+.audience-plan-criteria { border: 0; display: grid; gap: 8px; margin: 0; min-width: 0; padding: 0; }
+.audience-plan-criteria legend { font-weight: 650; margin-bottom: 8px; padding: 0; }
+.audience-plan-criteria label { align-items: start; display: flex; gap: 8px; }
 
 .audience-criteria-retry { align-items: center; display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
 .audience-draft-signals { display: flex; flex-wrap: wrap; gap: 10px; }

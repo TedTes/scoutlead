@@ -287,6 +287,18 @@ export class ApiClient {
     });
   }
 
+  getPreparedProductSearch(productId: string) {
+    return this.request<import("../types/domain").PreparedProductSearch>(`/products/${productId}/search-plan`);
+  }
+
+  prepareProductSearch(productId: string) {
+    return this.request<import("../types/domain").PreparedProductSearch>(`/products/${productId}/search-plan`, { method: "POST" });
+  }
+
+  runPreparedProductSearch(productId: string, input: import("../types/domain").RunPreparedSearchInput) {
+    return this.request<import("../types/domain").PreparedProductRun>(`/products/${productId}/searches`, { method: "POST", body: input });
+  }
+
   createProductFromDescription(input: ProductDescriptionInput) {
     return this.request<Product>("/products/from-description", { method: "POST", body: input });
   }

@@ -923,7 +923,7 @@ export function ResultsScreen({
                   selectionChecked={bulkSelectedContactIds.includes(contact.id)}
                   selectionEnabled
                   selected={contact.id === detailContact?.id}
-                  websiteSummary={workflowView === "inbox" && !contact.lead_match && contact.business_id
+                  websiteSummary={workflowView === "inbox" && !contact.lead_match && !contact.buyer_match && contact.business_id
                     ? workspaceLeadPage?.evaluations?.[contact.business_id]
                     : undefined}
                   onOpen={() => {
@@ -4073,6 +4073,29 @@ function ContactCard({
   );
 }
 
+function BuyerMatch({ contact }: { contact: DiscoveryResult }) {
+  const findings = contact.buyer_match ?? [];
+  if (!findings.length) return <p>Found by the selected discovery source.</p>;
+  return (
+    <dl className="drawer-source-data drawer-business-attributes" aria-label="Buyer match evidence">
+      {findings.map((finding, index) => {
+        const value = typeof finding.value === "boolean" ? (finding.value ? "Yes" : "No") : finding.value;
+        const source = finding.source?.replace(/_/g, " ");
+        const link = finding.source_url && /^https?:\/\//i.test(finding.source_url) ? finding.source_url : null;
+        const status = { verified: "Supported", contradicted: "Contradicted", unknown: "Unverified" }[finding.status];
+        return <div key={`${finding.label}-${index}`}>
+          <dt>{finding.label}</dt>
+          <dd>{status}{value === null ? null : ` · ${value}`}
+            {finding.status === "unknown" ? <small className="offer-match-source">{finding.evidence_needed}</small> : null}
+            {link ? <a className="offer-match-source" href={link} target="_blank" rel="noreferrer">{source || "Source"}</a>
+              : source ? <small className="offer-match-source">{source}</small> : null}
+          </dd>
+        </div>;
+      })}
+    </dl>
+  );
+}
+
 function ContactDrawer({
   api,
   audiences,
@@ -4501,7 +4524,7 @@ function ContactDrawer({
                   type="button"
                   onClick={() => setActiveTab("evaluation")}
                 >
-                  {contact.lead_match ? "Match" : "Evaluation"}
+                  {contact.buyer_match || contact.lead_match ? "Match" : "Evaluation"}
                 </button>
               ) : null}
               <button
@@ -4569,7 +4592,9 @@ function ContactDrawer({
             ) : null}
 
             <div className="drawer-body">
-              {activeTab === "evaluation" ? contact.lead_match ? (
+              {activeTab === "evaluation" ? contact.buyer_match ? (
+                <BuyerMatch contact={contact} />
+              ) : contact.lead_match ? (
                 <dl className="drawer-source-data drawer-business-attributes" aria-label="Offer match evidence">
                   {contact.lead_match.map((item, index) => (
                     <div key={`${item.attribute_key}-${index}`}>

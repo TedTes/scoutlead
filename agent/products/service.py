@@ -16,7 +16,7 @@ from prompts.product_inference import (
     PRODUCT_EVIDENCE_SYSTEM,
 )
 from products.repository import ProductRepository
-from products.signal_suggestions import queue_product_search_draft
+from products.search_planning import enqueue_search_plan
 from products.schemas import (
     BasicProductCreate,
     DiscoverySource,
@@ -70,7 +70,7 @@ class ProductService:
             )
             session = self.products.session
             model = self.products.create(product, commit=False)
-            queue_product_search_draft(session, model, commit=False)
+            enqueue_search_plan(session, model, commit=False)
             session.commit()
             session.refresh(model)
             return model

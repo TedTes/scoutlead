@@ -54,6 +54,8 @@ class SearchContract:
     contact_requirements: tuple[str, ...] = ()
     unsupported: tuple[str, ...] = ()
     version: int = 3
+    none_of: tuple[FactPredicate, ...] = ()
+    prefer_website_gaps: bool = True
 
     def as_dict(self) -> dict:
         return {
@@ -66,6 +68,8 @@ class SearchContract:
             "semantic_exclusions": list(self.semantic_exclusions),
             "contact_requirements": list(self.contact_requirements),
             "unsupported": list(self.unsupported),
+            **({"none_of": [predicate.as_dict() for predicate in self.none_of]} if self.none_of else {}),
+            **({"prefer_website_gaps": False} if not self.prefer_website_gaps else {}),
         }
 
     @classmethod
@@ -94,6 +98,8 @@ class SearchContract:
             ),
             unsupported=tuple(str(item) for item in raw.get("unsupported", [])),
             version=int(raw.get("version") or 1),
+            none_of=tuple(FactPredicate.from_dict(predicate) for predicate in raw.get("none_of", [])),
+            prefer_website_gaps=bool(raw.get("prefer_website_gaps", True)),
         )
 
     @property
@@ -112,3 +118,5 @@ class BusinessIndexSearch:
     result_count: int
     contract: SearchContract = field(default_factory=SearchContract)
     contract_hash: str = ""
+    candidate_business_ids: frozenset[str] | None = None
+    buyer_criteria: tuple[dict, ...] = ()

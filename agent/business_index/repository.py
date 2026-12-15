@@ -32,6 +32,8 @@ class BusinessIndexRepository:
         target_business_count: int,
         niche_id: str | None = None,
         record_demand: bool = True,
+        schedule_refresh: bool = True,
+        commit: bool = True,
     ) -> BusinessIndexSegmentModel:
         if niche_id is None:
             source_inputs = {
@@ -81,7 +83,7 @@ class BusinessIndexRepository:
                 target_business_count=target_business_count,
                 source_plan=source_plan,
                 source_state={},
-                next_refresh_at=now,
+                next_refresh_at=now if schedule_refresh else None,
             )
             self.session.add(segment)
         else:
@@ -96,9 +98,13 @@ class BusinessIndexRepository:
             # A shared segment must not inherit a different product's plan each
             # time demand arrives. Rebuilds use the neutral segment context.
             segment.source_plan = segment.source_plan or source_plan
-            segment.next_refresh_at = segment.next_refresh_at or now
-        self.session.commit()
-        self.session.refresh(segment)
+            if schedule_refresh:
+                segment.next_refresh_at = segment.next_refresh_at or now
+        if commit:
+            self.session.commit()
+            self.session.refresh(segment)
+        else:
+            self.session.flush()
         return segment
 
     def get(self, segment_id: str) -> BusinessIndexSegmentModel | None:

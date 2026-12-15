@@ -1,0 +1,259 @@
+from __future__ import annotations
+
+import re
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from business_index.contracts import compile_fact_predicate, search_contract_hash
+from business_index.repository import BusinessIndexRepository
+from business_index.schemas import FactPredicate, OpportunityType, SearchContract
+from campaigns.repository import CampaignRepository
+from campaigns.schemas import CampaignCreate, CampaignStatus
+from db.models import CampaignModel, ProductModel, QueueJobModel
+from job_queue.repository import QueueRepository
+from job_queue.schemas import JobStatus, JobType
+from products.discovery_policy import validate_google_places_query
+from products.schemas import ProductRead
+from products.search_planning import BuyerSearchProposal, ProposedQuery, plan_sources, search_plan_jobs
+from shared.errors import ValidationError
+from source_providers.catalog import GOOGLE_PLACES_PROVIDER_ID, OPENSTREETMAP_PROVIDER_ID
+from source_providers.registry import SourceProviderRegistry
+from source_requests.compiler import SourceRequestCompiler
+from source_requests.schemas import SearchCriterionMode, SourceRequestCreate, SourceRequestIntent, SourceTask
+
+
+class PreparedCriterionRead(BaseModel):
+    id: str
+    label: str
+    effect: SearchCriterionMode
+    evidence_needed: str
+    verifiable: bool
+
+
+class PreparedRunRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    status: CampaignStatus
+
+
+class PreparedSearchRead(BaseModel):
+    status: Literal["not_requested", "pending", "failed", "ready", "blocked"]
+    version_id: str | None = None
+    target: str | None = None
+    geography: str | None = None
+    requires_geography: bool = False
+    sources: list[str] = Field(default_factory=list)
+    criteria: list[PreparedCriterionRead] = Field(default_factory=list)
+    latest_run: PreparedRunRead | None = None
+
+
+class RunPreparedSearch(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    version_id: str = Field(min_length=1, max_length=64)
+    request_id: str = Field(min_length=1, max_length=64)
+    geography: str | None = Field(default=None, min_length=1, max_length=120)
+    result_limit: int = Field(default=25, ge=1, le=100)
+    enforced_criteria: list[str] = Field(default_factory=list, max_length=12)
+
+
+def _criteria(proposal: BuyerSearchProposal):
+    # IDs belong to the version, so repeated or missing semantic labels cannot
+    # cause one checkbox to enforce a different criterion.
+    for index, criterion in enumerate(proposal.criteria):
+        yield str(index + 1), criterion, compile_fact_predicate(criterion)
+
+
+def _queries(proposal: BuyerSearchProposal, registry: SourceProviderRegistry) -> list[ProposedQuery]:
+    available = {provider.id for provider in plan_sources(registry)}
+    # Keep the first proposed query per provider to bound calls for one search.
+    queries: dict[str, ProposedQuery] = {}
+    for query in proposal.queries:
+        terms = query.query.replace("{geography}", "").strip()
+        if query.provider_id in available and len(terms) >= 3 and not re.search(r"https?://|[{}]", terms, re.I):
+            queries.setdefault(query.provider_id, query)
+    return list(queries.values())
+
+
+def _needs_geography(queries: list[ProposedQuery], registry: SourceProviderRegistry) -> bool:
+    for query in queries:
+        if "{geography}" in query.query or query.provider_id in {GOOGLE_PLACES_PROVIDER_ID, OPENSTREETMAP_PROVIDER_ID}:
+            return True
+        config = registry.config(query.provider_id)
+        templates = str(config.get("input_template") or "") + str(config.get("search_url_template") or "")
+        if re.search(r"\{\s*(city|region|location|country)(?:_slug)?\s*\}", templates):
+            return True
+    return False
+
+
+def _usable_geography(value: str | None, queries: list[ProposedQuery]) -> str | None:
+    if (value or "").strip().casefold() in {"canada", "ca", "us", "usa", "united states", "north america"} and any(
+        query.provider_id in {GOOGLE_PLACES_PROVIDER_ID, OPENSTREETMAP_PROVIDER_ID} for query in queries
+    ):
+        return None
+    return value
+
+
+def read_prepared_search(
+    session: Session, product: ProductModel, registry: SourceProviderRegistry,
+) -> PreparedSearchRead:
+    jobs = search_plan_jobs(product)
+    latest = session.scalar(jobs.limit(1))
+    run = session.scalar(select(CampaignModel).where(
+        CampaignModel.product_id == product.id,
+        CampaignModel.source_inputs["buyer_plan_version"].as_string().is_not(None),
+    ).order_by(CampaignModel.created_at.desc()).limit(1))
+    latest_run = PreparedRunRead.model_validate(run) if run is not None else None
+    if latest is None:
+        return PreparedSearchRead(status="not_requested", latest_run=latest_run)
+    ready = session.scalar(jobs.where(
+        QueueJobModel.status == JobStatus.COMPLETED.value,
+        QueueJobModel.payload["proposal"]["target"].as_string().is_not(None),
+    ).limit(1))
+    if ready is None or "proposal" not in ready.payload:
+        return PreparedSearchRead(
+            status="pending" if latest.status in {JobStatus.QUEUED.value, JobStatus.RUNNING.value} else "failed",
+            latest_run=latest_run,
+        )
+    proposal = BuyerSearchProposal.model_validate(ready.payload["proposal"])
+    queries = _queries(proposal, registry)
+    geography = _usable_geography(proposal.geography, queries)
+    return PreparedSearchRead(
+        status="ready" if queries else "blocked", version_id=ready.id, target=proposal.target,
+        geography=geography, requires_geography=_needs_geography(queries, registry) and not geography,
+        sources=[provider.label for query in queries if (provider := registry.provider(query.provider_id))],
+        criteria=[PreparedCriterionRead(id=key, label=criterion.description, effect=criterion.mode,
+                                      evidence_needed=criterion.evidence_requirement, verifiable=predicate is not None)
+                  for key, criterion, predicate in _criteria(proposal)],
+        latest_run=latest_run,
+    )
+
+
+def start_prepared_search(
+    session: Session, product: ProductModel, request: RunPreparedSearch, registry: SourceProviderRegistry,
+) -> PreparedRunRead:
+    session.refresh(product, with_for_update=True)
+    if product.archived_at:
+        raise ValidationError("Archived products cannot run searches.")
+    existing = session.scalar(select(CampaignModel).where(
+        CampaignModel.product_id == product.id,
+        CampaignModel.source_inputs["buyer_search_request"].as_string() == request.request_id,
+    ))
+    if existing is not None:
+        return PreparedRunRead.model_validate(existing)
+    active_run = session.scalar(select(CampaignModel.id).where(
+        CampaignModel.product_id == product.id,
+        CampaignModel.status == CampaignStatus.EXPANDING.value,
+        CampaignModel.source_inputs["buyer_plan_version"].as_string().is_not(None),
+    ).limit(1))
+    if active_run is not None:
+        raise ValidationError("A search is already running for this product.")
+
+    version = session.scalar(search_plan_jobs(product).where(
+        QueueJobModel.id == request.version_id, QueueJobModel.status == JobStatus.COMPLETED.value,
+    ))
+    if version is None or "proposal" not in version.payload:
+        raise ValidationError("This search plan is unavailable.")
+    proposal = BuyerSearchProposal.model_validate(version.payload["proposal"])
+    proposed_queries = _queries(proposal, registry)
+    if not proposed_queries:
+        raise ValidationError("The proposed sources are unavailable.")
+    geography = _usable_geography(proposal.geography, proposed_queries) or request.geography
+    geography = _usable_geography(geography, proposed_queries) or ""
+    if not geography and _needs_geography(proposed_queries, registry):
+        raise ValidationError("Choose a city or region for this search.")
+
+    criteria = list(_criteria(proposal))
+    selected = set(request.enforced_criteria)
+    enforceable = {key for key, criterion, predicate in criteria
+                   if predicate is not None and criterion.mode != SearchCriterionMode.ALTERNATIVE}
+    if selected - enforceable:
+        raise ValidationError("A required criterion cannot be verified with the available evidence.")
+    all_of: list[FactPredicate] = []
+    none_of: list[FactPredicate] = []
+    for key, criterion, predicate in criteria:
+        if key in selected and predicate is not None:
+            (none_of if criterion.mode == SearchCriterionMode.EXCLUDED else all_of).append(predicate)
+    contract = SearchContract(all_of=tuple(all_of), none_of=tuple(none_of), prefer_website_gaps=False)
+    intent, tasks = _compile_queries(product, proposal, proposed_queries, geography, request.result_limit, registry)
+    scope = geography or {"CA": "Canada", "US": "United States"}.get(proposal.country_code, "")
+    segment = BusinessIndexRepository(session).resolve_or_create_segment(
+        business_category=intent.business_category, market_label=scope,
+        source_plan=[], target_business_count=request.result_limit,
+        record_demand=False, schedule_refresh=False, commit=False,
+    )
+
+    repository = CampaignRepository(session, workspace_id=product.workspace_id)
+    run = repository.create(CampaignCreate(
+        product_id=product.id, name=proposal.target[:230], source_input=intent.search_query,
+        source_inputs={
+            "buyer_plan_version": version.id, "buyer_search_request": request.request_id,
+            "search_intent": intent.model_dump(mode="json"),
+            "discovery_tasks": [task.model_dump(mode="json") for task in tasks],
+            "search_contract_hash": search_contract_hash(intent, contract),
+            "business_index_segment_id": segment.id,
+            "business_index_contract": {"opportunity_type": OpportunityType.ANY.value, "search_contract": contract.as_dict()},
+            "buyer_criteria": [{"id": key, "label": criterion.description, "evidence_needed": criterion.evidence_requirement,
+                                "effect": criterion.mode.value, "required": key in selected,
+                                "predicate": predicate.as_dict() if predicate is not None else None}
+                               for key, criterion, predicate in criteria],
+        },
+        max_leads=request.result_limit, channels=["manual"],
+    ), commit=False)
+    repository.update_status(run.id, CampaignStatus.EXPANDING, commit=False)
+    QueueRepository(session).enqueue(
+        JobType.PRODUCT_SEARCH_RUN, {"campaign_id": run.id}, parent_run_id=run.id,
+        max_attempts=1, commit=False,
+    )
+    session.commit()
+    return PreparedRunRead.model_validate(run)
+
+
+def _compile_queries(
+    product: ProductModel,
+    proposal: BuyerSearchProposal,
+    queries: list[ProposedQuery],
+    geography: str,
+    limit: int,
+    registry: SourceProviderRegistry,
+) -> tuple[SourceRequestIntent, list[SourceTask]]:
+    compiler = SourceRequestCompiler(registry)
+    product_data = ProductRead.model_validate(product).model_copy(update={"target_geography": ""})
+    base_intent = None
+    tasks: list[SourceTask] = []
+    for proposed in queries:
+        query = proposed.query.replace("{geography}", geography)
+        if geography and geography.casefold() not in query.casefold():
+            query = f"{query.strip()} {geography}"
+        if "{" in query or "}" in query:
+            raise ValidationError("A proposed source query contains an unresolved input.")
+        intent = SourceRequestIntent(
+            business_category=proposal.category or proposed.query.replace("{geography}", "").strip()[:120],
+            location=geography, country=proposal.country_code or "", search_query=query.strip(),
+            rationale=proposal.target,
+        )
+        base_intent = base_intent or intent
+        inputs = SourceRequestCreate(product_id=product.id, prompt=query.strip(), source=proposed.provider_id,
+                                     max_results=limit, apply_product_defaults=False)
+        if proposed.provider_id == GOOGLE_PLACES_PROVIDER_ID:
+            validate_google_places_query(intent.search_query)
+            tasks.extend(compiler.compile_google_places(
+                request=inputs, product=product_data, intent=intent, use_search_query=True,
+            ).tasks)
+        elif proposed.provider_id == OPENSTREETMAP_PROVIDER_ID:
+            tasks.append(SourceTask(
+                provider_id=proposed.provider_id, query=intent.search_query, max_results=min(limit, 25),
+                reason="Find businesses for the proposed buyer profile.",
+                input={"business_category": intent.business_category, "location": geography},
+            ))
+        else:
+            tasks.extend(compiler.compile_apify_source(
+                request=inputs, product=product_data, source_config=registry.config(proposed.provider_id), intent=intent,
+            ).tasks)
+    if base_intent is None or not tasks:
+        raise ValidationError("The proposed sources could not prepare a request.")
+    return base_intent, tasks

@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from business_attributes.repository import BusinessAttributeRepository, attribute_value
+from business_attributes.eligibility import DEFAULT_MINIMUM_FACT_CONFIDENCE, fact_is_eligible
 from business_attributes.source_payloads import SOURCE_PAYLOAD_PREFIX
 from business_attributes.service import reconcile_business_attributes
 from business_index.eligibility import searchable_business_conditions
@@ -57,11 +58,15 @@ class BusinessIndexSearchService:
         include_unknown: bool,
     ) -> tuple[list[dict], list[dict]]:
         decisions: list[dict] = []
+        candidate_filter = (
+            BusinessNicheMembershipModel.business_id.in_(request.candidate_business_ids)
+            if request.candidate_business_ids is not None else True
+        )
         memberships = list(
             self.session.scalars(
                 select(BusinessNicheMembershipModel)
                 .where(BusinessNicheMembershipModel.niche_id == request.niche_id)
-                .where(active_membership_condition())
+                .where(active_membership_condition(), candidate_filter)
                 .order_by(
                     BusinessNicheMembershipModel.confidence.desc(),
                     BusinessNicheMembershipModel.last_seen_at.desc(),
@@ -231,6 +236,8 @@ class BusinessIndexSearchService:
                 "source": listing_observation.source if listing_observation else "business_index",
                 "raw": raw,
             }
+            if request.candidate_business_ids is not None:
+                row["buyer_match"] = _buyer_findings(business_attributes, request)
             rank = (
                 opportunity_score,
                 100,
@@ -290,6 +297,9 @@ def _evaluate_contract(
             fact.expires_at is None
             or _aware(fact.expires_at) >= _aware(request.evidence_fresh_after)
         )
+        and (contract.prefer_website_gaps or fact_is_eligible(
+            fact, minimum_confidence=DEFAULT_MINIMUM_FACT_CONFIDENCE,
+        ))
     }
     for predicate in contract.all_of:
         if predicate.key not in fresh_facts:
@@ -299,6 +309,14 @@ def _evaluate_contract(
             return "unknown", _predicate_unknown_reason(predicate), 0, None
         if predicate_status == "not_matched":
             return "not_matched", _predicate_failure(predicate, fresh_facts), 0, None
+    for predicate in contract.none_of:
+        if predicate.key not in fresh_facts:
+            return "unknown", _predicate_failure(predicate, fresh_facts), 0, None
+        status = _predicate_status(fresh_facts[predicate.key], predicate)
+        if status == "unknown":
+            return "unknown", _predicate_unknown_reason(predicate), 0, None
+        if status == "matched":
+            return "not_matched", f"Matched an exclusion on {predicate.key}.", 0, None
     if contract.any_of:
         known = [predicate for predicate in contract.any_of if predicate.key in fresh_facts]
         statuses = [
@@ -332,7 +350,7 @@ def _evaluate_contract(
     score = (
         min(100, 60 + (len(ranking_matches) - 1) * 15)
         if ranking_matches
-        else (0 if contract.ranking else _opportunity_score(fresh_facts))
+        else (0 if contract.ranking or not contract.prefer_website_gaps else _opportunity_score(fresh_facts))
     )
     matched_facts = [
         fresh_facts[predicate.key]
@@ -428,6 +446,29 @@ def _serialize_facts(facts: dict) -> dict:
         }
         for key, fact in facts.items()
     }
+
+
+def _buyer_findings(facts: dict, request: BusinessIndexSearch) -> list[dict]:
+    findings = []
+    for criterion in request.buyer_criteria:
+        stored = criterion.get("predicate")
+        predicate = FactPredicate.from_dict(stored) if stored else None
+        fact = facts.get(predicate.key) if predicate else None
+        status = "unknown"
+        if (predicate and fact_is_eligible(fact, minimum_confidence=DEFAULT_MINIMUM_FACT_CONFIDENCE)
+                and _aware(fact.observed_at) >= _aware(request.evidence_fresh_after)):
+            result = _predicate_status(fact, predicate)
+            if result != "unknown":
+                agrees = (result == "matched") != (criterion["effect"] == "excluded")
+                status = "verified" if agrees else "contradicted"
+        findings.append({
+            "label": criterion["label"], "status": status,
+            "value": attribute_value(fact) if status != "unknown" else None,
+            "source": fact.source_provider if status != "unknown" else None,
+            "source_url": fact.source_url if status != "unknown" else None,
+            "evidence_needed": criterion["evidence_needed"],
+        })
+    return findings
 
 
 def _contacts_match(

@@ -95,6 +95,35 @@ export type ProductSignalSuggestions = SearchDraftIntent & {
   exclude: ProductSignalSuggestion[];
 };
 
+export type PreparedCriterion = {
+  id: string;
+  label: string;
+  effect: "required" | "alternative" | "excluded";
+  evidence_needed: string;
+  verifiable: boolean;
+};
+
+export type PreparedProductSearch = {
+  status: "not_requested" | "pending" | "failed" | "ready" | "blocked";
+  version_id: string | null;
+  target: string | null;
+  geography: string | null;
+  requires_geography: boolean;
+  sources: string[];
+  criteria: PreparedCriterion[];
+  latest_run: PreparedProductRun | null;
+};
+
+export type PreparedProductRun = Pick<DiscoveryRun, "id" | "status">;
+
+export type RunPreparedSearchInput = {
+  version_id: string;
+  request_id: string;
+  geography?: string;
+  result_limit: number;
+  enforced_criteria: string[];
+};
+
 export type LeadMatchEvidence = {
   label: string;
   attribute_key: string;
@@ -448,6 +477,14 @@ export type LeadEvaluation = {
 
 export type DiscoveryResult = {
   lead_match?: LeadMatchEvidence[] | null;
+  buyer_match?: Array<{
+    label: string;
+    status: "verified" | "contradicted" | "unknown";
+    value: string | number | boolean | null;
+    source: string | null;
+    source_url: string | null;
+    evidence_needed: string;
+  }> | null;
   outreach_stage?: OutreachStage | null;
   next_follow_up_at?: string | null;
   last_touch_at?: string | null;

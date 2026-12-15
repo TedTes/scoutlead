@@ -663,6 +663,7 @@ function AppShell({
               {
                 defaultFolderId: newAudienceFolderId,
                 overviewProductId: leadProductId || undefined,
+                onOpenLeads: () => openWorkflowView("inbox"),
                 onOpenAudience: (audienceId, productId) => {
                   changeActiveProduct(productId);
                   setLeadWorkflowView("inbox");

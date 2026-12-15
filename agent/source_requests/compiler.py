@@ -43,8 +43,9 @@ class SourceRequestCompiler:
         product: ProductRead,
         intent: SourceRequestIntent,
         website_policy: str = "any",
+        use_search_query: bool = False,
     ) -> SourceRequestPlan:
-        queries = build_local_business_queries(
+        queries = [intent.search_query] if use_search_query else build_local_business_queries(
             business_category=intent.business_category,
             location=intent.location,
             fallback_query=intent.search_query,

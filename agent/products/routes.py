@@ -3,7 +3,12 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Response, status
 
 from app.dependencies import AppServices, CurrentAuth, DbSession, get_services
+from app.service_factory import source_provider_registry
 from products.lead_workflow import LeadMatchAttribute, rule_catalog
+from products.prepared_search import (
+    PreparedRunRead, PreparedSearchRead, RunPreparedSearch, read_prepared_search, start_prepared_search,
+)
+from products.search_planning import enqueue_search_plan
 from products.schemas import (
     BasicProductCreate,
     ProductCreate,
@@ -106,6 +111,36 @@ def product_signal_suggestions(
 ):
     product = _service(session, services, auth).get(product_id)
     return read_product_signal_suggestions(session, product, draft_id=draft_id)
+
+
+@router.get("/{product_id}/search-plan", response_model=PreparedSearchRead)
+def get_search_plan(
+    product_id: str, session: DbSession, services: Annotated[AppServices, Depends(get_services)], auth: CurrentAuth,
+):
+    product = _service(session, services, auth).get(product_id)
+    return read_prepared_search(session, product, source_provider_registry(services))
+
+
+@router.post("/{product_id}/search-plan", response_model=PreparedSearchRead, status_code=status.HTTP_202_ACCEPTED)
+def prepare_search_plan(
+    product_id: str, session: DbSession, services: Annotated[AppServices, Depends(get_services)], auth: CurrentAuth,
+):
+    product = _service(session, services, auth).get(product_id)
+    if product.archived_at:
+        raise ValidationError("Archived products cannot prepare searches.")
+    enqueue_search_plan(session, product)
+    return read_prepared_search(session, product, source_provider_registry(services))
+
+
+@router.post("/{product_id}/searches", response_model=PreparedRunRead, status_code=status.HTTP_202_ACCEPTED)
+def run_product_search(
+    product_id: str, request: RunPreparedSearch, session: DbSession,
+    services: Annotated[AppServices, Depends(get_services)], auth: CurrentAuth,
+):
+    product = _service(session, services, auth).get(product_id)
+    if product.archived_at:
+        raise ValidationError("Archived products cannot run searches.")
+    return start_prepared_search(session, product, request, source_provider_registry(services))
 
 
 @router.post("/{product_id}/signal-suggestions", response_model=ProductSignalSuggestionsRead)

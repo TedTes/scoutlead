@@ -64,17 +64,7 @@ def business_index_refresh_service(
     services: AppServices,
 ) -> BusinessIndexRefreshService:
     settings = services.settings
-    provider_registry = SourceProviderRegistry.configured(
-        google_places_configured=bool(settings.google_places_api_key),
-        search_configured=services.search.is_configured,
-        openstreetmap_enabled=settings.openstreetmap_enabled,
-        apify_sources=settings.apify_source_configs,
-        source_templates=settings.source_template_configs,
-        google_places_config={
-            "api_key": settings.google_places_api_key,
-            "endpoint": settings.google_places_api_endpoint,
-        },
-    )
+    provider_registry = source_provider_registry(services)
     return BusinessIndexRefreshService(
         session=session,
         registry=SourceAdapterRegistry(
@@ -94,6 +84,21 @@ def business_index_refresh_service(
             browser_render_api_key=settings.browser_render_api_key,
         ),
         embedding=services.embedding,
+    )
+
+
+def source_provider_registry(services: AppServices) -> SourceProviderRegistry:
+    settings = services.settings
+    return SourceProviderRegistry.configured(
+        google_places_configured=bool(settings.google_places_api_key),
+        search_configured=services.search.is_configured,
+        openstreetmap_enabled=settings.openstreetmap_enabled,
+        apify_sources=settings.apify_source_configs,
+        source_templates=settings.source_template_configs,
+        google_places_config={
+            "api_key": settings.google_places_api_key,
+            "endpoint": settings.google_places_api_endpoint,
+        },
     )
 
 

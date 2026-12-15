@@ -4,6 +4,7 @@ import type { CSSProperties } from "react";
 
 import { SearchSignalFields } from "../components/SearchSignalFields";
 import { ProductSearchDraftFields } from "../components/ProductSearchDraftFields";
+import { PreparedProductSearchScreen } from "./PreparedProductSearchScreen";
 import { matchSearchTrade, parseSearchFilters } from "../utils/search-filters";
 import { useToast } from "../shared-ui";
 import { useAppData } from "../state/app-data";
@@ -19,40 +20,18 @@ const MIN_GOOGLE_REVIEWS = 0;
 const MAX_GOOGLE_REVIEWS = 500;
 type FormMode = "create" | "edit" | "clone";
 
-export function AudienceProfileScreen({ defaultFolderId = "" }: { defaultFolderId?: string }) {
-  const { selectedProductId } = useAppData();
-  return <ProductAudienceSetup key={selectedProductId} defaultFolderId={defaultFolderId} />;
+export function AudienceProfileScreen({ defaultFolderId = "", onOpenLeads }: {
+  defaultFolderId?: string;
+  onOpenLeads?: () => void;
+}) {
+  const { selectedProductId, selectedProfile } = useAppData();
+  return selectedProfile || defaultFolderId
+    ? <ProductAudienceProfile key={selectedProductId} defaultFolderId={defaultFolderId} />
+    : <PreparedProductSearchScreen key={selectedProductId} onOpenLeads={onOpenLeads} />;
 }
 
-function ProductAudienceSetup({ defaultFolderId }: { defaultFolderId: string }) {
-  const { selectedProduct, selectedProductId, selectedProfile, territoryApi } = useAppData();
-  const saved = selectedProduct?.search_draft;
-  const [draftId] = useState(() => saved?.schema_version === 1 && saved.source === "local_businesses" &&
-    saved.unavailable.length && (saved.niche_id || saved.trade || saved.city_ids.length || saved.places.length) &&
-    !selectedProfile ? saved.generated_from : null);
-  const [originalDraft, setOriginalDraft] = useState<ProductSignalSuggestions | null>();
-
-  useEffect(() => {
-    if (!draftId) return;
-    let active = true;
-    void territoryApi.getProductSignalSuggestions(selectedProductId, draftId).then(
-      (draft) => { if (active) setOriginalDraft(draft.status === "ready" && draft.draft_id === draftId ? draft : null); },
-      () => { if (active) setOriginalDraft(null); },
-    );
-    return () => { active = false; };
-  }, [draftId, selectedProductId, territoryApi]);
-
-  if (draftId && originalDraft === undefined) {
-    return <section className="audience-setup-screen audience-compact-screen">
-      <p className="audience-row-status" role="status"><LoaderCircle className="sl-spin" size={14} /> Loading search criteria…</p>
-    </section>;
-  }
-  return <ProductAudienceProfile defaultFolderId={defaultFolderId} originalDraft={originalDraft} />;
-}
-
-function ProductAudienceProfile({ defaultFolderId, originalDraft }: {
+function ProductAudienceProfile({ defaultFolderId }: {
   defaultFolderId: string;
-  originalDraft?: ProductSignalSuggestions | null;
 }) {
   const { audienceFolders, createProfile, updateProfile, profileBatch, selectedProduct, territories,
     selectedProductId, selectedProfile, territoryApi, autoSaveProduct } = useAppData();
@@ -64,14 +43,8 @@ function ProductAudienceProfile({ defaultFolderId, originalDraft }: {
   const savedDraft = selectedProduct?.search_draft;
   const defaultWorkflow = savedDraft?.workflow ?? selectedProduct?.search_signal_defaults ?? latestWorkflow ?? productWorkflow;
   const isBasicProduct = selectedProduct?.source_evidence?.source === "basic_product";
-  const [storedDefaults] = useState(() => {
-    if (!savedDraft) return !isBasicProduct && latestSearch ? previousSearchDefaults(latestSearch, defaultWorkflow) : null;
-    if (!originalDraft) return savedDraft;
-    return {
-      ...savedDraft, trade: originalDraft.trade, places: originalDraft.places, country_code: originalDraft.country_code,
-      niche_id: null, region_code: "", city_ids: [],
-    };
-  });
+  const [storedDefaults] = useState(() => savedDraft ??
+    (!isBasicProduct && latestSearch ? previousSearchDefaults(latestSearch, defaultWorkflow) : null));
   const initialDraft = useMemo(() => storedDefaults?.country_code === "MX"
     ? { ...storedDefaults, country_code: null, region_code: "", city_ids: [], places: [] }
     : storedDefaults, [storedDefaults]);

@@ -2058,6 +2058,10 @@ def test_product_signal_suggestions_are_queued_and_only_publish_supported_rules(
         ))
         product_id = product.id
         queue = QueueRepository(session)
+        plan_job = queue.claim_next()
+        assert plan_job is not None and plan_job.type == JobType.PRODUCT_SEARCH_PLAN.value
+        queue.complete(plan_job.id)
+        signal_suggestions.queue_product_search_draft(session, product)
         job = queue.claim_next()
         assert job is not None and job.type == JobType.PRODUCT_SIGNAL_SUGGESTIONS.value
         assert read_product_signal_suggestions(session, product).status == "pending"

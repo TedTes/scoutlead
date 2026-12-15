@@ -11,11 +11,13 @@ from app.config import get_settings
 from app.dependencies import AppServices, create_app_services, get_ai_control
 from app.service_factory import (
     business_index_pipeline_service,
+    business_index_refresh_service,
     campaign_service,
+    source_provider_registry,
 )
 from business_index.scheduler import enqueue_due_business_index_refreshes
 from campaigns.repository import CampaignRepository
-from campaigns.schemas import CampaignStatus
+from campaigns.schemas import CampaignRead, CampaignStatus
 from campaigns.service import CampaignService
 from db.session import create_database
 from db.models import (
@@ -39,6 +41,7 @@ from messages.service import MessageService
 from signal_collection.service import SignalCollectionService
 from signal_collection.scheduler import enqueue_due_signal_collections
 from products.repository import ProductRepository
+from products.search_planning import generate_search_plan, plan_sources
 from products.signal_suggestions import generate_product_signal_suggestions
 from source_requests.service import SourceRequestService
 from outcomes.follow_ups import OUTREACH_ZONE
@@ -147,6 +150,8 @@ def run_once() -> bool:
                     run_id=str(job_payload["audience_run_id"]),
                     reason=str(exc),
                 )
+            if failed_job.status in {JobStatus.FAILED.value, JobStatus.DEAD_LETTER.value} and job_type == JobType.PRODUCT_SEARCH_RUN.value:
+                _fail_product_search(session, str(job_payload["campaign_id"]))
             return True
         if _deleted_product_suggestion(session, job_id, job_type):
             return True
@@ -168,6 +173,23 @@ def _execute_job(
         )
     elif job.type == JobType.PRODUCT_SIGNAL_SUGGESTIONS.value:
         generate_product_signal_suggestions(session, get_ai_control(services), job)
+    elif job.type == JobType.PRODUCT_SEARCH_PLAN.value:
+        generate_search_plan(session, get_ai_control(services), job, source_provider_registry(services))
+    elif job.type == JobType.PRODUCT_SEARCH_RUN.value:
+        run = session.get(CampaignModel, str(job.payload["campaign_id"]))
+        if run is None or run.status != CampaignStatus.EXPANDING.value:
+            return
+        if run.product.archived_at:
+            _fail_product_search(session, run.id)
+            return
+        configured_sources = {provider.id for provider in plan_sources(source_provider_registry(services))}
+        if any(task["provider_id"] not in configured_sources for task in run.source_inputs["discovery_tasks"]):
+            _fail_product_search(session, run.id)
+            return
+        business_index_refresh_service(session=session, services=services).refresh(
+            run.source_inputs["business_index_segment_id"], job_id=job.id,
+            prepared_run=CampaignRead.model_validate(run),
+        )
     elif job.type == JobType.AUDIENCE_RUN.value:
         audience = session.get(
             TerritoryModel,
@@ -265,7 +287,8 @@ def _execute_job(
 
 
 def _deleted_product_suggestion(session: Session, job_id: str, job_type: str) -> bool:
-    return job_type == JobType.PRODUCT_SIGNAL_SUGGESTIONS.value and session.scalar(
+    return job_type in {JobType.PRODUCT_SIGNAL_SUGGESTIONS.value, JobType.PRODUCT_SEARCH_PLAN.value,
+                        JobType.PRODUCT_SEARCH_RUN.value} and session.scalar(
         select(QueueJobModel.id).where(QueueJobModel.id == job_id).with_for_update()
     ) is None
 
@@ -341,6 +364,8 @@ def _recover_interrupted_jobs() -> None:
                     reason=job.last_error
                     or "Audience matching stopped before completion.",
                 )
+            if job.status in {JobStatus.FAILED.value, JobStatus.DEAD_LETTER.value} and job.type == JobType.PRODUCT_SEARCH_RUN.value:
+                _fail_product_search(session, str(job.payload["campaign_id"]))
         if recovered:
             logger.warning("recovered_stale_jobs count=%s", len(recovered))
     finally:
@@ -355,6 +380,8 @@ def _fail_expanding_campaigns(session: Session, *, segment_id: str, reason: str)
     for row in rows:
         if (row.source_inputs or {}).get("business_index_segment_id") != segment_id:
             continue
+        if (row.source_inputs or {}).get("buyer_plan_version"):
+            continue
         campaigns.update_status(
             row.id,
             CampaignStatus.FAILED,
@@ -362,6 +389,14 @@ def _fail_expanding_campaigns(session: Session, *, segment_id: str, reason: str)
             commit=False,
         )
     session.commit()
+
+
+def _fail_product_search(session: Session, campaign_id: str) -> None:
+    run = session.get(CampaignModel, campaign_id)
+    if run is not None and run.status == CampaignStatus.EXPANDING.value:
+        CampaignRepository(session).update_status(
+            campaign_id, CampaignStatus.FAILED, failure_reason="ScoutLead could not finish this search.",
+        )
 
 
 def _fail_audience_run(session: Session, *, run_id: str, reason: str) -> None:
@@ -430,11 +465,14 @@ def _scheduler_tick(session: Session, services: AppServices) -> None:
         job_types = (
             JobType.AUDIENCE_RUN, JobType.LEAD_EVALUATION, JobType.GMAIL_SYNC, JobType.DEMO_VISIT_SYNC,
             JobType.DEMO_GENERATE, JobType.LEGACY_DEMO_BUILD, JobType.DEMO_VET,
-            JobType.PRODUCT_SIGNAL_SUGGESTIONS,
+            JobType.PRODUCT_SIGNAL_SUGGESTIONS, JobType.PRODUCT_SEARCH_PLAN, JobType.PRODUCT_SEARCH_RUN,
         )
-        QueueRepository(session).recover_stale_running(
+        recovered = QueueRepository(session).recover_stale_running(
             stale_after_seconds=900, job_types=job_types,
         )
+        for job in recovered:
+            if job.type == JobType.PRODUCT_SEARCH_RUN.value and job.status == JobStatus.DEAD_LETTER.value:
+                _fail_product_search(session, str(job.payload["campaign_id"]))
         _last_demo_vetting_tick = now
     if now - _last_lead_evaluation_tick >= 60:
         enqueue_searches_with_new_evaluations(session)

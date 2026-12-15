@@ -1,8 +1,8 @@
 from datetime import datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
 
 class LeadStatus(StrEnum):
@@ -212,6 +212,15 @@ class LeadVerification(BaseModel):
     details: dict[str, Any] = Field(default_factory=dict)
 
 
+class BuyerMatchEvidence(BaseModel):
+    label: str
+    status: Literal["verified", "contradicted", "unknown"]
+    value: str | float | bool | None = None
+    source: str | None = None
+    source_url: str | None = None
+    evidence_needed: str
+
+
 class LeadRead(LeadCreate):
     model_config = ConfigDict(from_attributes=True)
 
@@ -249,6 +258,15 @@ class LeadRead(LeadCreate):
     rank_score: float | None = None
     created_at: datetime
     updated_at: datetime
+
+    @computed_field
+    @property
+    def buyer_match(self) -> list[BuyerMatchEvidence] | None:
+        for item in reversed(self.raw_sources):
+            findings = item.get("buyer_match")
+            if isinstance(findings, list):
+                return [BuyerMatchEvidence.model_validate(finding) for finding in findings]
+        return None
 
 
 class WorkspaceLeadCounts(BaseModel):

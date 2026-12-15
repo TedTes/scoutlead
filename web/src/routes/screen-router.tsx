@@ -19,7 +19,7 @@ export function renderScreen(
     view: "this_week",
     onViewChange: () => undefined,
   },
-  audienceNavigation: { defaultFolderId?: string; overviewProductId?: string; onOpenAudience: (id: string, productId: string) => void } = {
+  audienceNavigation: { defaultFolderId?: string; overviewProductId?: string; onOpenLeads?: () => void; onOpenAudience: (id: string, productId: string) => void } = {
     onOpenAudience: () => undefined,
   },
 ) {
@@ -40,6 +40,6 @@ export function renderScreen(
         />
       );
     default:
-      return <AudienceProfileScreen defaultFolderId={audienceNavigation.defaultFolderId} />;
+      return <AudienceProfileScreen defaultFolderId={audienceNavigation.defaultFolderId} onOpenLeads={audienceNavigation.onOpenLeads} />;
   }
 }
