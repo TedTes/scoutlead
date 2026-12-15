@@ -50,7 +50,7 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
   const [searchFeedback, setSearchFeedback] = useState("");
   const [moreTradesOpen, setMoreTradesOpen] = useState(false);
   const [intent, setIntent] = useState<SearchDraftIntent>(() => initialDraft ?? {
-    schema_version: 1, target: "", source: isBasicProduct ? null : "local_businesses", source_label: null,
+    schema_version: 1, target: "", source: null, source_label: null,
     trade: null, places: [], country_code: null, unavailable: [],
   });
   const [generation, setGeneration] = useState<ProductSignalSuggestions>();
@@ -110,7 +110,6 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
   const businessTypeHeading = useRef<HTMLHeadingElement>(null);
   const focusLocalFilters = useRef(false);
   const locationRequest = useRef(0);
-  const defaultOpportunityAppliedRef = useRef(false);
   const hasLocalSource = intent.source === "local_businesses" || mode !== "create";
   const hasUnsupported = mode === "create" && Boolean(intent.unavailable.length);
 
@@ -311,12 +310,6 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
     }
     setSelectedCityIds([...selectedCityIds, city.id]);
   };
-
-  useEffect(() => {
-    if (defaultOpportunityAppliedRef.current || !profileOptions || mode !== "create" || editing || initialDraft || isBasicProduct) return;
-    defaultOpportunityAppliedRef.current = true;
-    if (enabledServiceKeys.has("website_availability")) setServices(["website_availability"]);
-  }, [editing, enabledServiceKeys, mode, profileOptions, initialDraft, isBasicProduct]);
 
   const applyGeneratedDraft = (next: ProductSignalSuggestions) => {
     skipAutoApply.current = true;
@@ -521,7 +514,6 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
   const generatedName = autoName(selectedNiche?.label, selectedCities, chosenServices, serviceOptions);
 
   const preparingCriteria = !hasLocalSource && isBasicProduct && !initialDraft && !appliedDraftId && !generationError;
-  const canContinueWithListings = intent.source === "needs_source" && !hasLocalSource && !generationError;
   const searchAction = mode === "edit" ? "Save search" : mode === "clone" ? "Create copy" : "Run";
   const draftFields = mode === "create" ? (
     <ProductSearchDraftFields intent={intent} onChange={changeDraftIntent} />
@@ -700,7 +692,7 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
         ) : (
           <p className="audience-footer-source" id="audience-source-status" aria-live="polite">
             {preparingCriteria ? "Preparing search criteria." : intent.source === "needs_source"
-              ? "The required source is unavailable. Local listings can search by business type and city."
+              ? "The required data source is unavailable."
               : "Choose a data source to run the search."}
           </p>
         )}
@@ -708,12 +700,6 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
           {hasLocalSource && formHint ? <p aria-live="polite">{formHint}</p> : null}
           <div>
             {editing ? <button className="secondary" type="button" onClick={() => setEditing(false)}>Cancel</button> : null}
-            {canContinueWithListings ? (
-              <button className="secondary" type="button"
-                onClick={() => changeDraftIntent({ ...intent, source: "local_businesses" })}>
-                Continue with local listings
-              </button>
-            ) : null}
             <button className="runbtn audience-create-button" disabled={!valid || saving} type="submit"
               aria-describedby={!hasLocalSource ? "audience-source-status" : hasUnsupported ? "audience-partial-search" : undefined}>
               {saving ? <LoaderCircle className="sl-spin" size={15} /> : null}
