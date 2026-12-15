@@ -79,7 +79,11 @@ export function ProductSwitcher({ products, selectedId, allowAllProducts, counts
           event.preventDefault();
           setOpen(true);
         }}>
-        {active ? <span className="product-switcher-marker" style={{ backgroundColor: productColor(active.id) }} aria-hidden="true" /> : null}
+        {active ? (
+          <span className="product-switcher-marker" style={{ backgroundColor: productColor(active.id) }} aria-hidden="true" />
+        ) : allowAllProducts ? (
+          <Layers size={15} aria-hidden="true" />
+        ) : null}
         <span className="product-switcher-label">{activeLabel}</span>
         <ChevronDown className="product-selector-caret" size={15} aria-hidden="true" />
       </button>
