@@ -59,16 +59,20 @@ function ProductDetailsDialog({ product, onClose, onSave, onDelete }: {
 }) {
   const originalName = product.product_name.trim();
   const originalDescription = (product.product_description || product.offer_summary || "").trim();
+  const originalLink = (product.source_url ?? "").trim();
   const [name, setName] = useState(originalName);
   const [description, setDescription] = useState(originalDescription);
+  const [link, setLink] = useState(originalLink);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const trimmedName = name.trim();
   const trimmedDescription = description.trim();
+  const trimmedLink = link.trim();
   const nameChanged = trimmedName !== originalName;
   const descriptionChanged = trimmedDescription !== originalDescription;
-  const canSave = !busy && trimmedName !== "" && (nameChanged || descriptionChanged);
+  const linkChanged = trimmedLink !== originalLink;
+  const canSave = !busy && trimmedName !== "" && (nameChanged || descriptionChanged || linkChanged);
 
   if (confirmDelete) {
     const cancelDelete = () => {
@@ -114,6 +118,7 @@ function ProductDetailsDialog({ product, onClose, onSave, onDelete }: {
             changes.product_description = trimmedDescription || null;
             changes.offer_summary = changes.product_description;
           }
+          if (linkChanged) changes.source_url = trimmedLink || null;
           await onSave(changes);
           onClose();
         } catch (cause) {
@@ -131,6 +136,11 @@ function ProductDetailsDialog({ product, onClose, onSave, onDelete }: {
           <span>Description (optional)</span>
           <textarea rows={4} value={description} disabled={busy}
             onChange={(event) => setDescription(event.target.value)} />
+        </label>
+        <label className="field">
+          <span>Product link (optional)</span>
+          <input type="url" placeholder="https://" maxLength={1000} value={link} disabled={busy}
+            onChange={(event) => setLink(event.target.value)} />
         </label>
         {error ? <p role="alert">{error}</p> : null}
         <div className="dialog-actions">
