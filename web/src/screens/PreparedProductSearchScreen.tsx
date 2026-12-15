@@ -57,7 +57,6 @@ export function PreparedProductSearchScreen({ onOpenLeads }: { onOpenLeads?: () 
   const version = plan?.version_id;
   const selectedCriteria = version ? criteria[version] ?? [] : [];
   const decisions = plan?.criteria.filter(({ verifiable, effect }) => verifiable && effect !== "alternative") ?? [];
-  const unverified = plan?.criteria.filter(({ verifiable }) => !verifiable) ?? [];
   const numberOfLeads = Number(limit);
   const canRun = plan?.status === "ready" && Boolean(version) && !busy && !runInProgress(runStatus) &&
     (!plan.requires_geography || Boolean(geography.trim())) && Number.isInteger(numberOfLeads) &&
@@ -152,10 +151,6 @@ export function PreparedProductSearchScreen({ onOpenLeads }: { onOpenLeads?: () 
               </label>)}
             </fieldset> : null}
           </> : null}
-          {unverified.length ? <details className="audience-draft-unavailable">
-            <summary>Criteria that need more evidence</summary>
-            <ul>{unverified.map(({ id, label, evidence_needed }) => <li key={id}>{label} · {evidence_needed}</li>)}</ul>
-          </details> : null}
         </div>
       </div>
       {plan?.status === "ready" || plan?.status === "blocked" ? <footer className="audience-compact-footer">
