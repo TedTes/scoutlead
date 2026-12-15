@@ -128,7 +128,7 @@ def test_completed_idempotent_job_can_be_enqueued_again() -> None:
         assert second.id != first.id
 
 
-def test_interactive_jobs_are_claimed_before_bulk_signal_collection() -> None:
+def test_interactive_jobs_are_claimed_before_background_discovery() -> None:
     session_factory = _session_factory()
     with session_factory() as session:
         queue = QueueRepository(session)
@@ -136,15 +136,16 @@ def test_interactive_jobs_are_claimed_before_bulk_signal_collection() -> None:
             JobType.SIGNAL_COLLECTION,
             {"signal_definition_id": "signal_1"},
         )
+        source = queue.enqueue(JobType.SOURCE_FETCH, {"segment_id": "segment_1"})
         audience = queue.enqueue(
             JobType.AUDIENCE_RUN,
             {"audience_run_id": "audience_run_1"},
         )
+        search_plan = queue.enqueue(JobType.PRODUCT_SEARCH_PLAN, {"product_id": "product_1"})
 
-        claimed = queue.claim_next()
-
-        assert claimed is not None
-        assert claimed.id == audience.id
+        assert queue.claim_next().id == audience.id
+        assert queue.claim_next().id == search_plan.id
+        assert queue.claim_next().id == source.id
 
 
 def test_pipeline_jobs_are_claimed_before_bulk_signal_collection() -> None:

@@ -101,9 +101,12 @@ class QueueRepository:
     def claim_next(self) -> QueueJobModel | None:
         priority = case(
             (
-                QueueJobModel.type.in_(
-                    [JobType.MESSAGE_SEND.value, JobType.AUDIENCE_RUN.value, JobType.DEMO_GENERATE.value]
-                ),
+                QueueJobModel.type.in_([
+                    JobType.MESSAGE_SEND.value,
+                    JobType.AUDIENCE_RUN.value,
+                    JobType.DEMO_GENERATE.value,
+                    JobType.PRODUCT_SEARCH_PLAN.value,
+                ]),
                 0,
             ),
             (
