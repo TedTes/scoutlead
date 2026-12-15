@@ -27,6 +27,7 @@ class SearchDraftIntent(BaseModel):
 
 
 class ProductSearchDraft(SearchDraftIntent):
+    schema_version: Literal[1, 2] = 1
     generated_from: str | None = Field(default=None, max_length=64)
     niche_id: str | None = Field(default=None, max_length=64)
     region_code: str = Field(default="", max_length=30)

@@ -2128,6 +2128,8 @@ def test_product_signal_suggestions_are_queued_and_only_publish_supported_rules(
         assert [(item.rule.attribute, item.rule.value) for item in suggestions.exclude] == [("google_review_count", 2)]
         assert product.search_signal_defaults is None
         assert product.search_draft is None
+        assert read_product_signal_suggestions(session, product, draft_id=job_id).trade == "Plumbing"
+        assert read_product_signal_suggestions(session, product, draft_id="another-draft").status == "not_requested"
 
         completed = session.get(QueueJobModel, job_id)
         completed.payload = {**completed.payload, "suggestions": {
@@ -2194,8 +2196,9 @@ def test_product_signal_defaults_and_search_exclusions_are_independent() -> None
         }
         products.update(product.id, ProductUpdate(
             search_signal_defaults=workflow,
-            search_draft={**intent, "workflow": workflow, "city_ids": ["toronto"]},
+            search_draft={**intent, "schema_version": 2, "workflow": workflow, "city_ids": ["toronto"]},
         ))
+        assert products.get(product.id).search_draft["schema_version"] == 2
         assert products.get(product.id).search_draft["city_ids"] == ["toronto"]
         assert products.get(product.id).search_draft["unavailable"] == intent["unavailable"]
         assert products.get(product.id).search_signal_defaults["exclude_rules"][0]["value"] == 35

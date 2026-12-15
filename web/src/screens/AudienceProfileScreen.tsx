@@ -4,7 +4,7 @@ import type { CSSProperties } from "react";
 
 import { SearchSignalFields } from "../components/SearchSignalFields";
 import { ProductSearchDraftFields } from "../components/ProductSearchDraftFields";
-import { parseSearchFilters } from "../utils/search-filters";
+import { matchSearchTrade, parseSearchFilters } from "../utils/search-filters";
 import { useToast } from "../shared-ui";
 import { useAppData } from "../state/app-data";
 import type { AttributeLeadWorkflow, LeadMatchAttribute, LeadMatchRule, LocationCity, LocationCountry, LocationRegion, ProductSearchDraft, ProductSignalSuggestions, ProfileCreateInput, ProfileCustomerKind, ProfileExclusion, ProfileOptions, SearchDraftIntent, Territory } from "../types/domain";
@@ -21,10 +21,39 @@ type FormMode = "create" | "edit" | "clone";
 
 export function AudienceProfileScreen({ defaultFolderId = "" }: { defaultFolderId?: string }) {
   const { selectedProductId } = useAppData();
-  return <ProductAudienceProfile key={selectedProductId} defaultFolderId={defaultFolderId} />;
+  return <ProductAudienceSetup key={selectedProductId} defaultFolderId={defaultFolderId} />;
 }
 
-function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }) {
+function ProductAudienceSetup({ defaultFolderId }: { defaultFolderId: string }) {
+  const { selectedProduct, selectedProductId, selectedProfile, territoryApi } = useAppData();
+  const saved = selectedProduct?.search_draft;
+  const [draftId] = useState(() => saved?.schema_version === 1 && saved.source === "local_businesses" &&
+    saved.unavailable.length && (saved.niche_id || saved.trade || saved.city_ids.length || saved.places.length) &&
+    !selectedProfile ? saved.generated_from : null);
+  const [originalDraft, setOriginalDraft] = useState<ProductSignalSuggestions | null>();
+
+  useEffect(() => {
+    if (!draftId) return;
+    let active = true;
+    void territoryApi.getProductSignalSuggestions(selectedProductId, draftId).then(
+      (draft) => { if (active) setOriginalDraft(draft.status === "ready" && draft.draft_id === draftId ? draft : null); },
+      () => { if (active) setOriginalDraft(null); },
+    );
+    return () => { active = false; };
+  }, [draftId, selectedProductId, territoryApi]);
+
+  if (draftId && originalDraft === undefined) {
+    return <section className="audience-setup-screen audience-compact-screen">
+      <p className="audience-row-status" role="status"><LoaderCircle className="sl-spin" size={14} /> Loading search criteria…</p>
+    </section>;
+  }
+  return <ProductAudienceProfile defaultFolderId={defaultFolderId} originalDraft={originalDraft} />;
+}
+
+function ProductAudienceProfile({ defaultFolderId, originalDraft }: {
+  defaultFolderId: string;
+  originalDraft?: ProductSignalSuggestions | null;
+}) {
   const { audienceFolders, createProfile, updateProfile, profileBatch, selectedProduct, territories,
     selectedProductId, selectedProfile, territoryApi, autoSaveProduct } = useAppData();
   const productWorkflow = selectedProduct?.lead_workflow;
@@ -35,8 +64,14 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
   const savedDraft = selectedProduct?.search_draft;
   const defaultWorkflow = savedDraft?.workflow ?? selectedProduct?.search_signal_defaults ?? latestWorkflow ?? productWorkflow;
   const isBasicProduct = selectedProduct?.source_evidence?.source === "basic_product";
-  const [storedDefaults] = useState(() => savedDraft ?? (latestSearch
-    ? previousSearchDefaults(latestSearch, defaultWorkflow) : null));
+  const [storedDefaults] = useState(() => {
+    if (!savedDraft) return !isBasicProduct && latestSearch ? previousSearchDefaults(latestSearch, defaultWorkflow) : null;
+    if (!originalDraft) return savedDraft;
+    return {
+      ...savedDraft, trade: originalDraft.trade, places: originalDraft.places, country_code: originalDraft.country_code,
+      niche_id: null, region_code: "", city_ids: [],
+    };
+  });
   const initialDraft = useMemo(() => storedDefaults?.country_code === "MX"
     ? { ...storedDefaults, country_code: null, region_code: "", city_ids: [], places: [] }
     : storedDefaults, [storedDefaults]);
@@ -49,7 +84,7 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
   const [searchText, setSearchText] = useState("");
   const [searchFeedback, setSearchFeedback] = useState("");
   const [moreTradesOpen, setMoreTradesOpen] = useState(false);
-  const [intent, setIntent] = useState<SearchDraftIntent>(() => initialDraft ?? {
+  const [intent, setIntent] = useState<SearchDraftIntent>(() => initialDraft ? { ...initialDraft, schema_version: 1 } : {
     schema_version: 1, target: "", source: null, source_label: null,
     trade: null, places: [], country_code: null, unavailable: [],
   });
@@ -59,7 +94,6 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
   const [retryGeneration, setRetryGeneration] = useState(false);
   const [showDraftFilters, setShowDraftFilters] = useState(Boolean(defaultWorkflow?.rules.length || defaultWorkflow?.exclude_rules?.length));
   const skipAutoApply = useRef(Boolean(initialDraft));
-  const usePreviousCityNames = useRef(!savedDraft);
   const [signalDraft, setSignalDraft] = useState<{
     productId: string;
     kind: "website" | "attributes";
@@ -78,7 +112,7 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
   const [mode, setMode] = useState<FormMode>("create");
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState("");
-  const [nicheId, setNicheId] = useState(initialDraft?.niche_id ?? "");
+  const [runNicheId, setNicheId] = useState<string | undefined>(initialDraft?.niche_id ?? undefined);
   const [countries, setCountries] = useState<LocationCountry[]>([]);
   const [regions, setRegions] = useState<LocationRegion[]>([]);
   const [cities, setCities] = useState<LocationCity[]>([]);
@@ -87,7 +121,6 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
   const [selectedCityIds, setSelectedCityIds] = useState<string[]>([]);
   const [cityQuery, setCityQuery] = useState("");
   const [citiesBusy, setCitiesBusy] = useState(true);
-  const [locationsReady, setLocationsReady] = useState(false);
   const [customerKinds, setCustomerKinds] = useState<Array<Exclude<ProfileCustomerKind, "both">>>(
     initialDraft?.customer_kind && initialDraft.customer_kind !== "both" ? [initialDraft.customer_kind] : ["residential", "commercial"],
   );
@@ -107,7 +140,7 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
   const [tradeActionBusy, setTradeActionBusy] = useState("");
   const [tradeActionError, setTradeActionError] = useState("");
   const submittingRef = useRef(false);
-  const businessTypeHeading = useRef<HTMLHeadingElement>(null);
+  const localSetupHeading = useRef<HTMLHeadingElement>(null);
   const focusLocalFilters = useRef(false);
   const locationRequest = useRef(0);
   const hasLocalSource = intent.source === "local_businesses" || mode !== "create";
@@ -117,7 +150,7 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
   useEffect(() => {
     if (!showLocalSearch || !focusLocalFilters.current) return;
     focusLocalFilters.current = false;
-    businessTypeHeading.current?.focus();
+    localSetupHeading.current?.focus();
   }, [showLocalSearch]);
 
   useEffect(() => {
@@ -221,8 +254,8 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
       setCountries(countryOptions.filter(({ code }) => code === "CA" || code === "US"));
       setRegions(regionOptions);
       setCities(cityOptions);
-      setSelectedCityIds(matchDraftCities(cityOptions, initialDraft?.city_ids ?? [], usePreviousCityNames.current ? initialDraft?.places ?? [] : []));
-      setLocationsReady(true);
+      setSelectedCityIds(matchDraftCities(cityOptions, initialDraft?.city_ids ?? [],
+        initialDraft?.country_code ? initialDraft.places : []));
     }).catch(() => {
       if (active && requestId === locationRequest.current) setOptionsError(true);
     }).finally(() => {
@@ -245,7 +278,6 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
       setRegions(regionOptions);
       setCities(cityOptions);
       setSelectedCityIds(matchDraftCities(cityOptions, selectedIds ?? [], selectedNames));
-      setLocationsReady(true);
       setCityQuery("");
     } catch (error) {
       if (requestId === locationRequest.current) {
@@ -257,6 +289,8 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
   };
 
   const businessTypes = profileOptions?.business_types || [];
+  const profileTrade = mode === "create" && intent.trade ? matchSearchTrade(intent.trade, businessTypes) : undefined;
+  const nicheId = profileTrade?.id ?? runNicheId ?? "";
   const selectedNiche = businessTypes.find((option) => option.id === nicheId);
   const tradeUse = new Map<string, number>();
   for (const search of territories) {
@@ -289,7 +323,6 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
   const validSignals = usesAttributeRules
     ? [...selectedRules, ...excludeRules].every((rule) => validSignalRule(rule, attributeCatalog))
     : services.every((service) => enabledServiceKeys.has(service));
-  const validDraft = validSignals && (!hasLocalSource || (customerKinds.length > 0 && ratingRangeValid && reviewRangeValid));
   const attributeWorkflow: AttributeLeadWorkflow | null = usesAttributeRules
     ? { kind: "business_attributes", match: matchMode, rules: selectedRules, exclude_rules: excludeRules }
     : chosenServices.length ? null : { kind: "business_attributes", match: "all", rules: [], exclude_rules: [] };
@@ -300,7 +333,6 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
 
   const toggleCity = (city: LocationCity) => {
     skipAutoApply.current = true;
-    setIntent((current) => ({ ...current, places: [] }));
     if (selectedCityIds.includes(city.id)) {
       setSelectedCityIds(selectedCityIds.filter((id) => id !== city.id));
       return;
@@ -316,29 +348,27 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
     skipAutoApply.current = true;
     setIntent(next);
     setAppliedDraftId(next.draft_id ?? undefined);
-    const trade = next.trade ? parseSearchFilters(next.trade, businessTypes, [], [], []).trade : undefined;
-    setNicheId(trade?.id ?? "");
+    setNicheId(undefined);
     setSearchRules(next.include.map(({ rule }) => rule), "all", next.exclude.map(({ rule }) => rule));
     setShowDraftFilters(Boolean(next.include.length || next.exclude.length));
     setServices([]);
     setSelectedCityIds([]);
-    if (next.source === "local_businesses") void loadLocationScope(next.country_code ?? "CA", "", [], next.places);
+    if (next.source === "local_businesses" && next.country_code) {
+      void loadLocationScope(next.country_code, "", [], next.places);
+    }
   };
 
   const changeDraftIntent = (next: SearchDraftIntent) => {
     skipAutoApply.current = true;
     setIntent(next);
+    if (next.trade !== intent.trade) setNicheId(undefined);
     if (!showLocalSearch && next.source === "local_businesses" && !next.unavailable.length) {
       focusLocalFilters.current = true;
     }
     if (hasLocalSource || next.source !== "local_businesses") return;
-    if (!nicheId && next.trade) {
-      const trade = parseSearchFilters(next.trade, businessTypes, [], [], []).trade;
-      if (trade) setNicheId(trade.id);
-    }
     if (next.country_code && next.country_code !== countryCode) {
       void loadLocationScope(next.country_code, "", [], next.places);
-    } else if (!selectedCityIds.length && next.places.length) {
+    } else if (!selectedCityIds.length && next.country_code && next.places.length) {
       setSelectedCityIds(matchDraftCities(cities, [], next.places));
     }
   };
@@ -446,27 +476,31 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
     target: intent.target,
     source: intent.source,
     source_label: intent.source_label,
-    trade: selectedNiche ? shortTradeLabel(selectedNiche.label) : intent.trade,
-    places: selectedCities.length ? selectedCities.map(({ label }) => label) : intent.places,
-    country_code: hasLocalSource ? (countryCode === "US" ? "US" : "CA") : intent.country_code,
+    trade: intent.trade,
+    places: intent.places,
+    country_code: intent.country_code,
     unavailable: intent.unavailable,
   });
 
   const buildProductDraft = (): ProductSearchDraft => ({
     ...buildDraftIntent(),
-    ...fitFilters,
-    batch_size: batchSize,
-    refill_policy: refillPolicy,
+    schema_version: 2,
+    customer_kind: initialDraft?.customer_kind ?? "both",
+    min_google_rating: initialDraft?.min_google_rating ?? null,
+    max_google_rating: initialDraft?.max_google_rating ?? null,
+    min_review_count: initialDraft?.min_review_count ?? null,
+    max_review_count: initialDraft?.max_review_count ?? null,
+    batch_size: initialDraft?.batch_size ?? 25,
+    refill_policy: initialDraft?.refill_policy ?? "when_depleted",
     generated_from: appliedDraftId ?? null,
-    niche_id: nicheId || null,
-    region_code: regionCode,
-    city_ids: selectedCityIds,
+    niche_id: initialDraft?.trade === intent.trade ? initialDraft?.niche_id ?? null : null,
+    region_code: initialDraft?.region_code ?? "",
+    city_ids: initialDraft?.city_ids ?? [],
     website_services: chosenServices,
     workflow: attributeWorkflow,
   });
 
-  const defaultsReady = mode === "create" && !selectedProfile && !citiesBusy && validDraft &&
-    (!hasLocalSource || (locationsReady && profileOptions && (storedDefaults?.country_code !== "MX" || selectedCities.length > 0))) &&
+  const defaultsReady = mode === "create" && !selectedProfile && validSignals &&
     (initialDraft || appliedDraftId || skipAutoApply.current) &&
     intent.unavailable.every(({ label, evidence_needed }) => label.trim() && evidence_needed.trim());
   const defaults = defaultsReady ? JSON.stringify(buildProductDraft()) : "";
@@ -474,9 +508,10 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
 
   const fillSearch = () => {
     if (!searchText.trim()) return;
-    const parsed = parseSearchFilters(searchText, businessTypes, cities, attributeCatalog, enabledServices);
+    const parsed = parseSearchFilters(searchText, businessTypes, cities,
+      mode === "create" ? [] : attributeCatalog, mode === "create" ? [] : enabledServices);
     const applied: string[] = [];
-    if (parsed.trade) {
+    if (parsed.trade && !profileTrade) {
       setNicheId(parsed.trade.id);
       applied.push("trade");
     }
@@ -494,7 +529,7 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
     }
     setSearchFeedback(applied.length
       ? `Filled ${applied.join(", ")}. Review the filters before running the search.`
-      : "Choose a supported trade, place, or signal.");
+      : mode === "create" ? "Enter a supported trade or city." : "Choose a supported trade, place, or signal.");
   };
 
   if (selectedProfile && !editing) {
@@ -563,15 +598,23 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
         </>}
     </section>
   );
-  const listedTrade = selectedNiche?.label ?? intent.trade;
-  const listedPlaces = selectedCities.length ? selectedCities.map(({ label }) => label) : intent.places;
   const draftFields = mode === "create" ? (
-    <ProductSearchDraftFields intent={intent} onChange={changeDraftIntent}>
-      {!showLocalSearch && (listedTrade || listedPlaces.length > 0) ? <dl className="audience-draft-targeting">
-        {listedTrade ? <div><dt>Business type</dt><dd>{listedTrade}</dd></div> : null}
-        {listedPlaces.length > 0 ? <div><dt>Places</dt><dd>{listedPlaces.join(", ")}</dd></div> : null}
+    <ProductSearchDraftFields intent={intent} onChange={changeDraftIntent} scope={<>
+      {intent.trade || initialDraft?.trade ? <label className="field"><span>Trade</span>
+        <select className="product-settings-input" value={intent.trade ?? ""} onChange={(event) =>
+          changeDraftIntent({ ...intent, trade: event.target.value || null })}>
+          <option value="">Any trade</option>
+          {intent.trade && !businessTypes.some(({ label }) => label === intent.trade) ? (
+            <option value={intent.trade}>{intent.trade}</option>
+          ) : null}
+          {businessTypes.map(({ id, label }) => <option key={id} value={label}>{label}</option>)}
+        </select>
+      </label> : null}
+      {intent.places.length ? <dl className="audience-draft-targeting">
+        <div><dt>Places</dt><dd>{intent.places.join(", ")}</dd></div>
       </dl> : null}
-      {!showLocalSearch && hasSignalFilters ? signalSection : null}
+    </>}>
+      {hasSignalFilters || showDraftFilters || showLocalSearch ? signalSection : null}
     </ProductSearchDraftFields>
   ) : null;
 
@@ -591,8 +634,11 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
       </p> : <div className="audience-compact-card">
         {draftFields}
         {showLocalSearch ? <>
-        <section className="audience-compact-section" aria-labelledby="audience-trade-title">
-          <header className="audience-section-heading"><h2 id="audience-trade-title" ref={businessTypeHeading} tabIndex={-1}>Business type</h2></header>
+        {mode === "create" ? <header className="audience-compact-section audience-source-setup-heading">
+          <h2 ref={localSetupHeading} tabIndex={-1}>Local listings setup</h2>
+        </header> : null}
+        {!profileTrade ? <section className="audience-compact-section" aria-labelledby="audience-trade-title">
+          <header className="audience-section-heading"><h2 id="audience-trade-title">Business type</h2></header>
           {!nicheId && intent.trade ? <p className="audience-row-status">Suggested business type · {intent.trade}</p> : null}
           <div className="audience-compact-field">
             <div className="audience-trade-chips" role="group" aria-label="Trade">
@@ -608,7 +654,7 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
             {profileOptions && !visibleBusinessTypes.length ? <p className="audience-empty-options">No trades available.</p> : null}
             {optionsError ? <p className="audience-row-error">Trades are unavailable.</p> : null}
           </div>
-        </section>
+        </section> : null}
 
         <section className="audience-compact-section" aria-labelledby="audience-market-title">
           <header className="audience-section-heading"><h2 id="audience-market-title">Places</h2></header>
@@ -626,7 +672,7 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
               <div className="audience-city-toolbar">
                 {selectedCityIds.length < MAX_SELECTED_CITIES || cityQuery ? <label className="audience-city-search"><Search aria-hidden="true" size={14} /><input aria-label="Search cities to add" placeholder="Search cities to add" type="search" value={cityQuery} onChange={(event) => setCityQuery(event.target.value)} /></label> : null}
                 <strong>{selectedCities.length} selected</strong>
-                {selectedCities.length ? <button type="button" onClick={() => { setIntent((current) => ({ ...current, places: [] })); setSelectedCityIds([]); }}>Clear</button> : null}
+                {selectedCities.length ? <button type="button" onClick={() => setSelectedCityIds([])}>Clear</button> : null}
               </div>
             </div>
             {selectedCities.length ? <div className="audience-selected-cities" aria-label="Selected cities">
@@ -641,10 +687,10 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
           </div>
         </section>
 
-        {signalSection}
+        {mode !== "create" ? signalSection : null}
 
         <details className="audience-search-filters">
-          <summary>Filters</summary>
+          <summary>{mode === "create" ? "Listing filters for this run" : "Filters"}</summary>
           <div className="audience-compact-section audience-bottom-criteria">
           <section className="audience-inline-criteria" aria-labelledby="audience-customer-title">
             <header className="audience-section-heading"><h2 id="audience-customer-title">Customer type</h2></header>
@@ -673,12 +719,12 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
       </div>}
 
       {showLocalSearch ? <details className="audience-quick-search-disclosure">
-        <summary>Fill filters from text</summary>
+        <summary>{mode === "create" ? "Fill local listings setup from text" : "Fill filters from text"}</summary>
         <div className="audience-quick-search">
         <label className="audience-quick-search-input">
           <Search size={16} aria-hidden="true" />
           <input aria-label="Describe your search" value={searchText} maxLength={250}
-            placeholder="Describe the businesses you want to find"
+            placeholder={mode === "create" ? "e.g. Plumbers in Toronto" : "Describe the businesses you want to find"}
             onChange={(event) => { setSearchText(event.target.value); setSearchFeedback(""); }}
             onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); fillSearch(); } }} />
         </label>

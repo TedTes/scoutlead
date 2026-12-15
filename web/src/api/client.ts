@@ -276,8 +276,9 @@ export class ApiClient {
     return this.request<Product>("/products", { method: "POST", body: product });
   }
 
-  getProductSignalSuggestions(productId: string) {
-    return this.request<import("../types/domain").ProductSignalSuggestions>(`/products/${productId}/signal-suggestions`);
+  getProductSignalSuggestions(productId: string, draftId?: string) {
+    const query = draftId ? `?${new URLSearchParams({ draft_id: draftId })}` : "";
+    return this.request<import("../types/domain").ProductSignalSuggestions>(`/products/${productId}/signal-suggestions${query}`);
   }
 
   requestProductSearchDraft(productId: string) {

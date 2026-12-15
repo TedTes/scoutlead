@@ -2,11 +2,12 @@ import type { ReactNode } from "react";
 import type { SearchDraftIntent, UnsupportedSearchCriterion } from "../types/domain";
 
 export function ProductSearchDraftFields({
-  intent, onChange, children,
+  intent, onChange, children, scope,
 }: {
   intent: SearchDraftIntent;
   onChange: (value: SearchDraftIntent) => void;
   children?: ReactNode;
+  scope?: ReactNode;
 }) {
   const updateCriterion = (index: number, patch: Partial<UnsupportedSearchCriterion>) => onChange({
     ...intent, unavailable: intent.unavailable.map((criterion, position) => position === index ? { ...criterion, ...patch } : criterion),
@@ -41,6 +42,7 @@ export function ProductSearchDraftFields({
           </details>
         ))}
       </section> : null}
+      {scope}
       <label className="field"><span>Data source</span>
         <select className="product-settings-input" value={intent.source ?? ""} onChange={(event) => {
           const value = event.target.value;

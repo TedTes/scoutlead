@@ -102,9 +102,10 @@ def product_signal_suggestions(
     session: DbSession,
     services: Annotated[AppServices, Depends(get_services)],
     auth: CurrentAuth,
+    draft_id: str | None = None,
 ):
     product = _service(session, services, auth).get(product_id)
-    return read_product_signal_suggestions(session, product)
+    return read_product_signal_suggestions(session, product, draft_id=draft_id)
 
 
 @router.post("/{product_id}/signal-suggestions", response_model=ProductSignalSuggestionsRead)

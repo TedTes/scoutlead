@@ -10482,6 +10482,7 @@ button.integration-summary:disabled { cursor: wait; }
 
 .audience-criteria-retry { align-items: center; display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
 .audience-product-draft > h2 { font-size: 15px; margin: 0; }
+.audience-source-setup-heading > h2 { font-size: 14px; margin: 0; }
 .audience-draft-targeting { display: grid; gap: 8px; margin: 0; }
 .audience-draft-targeting div { display: grid; gap: 4px; }
 .audience-draft-targeting dt { color: var(--af-text-muted); font-size: 12px; }

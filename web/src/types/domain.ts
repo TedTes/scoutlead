@@ -71,7 +71,8 @@ export type SearchDraftIntent = {
   unavailable: UnsupportedSearchCriterion[];
 };
 
-export type ProductSearchDraft = SearchDraftIntent & {
+export type ProductSearchDraft = Omit<SearchDraftIntent, "schema_version"> & {
+  schema_version: 1 | 2;
   generated_from?: string | null;
   customer_kind?: ProfileCustomerKind;
   min_google_rating?: number | null;

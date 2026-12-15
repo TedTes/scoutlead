@@ -26,6 +26,16 @@ const normalize = (value: string) => value.toLowerCase().normalize("NFD").replac
   .replace(/[^a-z0-9.]+/g, " ").trim();
 const hasPhrase = (value: string, phrase: string) => ` ${value} `.includes(` ${normalize(phrase)} `);
 
+function tradeNames({ label, key }: ProfileOptions["business_types"][number]) {
+  return [label, key, `${label}s`, ...(tradeAliases[key.replace(/^home_service_/, "")] ?? [])];
+}
+
+export function matchSearchTrade(value: string, trades: ProfileOptions["business_types"]) {
+  const text = normalize(value).replace(/\.$/, "");
+  const matches = trades.filter((trade) => tradeNames(trade).some((name) => normalize(name) === text));
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 export function parseSearchFilters(
   query: string,
   trades: ProfileOptions["business_types"],
@@ -35,8 +45,7 @@ export function parseSearchFilters(
 ) {
   const text = normalize(query).replace(/\.$/, "");
   const trade = [...trades].sort((left, right) => right.label.length - left.label.length)
-    .find(({ label, key }) => [label, key, `${label}s`, ...(tradeAliases[key.replace(/^home_service_/, "")] ?? [])]
-      .some((name) => hasPhrase(text, name)));
+    .find((entry) => tradeNames(entry).some((name) => hasPhrase(text, name)));
   const cityMatches = cities.filter(({ name }) => hasPhrase(text, name));
   const selectedCities = cityMatches.filter((city) => !cityMatches.some((other) =>
     city.id !== other.id && other.name.length > city.name.length && hasPhrase(normalize(other.name), city.name)));
