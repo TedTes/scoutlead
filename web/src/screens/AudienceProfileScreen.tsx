@@ -140,18 +140,12 @@ function ProductAudienceProfile({ defaultFolderId, originalDraft }: {
   const [tradeActionBusy, setTradeActionBusy] = useState("");
   const [tradeActionError, setTradeActionError] = useState("");
   const submittingRef = useRef(false);
-  const localSetupHeading = useRef<HTMLHeadingElement>(null);
+  const runScopeHeading = useRef<HTMLHeadingElement>(null);
   const focusLocalFilters = useRef(false);
   const locationRequest = useRef(0);
   const hasLocalSource = intent.source === "local_businesses" || mode !== "create";
   const hasUnsupported = mode === "create" && Boolean(intent.unavailable.length);
   const showLocalSearch = hasLocalSource && !hasUnsupported;
-
-  useEffect(() => {
-    if (!showLocalSearch || !focusLocalFilters.current) return;
-    focusLocalFilters.current = false;
-    localSetupHeading.current?.focus();
-  }, [showLocalSearch]);
 
   useEffect(() => {
     if (!selectedProductId || mode !== "create" || selectedProfile || generationError ||
@@ -292,6 +286,13 @@ function ProductAudienceProfile({ defaultFolderId, originalDraft }: {
   const profileTrade = mode === "create" && intent.trade ? matchSearchTrade(intent.trade, businessTypes) : undefined;
   const nicheId = profileTrade?.id ?? runNicheId ?? "";
   const selectedNiche = businessTypes.find((option) => option.id === nicheId);
+  const tradeIsConfigured = Boolean(profileTrade);
+
+  useEffect(() => {
+    if (!showLocalSearch || !focusLocalFilters.current) return;
+    focusLocalFilters.current = false;
+    runScopeHeading.current?.focus();
+  }, [showLocalSearch, tradeIsConfigured]);
   const tradeUse = new Map<string, number>();
   for (const search of territories) {
     if (search.product_id === selectedProductId && search.status !== "archived") {
@@ -362,7 +363,7 @@ function ProductAudienceProfile({ defaultFolderId, originalDraft }: {
     skipAutoApply.current = true;
     setIntent(next);
     if (next.trade !== intent.trade) setNicheId(undefined);
-    if (!showLocalSearch && next.source === "local_businesses" && !next.unavailable.length) {
+    if (next.source === "local_businesses" && !next.unavailable.length && (!showLocalSearch || (profileTrade && !next.trade))) {
       focusLocalFilters.current = true;
     }
     if (hasLocalSource || next.source !== "local_businesses") return;
@@ -554,53 +555,49 @@ function ProductAudienceProfile({ defaultFolderId, originalDraft }: {
   const preparingCriteria = !hasLocalSource && isBasicProduct && !initialDraft && !appliedDraftId && !generationError;
   const searchAction = mode === "edit" ? "Save search" : mode === "clone" ? "Create copy" : "Run";
   const hasSignalFilters = usesAttributeRules ? Boolean(selectedRules.length || excludeRules.length) : Boolean(chosenServices.length);
+  const showTradeField = Boolean(intent.trade || (!showLocalSearch && initialDraft?.trade));
   const signalSection = (
     <section className="audience-compact-section" aria-labelledby="audience-status-title">
-        <header className="audience-section-heading"><h2 id="audience-status-title">Signals</h2></header>
-        {!showDraftFilters && !hasSignalFilters && mode === "create" ? (
-          <button type="button" className="secondary" onClick={() => setShowDraftFilters(true)}><Plus size={14} /> Add filters</button>
-        ) : <>
-        {canChooseSignalType ? (
-          <select className="product-settings-input search-signal-type" aria-label="Signal type"
-            value={usesAttributeRules ? "attributes" : "website"}
-            onChange={(event) => setSignalDraft({
-              productId: selectedProductId,
-              kind: event.target.value === "website" ? "website" : "attributes",
-              rules: selectedRules,
-              excludeRules,
-              match: matchMode,
-            })}>
-            <option value="attributes">Business attributes</option>
-            <option value="website">Website opportunities</option>
-          </select>
-        ) : null}
-        {usesAttributeRules ? (
-          attributeCatalogError ? <p className="audience-row-error" role="alert">Signals are unavailable.</p>
-            : <div className="search-signal-editor">
-                <fieldset>
-                  <legend>Include</legend>
-                  <SearchSignalFields catalog={attributeCatalog} rules={selectedRules} match={matchMode} onChange={setSearchRules} />
-                </fieldset>
-                <fieldset>
-                  <legend>Exclude</legend>
-                  <SearchSignalFields catalog={attributeCatalog} rules={excludeRules} excluding
-                    onChange={(rules) => setSearchRules(selectedRules, matchMode, rules)} />
-                </fieldset>
-                {!selectedRules.length && !excludeRules.length ? <p className="audience-row-status">This search uses trade, places, and the other filters below.</p> : null}
-              </div>
-        ) : (
-          <div className="audience-website-opportunity" role="group" aria-labelledby="audience-status-title">
-            <div className="audience-opportunity-options">
-              {enabledServices.map((service) => <label key={service.key}><input checked={services.includes(service.key)} type="checkbox" value={service.key} onChange={() => setServices(toggleValue(services, service.key))} /><span>{opportunityLabel(service.key, service.label)}</span></label>)}
+      <header className="audience-section-heading"><h2 id="audience-status-title">Signals</h2></header>
+      {canChooseSignalType ? (
+        <select className="product-settings-input search-signal-type" aria-label="Signal type"
+          value={usesAttributeRules ? "attributes" : "website"}
+          onChange={(event) => setSignalDraft({
+            productId: selectedProductId,
+            kind: event.target.value === "website" ? "website" : "attributes",
+            rules: selectedRules,
+            excludeRules,
+            match: matchMode,
+          })}>
+          <option value="attributes">Business attributes</option>
+          <option value="website">Website opportunities</option>
+        </select>
+      ) : null}
+      {usesAttributeRules ? (
+        attributeCatalogError ? <p className="audience-row-error" role="alert">Signals are unavailable.</p>
+          : <div className="search-signal-editor">
+              <fieldset>
+                <legend>Include</legend>
+                <SearchSignalFields catalog={attributeCatalog} rules={selectedRules} match={matchMode} onChange={setSearchRules} />
+              </fieldset>
+              <fieldset>
+                <legend>Exclude</legend>
+                <SearchSignalFields catalog={attributeCatalog} rules={excludeRules} excluding
+                  onChange={(rules) => setSearchRules(selectedRules, matchMode, rules)} />
+              </fieldset>
             </div>
+      ) : (
+        <div className="audience-website-opportunity" role="group" aria-labelledby="audience-status-title">
+          <div className="audience-opportunity-options">
+            {enabledServices.map((service) => <label key={service.key}><input checked={services.includes(service.key)} type="checkbox" value={service.key} onChange={() => setServices(toggleValue(services, service.key))} /><span>{opportunityLabel(service.key, service.label)}</span></label>)}
           </div>
-        )}
-        </>}
+        </div>
+      )}
     </section>
   );
   const draftFields = mode === "create" ? (
     <ProductSearchDraftFields intent={intent} onChange={changeDraftIntent} scope={<>
-      {intent.trade || initialDraft?.trade ? <label className="field"><span>Trade</span>
+      {showTradeField ? <label className="field"><span>Trade</span>
         <select className="product-settings-input" value={intent.trade ?? ""} onChange={(event) =>
           changeDraftIntent({ ...intent, trade: event.target.value || null })}>
           <option value="">Any trade</option>
@@ -610,11 +607,13 @@ function ProductAudienceProfile({ defaultFolderId, originalDraft }: {
           {businessTypes.map(({ id, label }) => <option key={id} value={label}>{label}</option>)}
         </select>
       </label> : null}
-      {intent.places.length ? <dl className="audience-draft-targeting">
-        <div><dt>Places</dt><dd>{intent.places.join(", ")}</dd></div>
+      {!showLocalSearch && intent.places.length ? <dl className="audience-draft-targeting">
+        <dt>Places</dt><dd>{intent.places.join(", ")}</dd>
       </dl> : null}
     </>}>
-      {hasSignalFilters || showDraftFilters || showLocalSearch ? signalSection : null}
+      {hasSignalFilters || showDraftFilters ? signalSection : showLocalSearch ? (
+        <button type="button" className="secondary" onClick={() => setShowDraftFilters(true)}><Plus size={14} /> Add signals</button>
+      ) : null}
     </ProductSearchDraftFields>
   ) : null;
 
@@ -634,12 +633,8 @@ function ProductAudienceProfile({ defaultFolderId, originalDraft }: {
       </p> : <div className="audience-compact-card">
         {draftFields}
         {showLocalSearch ? <>
-        {mode === "create" ? <header className="audience-compact-section audience-source-setup-heading">
-          <h2 ref={localSetupHeading} tabIndex={-1}>Local listings setup</h2>
-        </header> : null}
         {!profileTrade ? <section className="audience-compact-section" aria-labelledby="audience-trade-title">
-          <header className="audience-section-heading"><h2 id="audience-trade-title">Business type</h2></header>
-          {!nicheId && intent.trade ? <p className="audience-row-status">Suggested business type · {intent.trade}</p> : null}
+          <header className="audience-section-heading"><h2 id="audience-trade-title" ref={runScopeHeading} tabIndex={-1}>{mode === "create" && intent.trade ? "Listing category" : "Business type"}</h2></header>
           <div className="audience-compact-field">
             <div className="audience-trade-chips" role="group" aria-label="Trade">
               {visibleBusinessTypes.map((businessType) => <div className={`audience-trade-chip${nicheId === businessType.id ? " is-selected" : ""}`} key={businessType.id}><button aria-pressed={nicheId === businessType.id} className="audience-trade-select" disabled={tradeActionBusy === businessType.id} type="button" onClick={() => { skipAutoApply.current = true; setNicheId(businessType.id); }}>{nicheId === businessType.id ? <Check size={13} /> : null}{shortTradeLabel(businessType.label)}</button><button aria-label={`Hide ${shortTradeLabel(businessType.label)} from my trades`} className="audience-trade-hide" disabled={Boolean(tradeActionBusy)} title="Hide from my trades" type="button" onClick={() => void hideTrade(businessType.id, businessType.label)}>{tradeActionBusy === businessType.id ? <LoaderCircle className="sl-spin" size={12} /> : <X size={12} />}</button></div>)}
@@ -657,8 +652,8 @@ function ProductAudienceProfile({ defaultFolderId, originalDraft }: {
         </section> : null}
 
         <section className="audience-compact-section" aria-labelledby="audience-market-title">
-          <header className="audience-section-heading"><h2 id="audience-market-title">Places</h2></header>
-          {!selectedCities.length && intent.places.length ? <p className="audience-row-status">Suggested places · {intent.places.join(", ")}</p> : null}
+          <header className="audience-section-heading"><h2 id="audience-market-title" ref={profileTrade ? runScopeHeading : undefined} tabIndex={profileTrade ? -1 : undefined}>Places</h2></header>
+          {!citiesBusy && !selectedCities.length && intent.places.length ? <p className="audience-row-status">Suggested places · {intent.places.join(", ")}</p> : null}
           <div className="audience-compact-field audience-location-field audience-location-scope">
             <div className="audience-location-controls">
               <label><span>Country</span><select value={countryCode} onChange={(event) => void loadLocationScope(event.target.value, "")}>
@@ -719,7 +714,7 @@ function ProductAudienceProfile({ defaultFolderId, originalDraft }: {
       </div>}
 
       {showLocalSearch ? <details className="audience-quick-search-disclosure">
-        <summary>{mode === "create" ? "Fill local listings setup from text" : "Fill filters from text"}</summary>
+        <summary>{mode === "create" ? "Fill trade and cities from text" : "Fill filters from text"}</summary>
         <div className="audience-quick-search">
         <label className="audience-quick-search-input">
           <Search size={16} aria-hidden="true" />

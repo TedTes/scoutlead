@@ -10481,21 +10481,25 @@ button.integration-summary:disabled { cursor: wait; }
 .audience-product-draft:only-child { border-bottom: 0; }
 
 .audience-criteria-retry { align-items: center; display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
-.audience-product-draft > h2 { font-size: 15px; margin: 0; }
-.audience-source-setup-heading > h2 { font-size: 14px; margin: 0; }
-.audience-draft-targeting { display: grid; gap: 8px; margin: 0; }
-.audience-draft-targeting div { display: grid; gap: 4px; }
+.audience-draft-signals { display: flex; flex-wrap: wrap; gap: 10px; }
+.audience-draft-signals > section { flex: 1 0 100%; min-width: 0; }
+.audience-draft-signals > .audience-compact-section { border: 0; padding: 0; }
+.audience-draft-selection {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+}
+.audience-draft-selection > .field { margin: 0; min-width: 0; }
+.audience-draft-targeting { display: grid; gap: 4px; grid-column: 1 / -1; margin: 0; }
 .audience-draft-targeting dt { color: var(--af-text-muted); font-size: 12px; }
 .audience-draft-targeting dd { margin: 0; overflow-wrap: anywhere; }
-.audience-product-draft > .audience-compact-section { border: 0; padding: 0; }
-.audience-draft-unavailable h3,
+.audience-draft-unavailable h2,
 .audience-draft-summary h2 { font-size: 13px; margin: 0 0 6px; }
 .audience-draft-unavailable details { border-top: 1px solid var(--af-border); }
 .audience-draft-unavailable summary { padding: 9px 0; overflow-wrap: anywhere; }
 .audience-draft-unavailable summary span { color: var(--af-text-muted); margin-right: 4px; }
 .audience-draft-criterion { display: grid; gap: 10px; padding: 0 0 12px 14px; }
-.audience-draft-criterion button,
-.audience-draft-add { justify-self: start; }
+.audience-draft-criterion button { justify-self: start; }
 .audience-draft-summary { margin-top: 16px; }
 
 .audience-quick-search-disclosure { margin-top: 8px; }
