@@ -109,7 +109,7 @@ function AppShell({
     }
   });
   const [leadListRequestId, setLeadListRequestId] = useState(0);
-  const [leadProductFilter, setLeadProductFilter] = useState<string | null>(null);
+  const [showAllProducts, setShowAllProducts] = useState(false);
   const [fallbackLeadCounts, setFallbackLeadCounts] = useState<{ productId: string; counts: WorkspaceLeadCounts }>();
   const [isCreatingProduct, setIsCreatingProduct] = useState(false);
   const [renameAudience, setRenameAudience] = useState<Territory | null>(null);
@@ -178,22 +178,23 @@ function AppShell({
   const isGlobalResultsView = activeScreen === "results" && !isTraceRoute && (loading || activeProducts.length > 0)
     && !selectedProfileId && !selectedDiscoveryRunId;
   const isOverview = activeScreen === "audiences";
-  const overviewProductId = leadProductFilter === "" ? "" : selectedProductId;
   const canChooseAllProducts = isOverview || isGlobalResultsView;
+  const allProductsSelected = canChooseAllProducts && showAllProducts;
+  const leadProductId = allProductsSelected ? "" : selectedProductId;
   const countsByProduct = workspaceOverview?.counts_by_product;
-  const leadProductId = activeProducts.find(({ id }) => id === leadProductFilter)?.id ?? "";
-  const overviewLeadCounts = leadProductId
-    ? countsByProduct && (countsByProduct[leadProductId] ?? EMPTY_LEAD_COUNTS)
-    : workspaceOverview?.counts;
-  const leadCounts = overviewLeadCounts
+  const overviewLeadCounts = allProductsSelected ? workspaceOverview?.counts
+    : countsByProduct && (countsByProduct[leadProductId] ?? EMPTY_LEAD_COUNTS);
+  const hasLeadScope = allProductsSelected || Boolean(leadProductId);
+  const leadCounts = hasLeadScope ? overviewLeadCounts
     ?? (workspaceLeadPageProductId === leadProductId ? workspaceLeadPage?.counts : undefined)
-    ?? (fallbackLeadCounts?.productId === leadProductId ? fallbackLeadCounts.counts : undefined);
+    ?? (fallbackLeadCounts?.productId === leadProductId ? fallbackLeadCounts.counts : undefined) : undefined;
   const savedSearchCount = loading ? workspaceOverview?.audiences.filter((row) =>
-    !overviewProductId || row.product_id === overviewProductId).length
-    : overviewProductId ? productProfiles.length : territories.length;
+    allProductsSelected || row.product_id === leadProductId).length
+    : allProductsSelected ? territories.length : productProfiles.length;
   const savedSearchLabel = savedSearchCount === undefined ? undefined
     : `${savedSearchCount} saved ${savedSearchCount === 1 ? "search" : "searches"}`;
-  const needsLeadCountFallback = Boolean(activeProducts.length && (workspaceOverview || error) && !leadCounts && !isGlobalResultsView && !isTraceRoute);
+  const needsLeadCountFallback = Boolean(hasLeadScope && activeProducts.length && (workspaceOverview || error) &&
+    !leadCounts && !isGlobalResultsView && !isTraceRoute);
   const leadWorkflowItems: Array<{ id: LeadWorkflowView; label: string; count?: number; icon: ReactNode }> = [
     {
       id: "inbox",
@@ -247,6 +248,7 @@ function AppShell({
   };
 
   const openAudienceProfile = (profile: Territory) => {
+    setShowAllProducts(false);
     setAudienceMenuId("");
     setFolderMenuId("");
     setLeadWorkflowView("inbox");
@@ -267,6 +269,7 @@ function AppShell({
 
   const startNewAudience = (folderId = "") => {
     if (isTraceRoute) returnToApp();
+    setShowAllProducts(false);
     setMobileRailOpen(false);
     setIsCreatingProduct(false);
     setViewMode("overview");
@@ -350,6 +353,7 @@ function AppShell({
   };
 
   const changeActiveProduct = (productId: string) => {
+    setShowAllProducts(false);
     if (productId === selectedProductId) return;
     setSelectedProductId(productId);
     setSelectedProfileId("");
@@ -425,11 +429,11 @@ function AppShell({
   } as CSSProperties;
   const productControl = activeProducts.length ? (
     <ProductSwitcher products={activeProducts}
-      selectedId={isGlobalResultsView ? leadProductId : isOverview ? overviewProductId : selectedProductId}
+      selectedId={leadProductId}
       allowAllProducts={canChooseAllProducts}
       countsByProduct={countsByProduct} onSelect={(productId) => {
-        setLeadProductFilter(canChooseAllProducts ? productId : null);
         if (productId) changeActiveProduct(productId);
+        else setShowAllProducts(true);
       }}
       onNewProduct={() => setIsCreatingProduct(true)} onManageProducts={() => openSettings("products")} />
   ) : null;
@@ -613,7 +617,7 @@ function AppShell({
             {activeScreen === "overview" || activeScreen === "audiences" ? (
               activeScreen === "audiences" ? (
                 <div className="desktop-overview-context">
-                  <span>{overviewProductId ? "Product performance" : "Workspace performance"}</span>
+                  <span>{allProductsSelected ? "Workspace performance" : "Product performance"}</span>
                   <strong>Overview</strong>
                 </div>
               ) : (
@@ -658,7 +662,7 @@ function AppShell({
               },
               {
                 defaultFolderId: newAudienceFolderId,
-                overviewProductId: overviewProductId || undefined,
+                overviewProductId: leadProductId || undefined,
                 onOpenAudience: (audienceId, productId) => {
                   changeActiveProduct(productId);
                   setLeadWorkflowView("inbox");
@@ -689,7 +693,6 @@ function AppShell({
             const created = await createProduct(input);
             if (created) {
               localStorage.removeItem(onboardingStorageKey);
-              setLeadProductFilter(null);
               setSelectedProductId(created.id);
               startNewAudience();
             }
