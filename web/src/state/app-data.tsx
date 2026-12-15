@@ -643,29 +643,23 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
         return created;
       },
       createProfile: async (input) => {
-        let created: ProfileQueued | null = null;
         setError("");
-        try {
-          created = await api.createProfile(input);
-          persistSelectedProfileId(created.audience.id);
-          setTerritories((current) => [
-            created!.audience,
-            ...current.filter((profile) => profile.id !== created!.audience.id),
-          ]);
-          if (created.batch) {
-            setProfileBatch(created.batch);
-            persistSelectedDiscoveryRunId(created.batch.outreach_campaign_id || "");
-            setSnapshot({ ...emptySnapshot, results: created.batch.leads });
-          } else {
-            await refreshProfileBatch(created.audience.id);
-          }
-          void api.getAudienceFolders(input.product_id)
-            .then(setAudienceFolders)
-            .catch((err) => setError(err instanceof Error ? err.message : String(err)));
-        } catch (err) {
-          setError(err instanceof Error ? err.message : String(err));
-          throw err;
+        const created = await api.createProfile(input);
+        persistSelectedProfileId(created.audience.id);
+        setTerritories((current) => [
+          created.audience,
+          ...current.filter((profile) => profile.id !== created.audience.id),
+        ]);
+        if (created.batch) {
+          setProfileBatch(created.batch);
+          persistSelectedDiscoveryRunId(created.batch.outreach_campaign_id || "");
+          setSnapshot({ ...emptySnapshot, results: created.batch.leads });
+        } else {
+          await refreshProfileBatch(created.audience.id);
         }
+        void api.getAudienceFolders(input.product_id)
+          .then(setAudienceFolders)
+          .catch((err) => setError(err instanceof Error ? err.message : String(err)));
         return created;
       },
       updateProfile: async (profileId, update) => {

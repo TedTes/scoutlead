@@ -52,10 +52,9 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
   });
   const [generation, setGeneration] = useState<ProductSignalSuggestions>();
   const [appliedDraftId, setAppliedDraftId] = useState<string | undefined>(savedDraft?.generated_from ?? undefined);
-  const [generationError, setGenerationError] = useState("");
-  const [requestingDraft, setRequestingDraft] = useState(false);
+  const [generationError, setGenerationError] = useState(false);
+  const [retryGeneration, setRetryGeneration] = useState(false);
   const [showDraftFilters, setShowDraftFilters] = useState(Boolean(defaultWorkflow?.rules.length || defaultWorkflow?.exclude_rules?.length));
-  const [acceptPartial, setAcceptPartial] = useState(false);
   const skipAutoApply = useRef(Boolean(initialDraft));
   const usePreviousCityNames = useRef(!savedDraft);
   const [signalDraft, setSignalDraft] = useState<{
@@ -99,39 +98,47 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
   const [services, setServices] = useState<string[]>(initialDraft?.website_services ?? []);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [searchFailed, setSearchFailed] = useState(false);
   const [tradeAddOpen, setTradeAddOpen] = useState(false);
   const [newTrade, setNewTrade] = useState("");
   const [tradeActionBusy, setTradeActionBusy] = useState("");
   const [tradeActionError, setTradeActionError] = useState("");
   const submittingRef = useRef(false);
+  const businessTypeHeading = useRef<HTMLHeadingElement>(null);
+  const focusLocalFilters = useRef(false);
   const locationRequest = useRef(0);
   const defaultOpportunityAppliedRef = useRef(false);
   const hasLocalSource = intent.source === "local_businesses" || mode !== "create";
   const hasUnsupported = mode === "create" && Boolean(intent.unavailable.length);
 
   useEffect(() => {
-    if (!selectedProductId || mode !== "create" || selectedProfile ||
+    if (!hasLocalSource || !focusLocalFilters.current) return;
+    focusLocalFilters.current = false;
+    businessTypeHeading.current?.focus();
+  }, [hasLocalSource]);
+
+  useEffect(() => {
+    if (!selectedProductId || mode !== "create" || selectedProfile || generationError ||
       (generation ? generation.status !== "pending" : !isBasicProduct || initialDraft)) return;
     let active = true;
     let timer: number | undefined;
     const read = async () => {
       try {
         let result = await territoryApi.getProductSignalSuggestions(selectedProductId);
-        if (active && !generation && result.status === "not_requested") {
-          result = await territoryApi.refineProductSearchDraft(selectedProductId, "");
+        if (active && !generation && (result.status === "not_requested" || (retryGeneration && result.status === "unavailable"))) {
+          result = await territoryApi.requestProductSearchDraft(selectedProductId);
         }
         if (!active) return;
         setGeneration(result);
-        setGenerationError(result.status === "unavailable" || result.status === "not_requested"
-          ? "Search criteria could not be prepared automatically." : "");
+        setGenerationError(result.status === "unavailable" || result.status === "not_requested");
       } catch {
-        if (active) setGenerationError("The search draft could not be loaded.");
+        if (active) setGenerationError(true);
       }
     };
     if (generation?.status === "pending") timer = window.setTimeout(read, 2500);
     else void read();
     return () => { active = false; window.clearTimeout(timer); };
-  }, [generation, initialDraft, isBasicProduct, mode, selectedProductId, selectedProfile, territoryApi]);
+  }, [generation, generationError, initialDraft, isBasicProduct, mode, retryGeneration, selectedProductId, selectedProfile, territoryApi]);
 
   useEffect(() => {
     let active = true;
@@ -283,8 +290,8 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
   const attributeWorkflow: AttributeLeadWorkflow | null = usesAttributeRules
     ? { kind: "business_attributes", match: matchMode, rules: selectedRules, exclude_rules: excludeRules }
     : chosenServices.length ? null : { kind: "business_attributes", match: "all", rules: [], exclude_rules: [] };
-  const valid = Boolean(selectedProductId && hasLocalSource && selectedNiche && selectedCities.length && selectedCities.length <= MAX_SELECTED_CITIES &&
-    (!hasUnsupported || acceptPartial) && customerKinds.length && validSignals && ratingRangeValid && reviewRangeValid);
+  const valid = Boolean(selectedProductId && hasLocalSource && !citiesBusy && selectedNiche && selectedCities.length && selectedCities.length <= MAX_SELECTED_CITIES &&
+    customerKinds.length && validSignals && ratingRangeValid && reviewRangeValid);
   const activeBatch = useMemo(() => profileBatch?.audience.id === selectedProfile?.id ? profileBatch : null, [profileBatch, selectedProfile?.id]);
 
   const toggleCity = (city: LocationCity) => {
@@ -311,7 +318,6 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
     skipAutoApply.current = true;
     setIntent(next);
     setAppliedDraftId(next.draft_id ?? undefined);
-    setAcceptPartial(false);
     const trade = next.trade ? parseSearchFilters(next.trade, businessTypes, [], [], []).trade : undefined;
     setNicheId(trade?.id ?? "");
     setSearchRules(next.include.map(({ rule }) => rule), "all", next.exclude.map(({ rule }) => rule));
@@ -319,6 +325,22 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
     setServices([]);
     setSelectedCityIds([]);
     if (next.source === "local_businesses") void loadLocationScope(next.country_code ?? "CA", "", [], next.places);
+  };
+
+  const changeDraftIntent = (next: SearchDraftIntent) => {
+    skipAutoApply.current = true;
+    setIntent(next);
+    if (hasLocalSource || next.source !== "local_businesses") return;
+    focusLocalFilters.current = true;
+    if (!nicheId && next.trade) {
+      const trade = parseSearchFilters(next.trade, businessTypes, [], [], []).trade;
+      if (trade) setNicheId(trade.id);
+    }
+    if (next.country_code && next.country_code !== countryCode) {
+      void loadLocationScope(next.country_code, "", [], next.places);
+    } else if (!selectedCityIds.length && next.places.length) {
+      setSelectedCityIds(matchDraftCities(cities, [], next.places));
+    }
   };
 
   useEffect(() => {
@@ -330,6 +352,7 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
 
   const beginEdit = (nextMode: "edit" | "clone") => {
     if (!selectedProfile) return;
+    setSearchFailed(false);
     setMode(nextMode);
     setEditing(true);
     setName(nextMode === "clone" ? `${selectedProfile.label} copy` : selectedProfile.label);
@@ -374,6 +397,7 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
     if (!valid || !selectedCities.length || submittingRef.current) return;
     submittingRef.current = true;
     setSaving(true);
+    setSearchFailed(false);
     const markets = selectedCities.map((city) => ({ city: city.name, place_label: city.label, place_provider: "geonames", place_external_id: city.id, country_code: city.country_code, region_code: city.region_code, region_name: city.region_name, latitude: city.latitude, longitude: city.longitude }));
     try {
       if (mode === "edit" && selectedProfile) {
@@ -387,17 +411,21 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
           product_id: selectedProductId, folder_id: folderId || null,
           name: name.trim() || autoName(selectedNiche?.label, selectedCities, chosenServices, serviceOptions),
           niche_id: nicheId, ...fitFilters, markets, services: chosenServices, attribute_workflow: attributeWorkflow,
-          signals: [], draft_context: draftContext, allow_partial: mode === "clone" ? Boolean(draftContext?.unavailable.length) : acceptPartial,
+          signals: [], draft_context: draftContext, allow_partial: Boolean(draftContext?.unavailable.length),
           exclude: SYSTEM_EXCLUSIONS, limit: batchSize, refill_policy: refillPolicy, exclude_already_delivered: true,
           ...(mode === "clone" && selectedProfile ? { clone_from_id: selectedProfile.id } : {}),
         };
         await createProfile(input);
         setEditing(false);
         setMode("create");
-        showToast({ title: mode === "clone" ? "Search copied" : "Search ready", message: "Matching leads are ready to review.", tone: "green" });
+        showToast({ title: mode === "clone" ? "Search copied" : "Search created", tone: "green" });
       }
     } catch (error) {
-      showToast({ title: "Search could not be saved", message: error instanceof Error ? error.message : String(error), tone: "red" });
+      if (mode === "edit") {
+        showToast({ title: "Search could not be saved", message: error instanceof Error ? error.message : String(error), tone: "red" });
+      } else {
+        setSearchFailed(true);
+      }
     } finally {
       submittingRef.current = false;
       setSaving(false);
@@ -435,19 +463,6 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
   const defaults = defaultsReady ? JSON.stringify(buildProductDraft()) : "";
   const [defaultsStatus, saveDefaults] = useSearchDefaultsAutosave(selectedProductId, defaults, savedDraft, autoSaveProduct);
 
-  const requestDraft = async (guidance: string) => {
-    if (!selectedProductId || requestingDraft || generation?.status === "pending" || !validDraft) return;
-    setRequestingDraft(true);
-    setGenerationError("");
-    try {
-      setGeneration(await territoryApi.refineProductSearchDraft(selectedProductId, guidance, buildProductDraft()));
-    } catch (error) {
-      setGenerationError(error instanceof Error ? error.message : "Could not request a search draft.");
-    } finally {
-      setRequestingDraft(false);
-    }
-  };
-
   const fillSearch = () => {
     if (!searchText.trim()) return;
     const parsed = parseSearchFilters(searchText, businessTypes, cities, attributeCatalog, enabledServices);
@@ -475,44 +490,47 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
 
   if (selectedProfile && !editing) {
     const scoring = activeBatch?.state === "scoring" || activeBatch?.state === "retrying";
-    const savedIntent = selectedProfile.search_contract?.draft_context;
+    const unavailableCriteria = selectedProfile.search_contract?.draft_context?.unavailable ?? [];
     return <section className="audience-status-screen">
       <header className="audience-page-heading audience-status-heading"><div><span>Saved search</span><h1>{selectedProfile.label}</h1><p>{selectedProfile.niche_label || "Local businesses"} · {profileLocationSummary(selectedProfile)}</p></div><div className="audience-status-actions"><button className="secondary" type="button" onClick={() => beginEdit("clone")}><Copy size={14} /> Copy</button><button className="secondary" type="button" onClick={() => beginEdit("edit")}><Pencil size={14} /> Edit</button></div></header>
       <div className="audience-status-panel"><span className={`audience-state is-${activeBatch?.state || "setup"}`}>{scoring ? <LoaderCircle className="sl-spin" size={15} /> : <Check size={15} />}{batchStateLabel(activeBatch?.state)}</span><strong>{activeBatch?.result_count || 0} leads in the current batch</strong><p>{batchStateCopy(activeBatch)}</p></div>
-      {savedIntent?.target || savedIntent?.unavailable.length ? <section className="audience-draft-summary">
-        {savedIntent.target ? <p>{savedIntent.target}</p> : null}
-        {savedIntent.unavailable.length ? <>
-          <h2>Criteria that still need a data source</h2>
-          <ul>{savedIntent.unavailable.map(({ effect, label }, index) => (
-            <li key={index}>{effect === "exclude" ? "Exclude" : "Include"} · {label}</li>
-          ))}</ul>
-        </> : null}
+      {unavailableCriteria.length ? <section className="audience-draft-summary">
+        <h2>Criteria that still need a data source</h2>
+        <ul>{unavailableCriteria.map(({ effect, label }, index) => (
+          <li key={index}>{effect === "exclude" ? "Exclude" : "Include"} · {label}</li>
+        ))}</ul>
       </section> : null}
     </section>;
   }
 
-  const formHint = !hasLocalSource ? "Choose an available source to run this search."
-    : hasUnsupported && !acceptPartial ? "Review the criteria that need a data source."
-    : getFormHint(nicheId, selectedCities.length, customerKinds.length, validSignals, ratingRangeValid, reviewRangeValid);
+  const formHint = citiesBusy ? "Loading cities…"
+    : getFormHint(selectedNiche?.id ?? "", selectedCities.length, customerKinds.length, validSignals, ratingRangeValid, reviewRangeValid);
   const generatedName = autoName(selectedNiche?.label, selectedCities, chosenServices, serviceOptions);
 
-  const preparingCriteria = mode === "create" && isBasicProduct && !initialDraft && !appliedDraftId && !generationError;
+  const preparingCriteria = !hasLocalSource && isBasicProduct && !initialDraft && !appliedDraftId && !generationError;
+  const canContinueWithListings = intent.source === "needs_source" && !hasLocalSource && !generationError;
+  const searchAction = mode === "edit" ? "Save search" : mode === "clone" ? "Create copy" : "Run";
   const draftFields = mode === "create" ? (
-    <ProductSearchDraftFields intent={intent} generation={generation} appliedDraftId={appliedDraftId}
-      error={generationError} requesting={requestingDraft} valid={validDraft}
-      onChange={(next) => { skipAutoApply.current = true; setIntent(next); setAcceptPartial(false); }}
-      onApply={applyGeneratedDraft} onRequest={requestDraft} />
+    <ProductSearchDraftFields intent={intent} onChange={changeDraftIntent} />
   ) : null;
 
   return <section className="audience-setup-screen audience-compact-screen">
     <form className="audience-compact-form audience-product-search" onSubmit={(event) => { event.preventDefault(); void submit(); }}
       onChangeCapture={() => { skipAutoApply.current = true; }}>
+      {generationError ? <div className="audience-criteria-retry">
+        <p className="audience-row-error" role="alert">Couldn’t load search criteria.</p>
+        <button className="secondary" type="button" onClick={() => {
+          setRetryGeneration(true);
+          setGeneration(undefined);
+          setGenerationError(false);
+        }}>Try again</button>
+      </div> : null}
       {preparingCriteria ? <p className="audience-row-status" role="status">
         <LoaderCircle className="sl-spin" size={14} /> Preparing search criteria…
       </p> : !hasLocalSource ? draftFields : null}
       {hasLocalSource ? <div className="audience-compact-card">
         <section className="audience-compact-section" aria-labelledby="audience-trade-title">
-          <header className="audience-section-heading"><h2 id="audience-trade-title">Business type</h2></header>
+          <header className="audience-section-heading"><h2 id="audience-trade-title" ref={businessTypeHeading} tabIndex={-1}>Business type</h2></header>
           {!nicheId && intent.trade ? <p className="audience-row-status">Suggested business type · {intent.trade}</p> : null}
           <div className="audience-compact-field">
             <div className="audience-trade-chips" role="group" aria-label="Trade">
@@ -657,15 +675,40 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
           defaultsStatus === "error" ? "Product criteria could not be saved." : "Product criteria saved"}
       </p> : null}
 
-      {hasLocalSource && hasUnsupported ? <label className="audience-partial-search">
-        <input type="checkbox" checked={acceptPartial} onChange={(event) => setAcceptPartial(event.target.checked)} />
-        Run with the supported criteria while the other criteria need a data source
-      </label> : null}
+      {hasLocalSource && hasUnsupported ? <p className="audience-partial-search" id="audience-partial-search">
+        This search will skip the criteria marked “Needs a data source.”
+      </p> : null}
+      {searchFailed ? <p className="audience-row-error" role="alert">Couldn’t run the search. Try again.</p> : null}
 
-      {hasLocalSource ? <footer className="audience-compact-footer">
-        <label className="audience-footer-name"><span>Search name</span><input aria-label="Search name" placeholder={generatedName || "Generated after you choose who, where, and why"} type="text" value={name} onChange={(event) => setName(event.target.value)} /><small>{name.trim() ? "Custom name" : "Auto-generated · editable"}</small></label>
-        <div className="audience-footer-submit"><p aria-live="polite">{formHint}</p><div>{editing ? <button className="secondary" type="button" onClick={() => setEditing(false)}>Cancel</button> : null}<button className="runbtn audience-create-button" disabled={!valid || saving} type="submit">{saving ? <LoaderCircle className="sl-spin" size={15} /> : null}<span>{mode === "edit" ? "Save search" : mode === "clone" ? "Create copy" : "Find leads"}</span>{!saving ? <ArrowRight size={15} /> : null}</button></div></div>
-      </footer> : null}
+      <footer className="audience-compact-footer">
+        {hasLocalSource ? (
+          <label className="audience-footer-name"><span>Search name</span><input aria-label="Search name" placeholder={generatedName || "Generated after you choose who, where, and why"} type="text" value={name} onChange={(event) => setName(event.target.value)} /><small>{name.trim() ? "Custom name" : "Auto-generated · editable"}</small></label>
+        ) : (
+          <p className="audience-footer-source" id="audience-source-status" aria-live="polite">
+            {preparingCriteria ? "Preparing search criteria." : intent.source === "needs_source"
+              ? "The required source is unavailable. Local listings can search by business type and city."
+              : "Choose a data source to run the search."}
+          </p>
+        )}
+        <div className="audience-footer-submit">
+          {hasLocalSource && formHint ? <p aria-live="polite">{formHint}</p> : null}
+          <div>
+            {editing ? <button className="secondary" type="button" onClick={() => setEditing(false)}>Cancel</button> : null}
+            {canContinueWithListings ? (
+              <button className="secondary" type="button"
+                onClick={() => changeDraftIntent({ ...intent, source: "local_businesses" })}>
+                Continue with local listings
+              </button>
+            ) : null}
+            <button className="runbtn audience-create-button" disabled={!valid || saving} type="submit"
+              aria-describedby={!hasLocalSource ? "audience-source-status" : hasUnsupported ? "audience-partial-search" : undefined}>
+              {saving ? <LoaderCircle className="sl-spin" size={15} /> : null}
+              <span>{searchAction}</span>
+              {!saving ? <ArrowRight size={15} /> : null}
+            </button>
+          </div>
+        </div>
+      </footer>
     </form>
   </section>;
 }
@@ -818,7 +861,16 @@ function shortTradeLabel(label: string) {
   return shortened.replace(/\bhvac\b/gi, "HVAC");
 }
 function toggleValue<T extends string>(values: T[], value: T): T[] { return values.includes(value) ? values.filter((item) => item !== value) : [...values, value]; }
-function getFormHint(nicheId: string, cityCount: number, customerKindCount: number, hasQualification: boolean, ratingRangeValid: boolean, reviewRangeValid: boolean) { if (!nicheId) return "Choose a trade to continue."; if (!customerKindCount) return "Choose at least one customer type."; if (!cityCount) return "Select at least one city to continue."; if (cityCount > MAX_SELECTED_CITIES) return `Choose no more than ${MAX_SELECTED_CITIES} cities.`; if (!hasQualification) return "Choose a signal to continue."; if (!ratingRangeValid) return "Minimum rating cannot exceed maximum rating."; if (!reviewRangeValid) return "Minimum reviews cannot exceed maximum reviews."; return `Ready to collect ${cityCount} ${cityCount === 1 ? "city" : "cities"} in the background.`; }
+function getFormHint(nicheId: string, cityCount: number, customerKindCount: number, hasQualification: boolean, ratingRangeValid: boolean, reviewRangeValid: boolean) {
+  if (!nicheId) return "Choose a business type.";
+  if (!cityCount) return "Select at least one city.";
+  if (cityCount > MAX_SELECTED_CITIES) return `Choose no more than ${MAX_SELECTED_CITIES} cities.`;
+  if (!customerKindCount) return "Choose at least one customer type.";
+  if (!hasQualification) return "Complete the signal filters.";
+  if (!ratingRangeValid) return "Minimum rating cannot exceed maximum rating.";
+  if (!reviewRangeValid) return "Minimum reviews cannot exceed maximum reviews.";
+  return "";
+}
 function boundedMinimum(value: string, lowerBound: number): number | null { const parsed = Number(value); return Number.isFinite(parsed) && parsed > lowerBound ? parsed : null; }
 function boundedMaximum(value: string, upperBound: number): number | null { const parsed = Number(value); return Number.isFinite(parsed) && parsed < upperBound ? parsed : null; }
 function optionalNumberInput(value: number | null | undefined, fallback: number): string { return String(value == null ? fallback : value); }
