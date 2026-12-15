@@ -8,6 +8,7 @@ import type { LeadWorkflowView, Screen } from "../types/navigation";
 export function renderScreen(
   screen: Screen,
   resultsNavigation: {
+    leadProductId?: string;
     listRequestId?: number;
     view: LeadWorkflowView;
     onViewChange: (view: LeadWorkflowView) => void;
@@ -18,18 +19,19 @@ export function renderScreen(
     view: "this_week",
     onViewChange: () => undefined,
   },
-  audienceNavigation: { defaultFolderId?: string; onOpenAudience: (id: string) => void } = {
+  audienceNavigation: { defaultFolderId?: string; overviewProductId?: string; onOpenAudience: (id: string, productId: string) => void } = {
     onOpenAudience: () => undefined,
   },
 ) {
   switch (screen) {
     case "audiences":
-      return <AudiencesOverviewScreen onOpenAudience={audienceNavigation.onOpenAudience} />;
+      return <AudiencesOverviewScreen productId={audienceNavigation.overviewProductId} onOpenAudience={audienceNavigation.onOpenAudience} />;
     case "integrations":
       return <IntegrationsScreen />;
     case "results":
       return (
         <ResultsScreen
+          leadProductId={resultsNavigation.leadProductId}
           listRequestId={resultsNavigation.listRequestId}
           workflowView={resultsNavigation.view}
           onWorkflowViewChange={resultsNavigation.onViewChange}

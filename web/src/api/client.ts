@@ -440,7 +440,7 @@ export class ApiClient {
     });
   }
 
-  async getAllWorkspaceLeads(input: { view: string; search?: string; contacted?: import("../types/domain").ContactedFilters }) {
+  async getAllWorkspaceLeads(input: { view: string; search?: string; productId?: string; contacted?: import("../types/domain").ContactedFilters }) {
     const leads = new Map<string, DiscoveryResult>();
     let offset = 0;
     while (true) {

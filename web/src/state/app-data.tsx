@@ -50,6 +50,7 @@ type AppDataContextValue = {
   productContacts: DiscoveryResult[];
   workspaceOverview: WorkspaceAudienceOverview | null;
   workspaceLeadPage: WorkspaceLeadPage | null;
+  workspaceLeadPageProductId: string;
   territories: Territory[];
   audienceFolders: AudienceFolder[];
   snapshot: DiscoverySnapshot;
@@ -59,7 +60,7 @@ type AppDataContextValue = {
   setSelectedProductId: (productId: string) => void;
   setSelectedDiscoveryRunId: (runId: string) => void;
   setSelectedProfileId: (profileId: string) => void;
-  selectProfile: (profileId: string) => Promise<void>;
+  selectProfile: (profileId: string) => Promise<boolean>;
   setActiveSourceIds: (sourceIds: SourceRequestSource[]) => void;
   refreshAll: (options?: RefreshAllOptions) => Promise<void>;
   refreshWorkspaceOverview: () => Promise<WorkspaceAudienceOverview>;
@@ -172,6 +173,7 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
   const [productContacts, setProductContacts] = useState<DiscoveryResult[]>([]);
   const [workspaceOverview, setWorkspaceOverview] = useState<WorkspaceAudienceOverview | null>(null);
   const [workspaceLeadPage, setWorkspaceLeadPage] = useState<WorkspaceLeadPage | null>(null);
+  const [workspaceLeadPageProductId, setWorkspaceLeadPageProductId] = useState("");
   const latestLeadCounts = useRef(new Map<string, WorkspaceLeadCounts>());
   const overviewRequestId = useRef(0);
   const leadPageRequest = useRef(0);
@@ -202,6 +204,8 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
     (productId: string, nextRuns = discoveryRuns) => {
       localStorage.setItem("selectedProductId", productId);
       setSelectedProductIdState(productId);
+      profileSelectionRequestRef.current += 1;
+      setSwitchingProfileId("");
       leadPageRequest.current += 1;
       setWorkspaceLeadPage(null);
       setProductContacts([]);
@@ -277,6 +281,7 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
     if (request !== leadPageRequest.current) return page;
     latestLeadCounts.current.set(productId ?? "", page.counts);
     setWorkspaceLeadPage(page);
+    setWorkspaceLeadPageProductId(productId ?? "");
     setProductContacts(page.items);
     setWorkspaceOverview((current) => {
       if (!current) return current;
@@ -338,12 +343,13 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
 
   const selectProfile = useCallback(
     async (profileId: string) => {
-      if (!profileId || profileId === selectedProfileIdRef.current) return;
+      if (!profileId) return false;
+      if (profileId === selectedProfileIdRef.current) return true;
       const requestId = ++profileSelectionRequestRef.current;
       setSwitchingProfileId(profileId);
       try {
         const batch = await api.getProfileBatch(profileId);
-        if (requestId !== profileSelectionRequestRef.current) return;
+        if (requestId !== profileSelectionRequestRef.current) return false;
         const runId = batch.outreach_campaign_id || "";
 
         localStorage.setItem("selectedProfileId", profileId);
@@ -376,10 +382,10 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
               }
             });
         }
+        return true;
       } catch (err) {
-        if (requestId === profileSelectionRequestRef.current) {
-          setError(err instanceof Error ? err.message : String(err));
-        }
+        if (requestId !== profileSelectionRequestRef.current) return false;
+        setError(err instanceof Error ? err.message : String(err));
         throw err;
       } finally {
         if (requestId === profileSelectionRequestRef.current) setSwitchingProfileId("");
@@ -582,6 +588,7 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
       productContacts,
       workspaceOverview,
       workspaceLeadPage,
+      workspaceLeadPageProductId,
       territories,
       audienceFolders,
       snapshot,
@@ -1008,6 +1015,7 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
       productContacts,
       workspaceOverview,
       workspaceLeadPage,
+      workspaceLeadPageProductId,
       territories,
       audienceFolders,
       products,

@@ -63,7 +63,7 @@ type AppViewMode = "auto" | Screen;
 const RAIL_WIDTH_DEFAULT = 244;
 const RAIL_WIDTH_MIN = 220;
 const RAIL_WIDTH_MAX = 420;
-const EMPTY_LEAD_COUNTS = { leads: 0, shortlisted: 0, contacted: 0, dismissed: 0, all: 0 };
+const EMPTY_LEAD_COUNTS: WorkspaceLeadCounts = { leads: 0, shortlisted: 0, contacted: 0, dismissed: 0, all: 0 };
 
 export function App({ getAuthToken, accountImageUrl, accountId, accountEmail, accountName, approverLabel, onManageProfile, onSignOut }: AppProps = {}) {
   return (
@@ -109,6 +109,7 @@ function AppShell({
     }
   });
   const [leadListRequestId, setLeadListRequestId] = useState(0);
+  const [leadProductFilter, setLeadProductFilter] = useState<string | null>(null);
   const [fallbackLeadCounts, setFallbackLeadCounts] = useState<{ productId: string; counts: WorkspaceLeadCounts }>();
   const [isCreatingProduct, setIsCreatingProduct] = useState(false);
   const [renameAudience, setRenameAudience] = useState<Territory | null>(null);
@@ -149,6 +150,7 @@ function AppShell({
     territoryApi,
     workspaceOverview,
     workspaceLeadPage,
+    workspaceLeadPageProductId,
     territories,
     audienceFolders,
     createProduct,
@@ -160,7 +162,6 @@ function AppShell({
     updateProfile,
   } = useAppData();
   const activeProducts = products.filter((product) => !product.archived_at);
-  const selectedProduct = activeProducts.find((product) => product.id === selectedProductId);
   const isTraceRoute =
     routePath === "/trace" ||
     routePath === "/debug/trace" ||
@@ -176,13 +177,23 @@ function AppShell({
   const settingsNavigationOpen = !isTraceRoute && accountSettingsOpen;
   const isGlobalResultsView = activeScreen === "results" && !isTraceRoute && (loading || activeProducts.length > 0)
     && !selectedProfileId && !selectedDiscoveryRunId;
+  const isOverview = activeScreen === "audiences";
+  const overviewProductId = leadProductFilter === "" ? "" : selectedProductId;
+  const canChooseAllProducts = isOverview || isGlobalResultsView;
   const countsByProduct = workspaceOverview?.counts_by_product;
-  const scopedFallbackCounts = fallbackLeadCounts?.productId === selectedProductId ? fallbackLeadCounts.counts : undefined;
-  const leadCounts = selectedProductId && countsByProduct
-    ? countsByProduct[selectedProductId] ?? EMPTY_LEAD_COUNTS
-    : workspaceLeadPage?.counts ?? scopedFallbackCounts ?? (!loading && !selectedProductId ? workspaceOverview?.counts : undefined);
-  const needsLeadCountFallback = Boolean(selectedProduct && (workspaceOverview || error) && !countsByProduct
-    && !workspaceLeadPage && !isGlobalResultsView && !isTraceRoute);
+  const leadProductId = activeProducts.find(({ id }) => id === leadProductFilter)?.id ?? "";
+  const overviewLeadCounts = leadProductId
+    ? countsByProduct && (countsByProduct[leadProductId] ?? EMPTY_LEAD_COUNTS)
+    : workspaceOverview?.counts;
+  const leadCounts = overviewLeadCounts
+    ?? (workspaceLeadPageProductId === leadProductId ? workspaceLeadPage?.counts : undefined)
+    ?? (fallbackLeadCounts?.productId === leadProductId ? fallbackLeadCounts.counts : undefined);
+  const savedSearchCount = loading ? workspaceOverview?.audiences.filter((row) =>
+    !overviewProductId || row.product_id === overviewProductId).length
+    : overviewProductId ? productProfiles.length : territories.length;
+  const savedSearchLabel = savedSearchCount === undefined ? undefined
+    : `${savedSearchCount} saved ${savedSearchCount === 1 ? "search" : "searches"}`;
+  const needsLeadCountFallback = Boolean(activeProducts.length && (workspaceOverview || error) && !leadCounts && !isGlobalResultsView && !isTraceRoute);
   const leadWorkflowItems: Array<{ id: LeadWorkflowView; label: string; count?: number; icon: ReactNode }> = [
     {
       id: "inbox",
@@ -241,7 +252,7 @@ function AppShell({
     setLeadWorkflowView("inbox");
     setMobileRailOpen(false);
     void selectProfile(profile.id)
-      .then(() => setViewMode("auto"))
+      .then((selected) => { if (selected) setViewMode("auto"); })
       .catch((cause) => showToast({
         title: "Saved search could not be opened",
         message: cause instanceof Error ? cause.message : String(cause),
@@ -363,14 +374,14 @@ function AppShell({
   useEffect(() => {
     if (!needsLeadCountFallback) return;
     let active = true;
-    void territoryApi.getWorkspaceLeads({ productId: selectedProductId, limit: 1 }).then(
+    void territoryApi.getWorkspaceLeads({ productId: leadProductId || undefined, limit: 1 }).then(
       ({ counts }) => {
-        if (active) setFallbackLeadCounts({ productId: selectedProductId, counts });
+        if (active) setFallbackLeadCounts({ productId: leadProductId, counts });
       },
       () => {},
     );
     return () => { active = false; };
-  }, [needsLeadCountFallback, selectedProductId, territoryApi, workspaceOverview]);
+  }, [leadProductId, needsLeadCountFallback, territoryApi]);
 
   useEffect(() => {
     const handlePopState = () => setRoutePath(window.location.pathname);
@@ -413,8 +424,13 @@ function AppShell({
     "--rail-width": `${railWidth}px`,
   } as CSSProperties;
   const productControl = activeProducts.length ? (
-    <ProductSwitcher products={activeProducts} selectedId={selectedProductId}
-      countsByProduct={countsByProduct} onSelect={changeActiveProduct}
+    <ProductSwitcher products={activeProducts}
+      selectedId={isGlobalResultsView ? leadProductId : isOverview ? overviewProductId : selectedProductId}
+      allowAllProducts={canChooseAllProducts}
+      countsByProduct={countsByProduct} onSelect={(productId) => {
+        setLeadProductFilter(canChooseAllProducts ? productId : null);
+        if (productId) changeActiveProduct(productId);
+      }}
       onNewProduct={() => setIsCreatingProduct(true)} onManageProducts={() => openSettings("products")} />
   ) : null;
   const settingsBackControl = settingsNavigationOpen ? (
@@ -496,14 +512,14 @@ function AppShell({
               <div className="lead-workflow-links">
                 <button
                   className={activeScreen === "audiences" ? "active" : ""}
-                  aria-label={`Overview, ${productProfiles.length} saved searches`}
-                  title={`Overview (${productProfiles.length} saved searches)`}
+                  aria-label={savedSearchLabel ? `Overview, ${savedSearchLabel}` : "Overview"}
+                  title={savedSearchLabel ? `Overview (${savedSearchLabel})` : "Overview"}
                   type="button"
                   onClick={openAudienceOverview}
                 >
                   <ChartPie size={17} />
                   <span>Overview</span>
-                  <em>{productProfiles.length}</em>
+                  <em aria-hidden="true">{savedSearchCount ?? "–"}</em>
                 </button>
                 {leadWorkflowItems.map((item) => (
                   <button
@@ -597,7 +613,7 @@ function AppShell({
             {activeScreen === "overview" || activeScreen === "audiences" ? (
               activeScreen === "audiences" ? (
                 <div className="desktop-overview-context">
-                  <span>Account-wide performance</span>
+                  <span>{overviewProductId ? "Product performance" : "Workspace performance"}</span>
                   <strong>Overview</strong>
                 </div>
               ) : (
@@ -634,6 +650,7 @@ function AppShell({
               activeScreen,
               {
                 listRequestId: leadListRequestId,
+                leadProductId: leadProductId || undefined,
                 view: leadWorkflowView,
                 onViewChange: setLeadWorkflowView,
                 accountControl: isGlobalResultsView ? undefined : productControl,
@@ -641,10 +658,12 @@ function AppShell({
               },
               {
                 defaultFolderId: newAudienceFolderId,
-                onOpenAudience: (audienceId) => {
+                overviewProductId: overviewProductId || undefined,
+                onOpenAudience: (audienceId, productId) => {
+                  changeActiveProduct(productId);
                   setLeadWorkflowView("inbox");
                   void selectProfile(audienceId)
-                    .then(() => setViewMode("auto"))
+                    .then((selected) => { if (selected) setViewMode("auto"); })
                     .catch((cause) => showToast({
                       title: "Saved search could not be opened",
                       message: cause instanceof Error ? cause.message : String(cause),
@@ -670,6 +689,7 @@ function AppShell({
             const created = await createProduct(input);
             if (created) {
               localStorage.removeItem(onboardingStorageKey);
+              setLeadProductFilter(null);
               setSelectedProductId(created.id);
               startNewAudience();
             }

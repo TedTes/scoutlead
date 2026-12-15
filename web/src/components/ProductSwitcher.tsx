@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Plus, Settings } from "lucide-react";
+import { Check, ChevronDown, Layers, Plus, Settings } from "lucide-react";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import type { Product, WorkspaceLeadCounts } from "../types/domain";
 
@@ -10,9 +10,10 @@ function productColor(id: string) {
   return productColors[hash % productColors.length];
 }
 
-export function ProductSwitcher({ products, selectedId, countsByProduct, onSelect, onNewProduct, onManageProducts }: {
+export function ProductSwitcher({ products, selectedId, allowAllProducts, countsByProduct, onSelect, onNewProduct, onManageProducts }: {
   products: Product[];
   selectedId: string;
+  allowAllProducts?: boolean;
   countsByProduct?: Record<string, WorkspaceLeadCounts>;
   onSelect: (id: string) => void;
   onNewProduct: () => void;
@@ -24,6 +25,7 @@ export function ProductSwitcher({ products, selectedId, countsByProduct, onSelec
   const menu = useRef<HTMLDivElement>(null);
   const menuId = useId();
   const active = products.find((product) => product.id === selectedId);
+  const activeLabel = active?.product_name ?? (allowAllProducts ? "All products" : "Choose product");
 
   useEffect(() => {
     if (!open) return;
@@ -70,7 +72,7 @@ export function ProductSwitcher({ products, selectedId, countsByProduct, onSelec
       if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
     }}>
       <button className="product-switcher-trigger" type="button" ref={trigger}
-        aria-label={active ? `Active product: ${active.product_name}` : "Choose product"}
+        aria-label={active ? `Active product: ${active.product_name}` : activeLabel}
         title={active?.product_name} aria-haspopup="menu" aria-controls={open ? menuId : undefined} aria-expanded={open}
         onClick={() => setOpen((current) => !current)} onKeyDown={(event) => {
           if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
@@ -78,11 +80,20 @@ export function ProductSwitcher({ products, selectedId, countsByProduct, onSelec
           setOpen(true);
         }}>
         {active ? <span className="product-switcher-marker" style={{ backgroundColor: productColor(active.id) }} aria-hidden="true" /> : null}
-        <span className="product-switcher-label">{active?.product_name || "Choose product"}</span>
+        <span className="product-switcher-label">{activeLabel}</span>
         <ChevronDown className="product-selector-caret" size={15} aria-hidden="true" />
       </button>
       {open ? (
         <div className="context-menu-panel product-switcher-menu" id={menuId} role="menu" aria-label="Products" ref={menu} onKeyDown={navigate}>
+          {allowAllProducts ? (
+            <button className="context-menu-option" type="button" role="menuitemradio" aria-checked={!active} tabIndex={-1}
+              onClick={() => { close(); onSelect(""); }}>
+              <Layers size={15} aria-hidden="true" />
+              <strong>All products</strong>
+              <span className="product-switcher-count" aria-hidden="true" />
+              <Check className="product-selector-check" size={15} aria-hidden="true" />
+            </button>
+          ) : null}
           {products.map((product) => {
             const selected = product.id === selectedId;
             const count = countsByProduct ? countsByProduct[product.id]?.leads ?? 0 : undefined;

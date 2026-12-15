@@ -1671,6 +1671,12 @@ def test_territories_are_scoped_by_workspace() -> None:
         assert [item.id for item in TerritoryService(session, workspace_id="workspace:first").list()] == [
             territory.id
         ]
+        first_overview = workspace_audience_overview(session, SimpleNamespace(workspace_id="workspace:first"))
+        second_overview = workspace_audience_overview(session, SimpleNamespace(workspace_id="workspace:second"))
+        assert [item.audience_id for item in first_overview.audiences] == [territory.id]
+        assert second_overview.audiences == []
+        assert second_overview.counts_by_product == {}
+        assert second_overview.counts.all == 0
         with pytest.raises(NotFoundError):
             TerritoryService(session, workspace_id="workspace:second").get(territory.id)
 

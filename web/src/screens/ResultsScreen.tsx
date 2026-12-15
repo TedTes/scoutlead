@@ -155,12 +155,14 @@ type BulkEmailOverride = {
 
 export function ResultsScreen({
   accountControl,
+  leadProductId,
   listRequestId = 0,
   onWorkflowViewChange,
   toolbarHost,
   workflowView,
 }: {
   accountControl?: ReactNode;
+  leadProductId?: string;
   listRequestId?: number;
   onWorkflowViewChange: (view: LeadWorkflowView) => void;
   toolbarHost?: HTMLDivElement | null;
@@ -208,7 +210,7 @@ export function ResultsScreen({
   const [leadSearch, setLeadSearch] = useState("");
   const loadWorkspaceLeads = useCallback((
     view: string, offset?: number, search?: string, filters?: ContactedFilters,
-  ) => fetchWorkspaceLeadPage(view, offset, search, filters, selectedProductId || undefined), [fetchWorkspaceLeadPage, selectedProductId]);
+  ) => fetchWorkspaceLeadPage(view, offset, search, filters, leadProductId), [fetchWorkspaceLeadPage, leadProductId]);
   const [contactedFilters, setContactedFilters] = useState<ContactedFilters>({});
   const [workspaceLeadsLoading, setWorkspaceLeadsLoading] = useState(true);
   const [workspaceLeadsError, setWorkspaceLeadsError] = useState("");
@@ -251,7 +253,7 @@ export function ResultsScreen({
     activeProfile && (isProfileAggregate || (!selectedDiscoveryRun && selectedProfileId)),
   );
   const isGlobalView = !selectedProfileId && !selectedDiscoveryRunId;
-  const workspaceLeadRequest = `${workflowView}\u0000${selectedProductId}\u0000${leadSearch}\u0000${listRequestId}\u0000${JSON.stringify(contactedFilters)}`;
+  const workspaceLeadRequest = `${workflowView}\u0000${leadProductId ?? ""}\u0000${leadSearch}\u0000${listRequestId}\u0000${JSON.stringify(contactedFilters)}`;
   const workspaceLeadsPending = isGlobalView
     && (workspaceLeadsLoading || loadedWorkspaceLeadRequest !== workspaceLeadRequest);
   const profileLeadsPending = Boolean(switchingProfileId);
@@ -424,7 +426,7 @@ export function ResultsScreen({
 
   useEffect(() => {
     setBulkSelectedContactIds([]);
-  }, [workflowView, listRequestId, selectedProfileId, selectedDiscoveryRunId, leadSearch]);
+  }, [workflowView, listRequestId, selectedProfileId, selectedDiscoveryRunId, leadProductId, leadSearch]);
 
   const loadBusinessesInScope = async (selectedOnly: boolean) => {
     const selectedIds = new Set(bulkSelectedContactIds);
@@ -433,7 +435,7 @@ export function ResultsScreen({
       if (!isGlobalView || selectedOnPage.length === selectedIds.size) return selectedOnPage;
     }
     const businesses = isGlobalView
-      ? await territoryApi.getAllWorkspaceLeads({ view: workflowView, search: leadSearch,
+      ? await territoryApi.getAllWorkspaceLeads({ view: workflowView, search: leadSearch, productId: leadProductId,
           contacted: workflowView === "contacted" ? contactedFilters : undefined })
       : visibleContacts;
     if (!selectedOnly) return businesses;

@@ -3,22 +3,35 @@ import { useMemo } from "react";
 import { useAppData } from "../state/app-data";
 import type { AudiencePerformance, WorkspaceLeadCounts } from "../types/domain";
 
-export function AudiencesOverviewScreen({ onOpenAudience }: { onOpenAudience: (id: string) => void }) {
+const EMPTY_LEAD_COUNTS: WorkspaceLeadCounts = { leads: 0, shortlisted: 0, contacted: 0, dismissed: 0, all: 0 };
+
+export function AudiencesOverviewScreen({ productId, onOpenAudience }: {
+  productId?: string;
+  onOpenAudience: (id: string, productId: string) => void;
+}) {
   const { workspaceOverview } = useAppData();
-  const rows = workspaceOverview?.audiences || [];
-  const counts = workspaceOverview?.counts || { leads: 0, shortlisted: 0, contacted: 0, dismissed: 0, all: 0 };
+  const rows = useMemo(() => {
+    const audiences = workspaceOverview?.audiences ?? [];
+    return productId ? audiences.filter((row) => row.product_id === productId) : audiences;
+  }, [productId, workspaceOverview?.audiences]);
+  const countsByProduct = workspaceOverview?.counts_by_product;
+  const counts = productId
+    ? countsByProduct && (countsByProduct[productId] ?? EMPTY_LEAD_COUNTS)
+    : workspaceOverview?.counts;
   const summary = useMemo(() => summarizeAudiences(rows, counts), [counts, rows]);
 
   return (
     <section className="audiences-overview">
       {!workspaceOverview ? <div className="audiences-overview-empty">Loading saved searches</div> : null}
-      {workspaceOverview && !rows.length ? <div className="audiences-overview-empty">No saved searches yet.</div> : null}
+      {workspaceOverview && !rows.length ? <div className="audiences-overview-empty">
+        {productId ? "No saved searches for this product yet." : "No saved searches yet."}
+      </div> : null}
       {workspaceOverview && rows.length ? (
         <>
           <section className="audiences-overview-metrics" aria-label="Lead funnel">
-            <OverviewMetric label="Leads" value={summary.leads} detail="Unique across all saved searches" />
-            <OverviewMetric label="Shortlisted" value={summary.shortlisted} detail={formatRate(summary.shortlistRate)} />
-            <OverviewMetric label="Contacted" value={summary.contacted} detail={formatRate(summary.contactRate)} />
+            <OverviewMetric label="Leads" value={summary.leads ?? "–"} detail={productId ? "Unique across this product’s saved searches" : "Unique across all saved searches"} />
+            <OverviewMetric label="Shortlisted" value={summary.shortlisted ?? "–"} detail={counts ? formatRate(summary.shortlistRate) : "–"} />
+            <OverviewMetric label="Contacted" value={summary.contacted ?? "–"} detail={counts ? formatRate(summary.contactRate) : "–"} />
             <OverviewMetric label="Ready searches" value={`${summary.ready} / ${rows.length}`} detail={summary.latestRun ? `Latest collection ${formatRecency(summary.latestRun)}` : "No collection yet"} />
           </section>
 
@@ -51,7 +64,7 @@ export function AudiencesOverviewScreen({ onOpenAudience }: { onOpenAudience: (i
                 <span>Saved search</span><span>Leads</span><span>Shortlisted</span><span>Contacted</span><span>Status</span><span />
               </div>
               {rows.map((row) => (
-                <button className="audiences-overview-row" key={row.audience_id} type="button" onClick={() => onOpenAudience(row.audience_id)}>
+                <button className="audiences-overview-row" key={row.audience_id} type="button" onClick={() => onOpenAudience(row.audience_id, row.product_id)}>
                   <span className="audiences-overview-name"><Users size={16} /><span><strong>{row.label}</strong><small>{row.location_count && row.location_count > 1 ? `${row.location_count} cities` : `${row.place_label} · ${row.radius_km} km`}</small></span></span>
                   <strong>{row.lead_count}</strong>
                   <span><strong>{row.shortlisted_count}</strong><small>{formatRate(row.shortlist_rate)}</small></span>
@@ -76,10 +89,8 @@ function OverviewStatus({ label, tone, value }: { label: string; tone: "green" |
   return <div><span><i className={`overview-status-dot ${tone}`} />{label}</span><strong>{value}</strong></div>;
 }
 
-function summarizeAudiences(rows: AudiencePerformance[], counts: WorkspaceLeadCounts) {
-  const leads = counts.leads;
-  const shortlisted = counts.shortlisted;
-  const contacted = counts.contacted;
+function summarizeAudiences(rows: AudiencePerformance[], counts: WorkspaceLeadCounts | undefined) {
+  const { leads, shortlisted, contacted } = counts ?? {};
   const readyStates = new Set(["ready", "partial"]);
   const buildingStates = new Set(["setup", "queued", "scoring", "retrying", "waiting_validation"]);
   const byNiche = new Map<string, { audiences: number; label: string; leads: number }>();
@@ -97,8 +108,8 @@ function summarizeAudiences(rows: AudiencePerformance[], counts: WorkspaceLeadCo
     leads,
     shortlisted,
     contacted,
-    shortlistRate: leads ? shortlisted / leads : 0,
-    contactRate: leads ? contacted / leads : 0,
+    shortlistRate: leads ? (shortlisted ?? 0) / leads : 0,
+    contactRate: leads ? (contacted ?? 0) / leads : 0,
     ready: rows.filter((row) => readyStates.has(row.state)).length,
     building: rows.filter((row) => buildingStates.has(row.state)).length,
     attention: rows.filter((row) => !readyStates.has(row.state) && !buildingStates.has(row.state)).length,
