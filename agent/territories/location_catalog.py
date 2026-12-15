@@ -5,7 +5,9 @@ from functools import lru_cache
 import geonamescache
 
 
-SUPPORTED_COUNTRIES = ("CA", "US", "MX")
+SEARCH_COUNTRIES = ("CA", "US")
+# Keep resolving locations in existing saved searches.
+SUPPORTED_COUNTRIES = (*SEARCH_COUNTRIES, "MX")
 
 CANADA_REGIONS = {
     "01": "Alberta",
@@ -33,7 +35,7 @@ def countries() -> list[dict[str, str]]:
     catalog = _catalog().get_countries()
     return [
         {"code": code, "name": str(catalog[code]["name"])}
-        for code in SUPPORTED_COUNTRIES
+        for code in SEARCH_COUNTRIES
     ]
 
 

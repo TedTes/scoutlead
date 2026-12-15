@@ -25,6 +25,7 @@ from products.repository import DEFAULT_WORKSPACE_ID, ProductRepository
 from shared.errors import NotFoundError, ValidationError
 from shared.utils import new_id, normalize_text, utcnow
 from territories.geocoding import GeocodedMarket, MarketGeocoder
+from territories.location_catalog import SEARCH_COUNTRIES
 from territories.location_keys import market_key as canonical_market_key
 from territories.repository import TerritoryRepository
 from territories.opportunities import (
@@ -235,10 +236,14 @@ class TerritoryService:
                 },
             )
         country_code = (resolved_market.country_code or primary_market.country_code or "").lower() or None
-        if country_code and country_code not in {"ca", "us", "mx"}:
+        market_country_codes = {market.country_code.upper() for market in selected_markets if market.country_code}
+        if country_code:
+            market_country_codes.add(country_code.upper())
+        unsupported_countries = sorted(market_country_codes.difference(SEARCH_COUNTRIES))
+        if unsupported_countries:
             raise ValidationError(
                 "selected place is outside the supported market",
-                {"country_code": country_code, "supported": ["ca", "us", "mx"]},
+                {"country_code": unsupported_countries[0].lower(), "supported": [code.lower() for code in SEARCH_COUNTRIES]},
             )
         service_keys = normalize_opportunity_keys(data.services)
         unknown_services = sorted(set(data.services) - set(service_keys))

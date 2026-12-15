@@ -39,7 +39,7 @@ from territories.schemas import (
 )
 from territories.service import TerritoryService
 from territories.folders import AudienceFolderService
-from territories.location_catalog import cities, countries, regions
+from territories.location_catalog import SEARCH_COUNTRIES, cities, countries, regions
 from territories.source_expansion import enqueue_profile_source_expansion
 
 
@@ -319,7 +319,7 @@ def search_places(
             longitude=result.longitude,
         )
         for result in results
-        if not result.country_code or result.country_code in {"ca", "us", "mx"}
+        if not result.country_code or result.country_code.upper() in SEARCH_COUNTRIES
     ]
 
 

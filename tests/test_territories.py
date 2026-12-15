@@ -52,6 +52,7 @@ from products.service import ProductService
 from products.signal_suggestions import read_product_signal_suggestions
 from shared.errors import ConflictError, NotFoundError, ValidationError
 from shared.utils import new_id, utcnow
+from territories.location_catalog import cities, countries
 from territories.routes import (
     create_audience as create_profile_route,
     current_audience_batch as current_profile_batch,
@@ -874,6 +875,28 @@ def test_multi_city_profile_matches_stored_data_without_coverage_requests() -> N
         assert run.match_completed_at is not None
         assert needs_expansion is False
         assert session.scalar(select(func.count()).select_from(QueueJobModel)) == 0
+
+
+def test_new_profile_markets_are_limited_to_canada_and_the_united_states() -> None:
+    assert [country["code"] for country in countries()] == ["CA", "US"]
+    assert cities("MX")
+    workspace = "workspace:markets"
+    with _session_factory()() as session:
+        offer = _offer(session, workspace_id=workspace)
+        niche = _niche(session, slug="home_service_hvac", label="HVAC contractors")
+        data = ProfileCreate(
+            product_id=offer.id,
+            niche_id=niche.id,
+            customer_kind="both",
+            markets=[
+                {"place_label": "Toronto, Canada", "place_provider": "geonames",
+                 "country_code": "ca", "latitude": 43.65, "longitude": -79.38},
+                {"place_label": "Mexico City, Mexico", "place_provider": "geonames",
+                 "country_code": "mx", "latitude": 19.43, "longitude": -99.13},
+            ],
+        )
+        with pytest.raises(ValidationError, match="outside the supported market"):
+            TerritoryService(session, workspace_id=workspace).create_profile(data)
 
 
 def test_multi_city_profile_matches_legacy_city_market_keys() -> None:
@@ -2105,6 +2128,13 @@ def test_product_signal_suggestions_are_queued_and_only_publish_supported_rules(
         assert [(item.rule.attribute, item.rule.value) for item in suggestions.exclude] == [("google_review_count", 2)]
         assert product.search_signal_defaults is None
         assert product.search_draft is None
+
+        completed = session.get(QueueJobModel, job_id)
+        completed.payload = {**completed.payload, "suggestions": {
+            **completed.payload["suggestions"], "country_code": "MX",
+        }}
+        session.commit()
+        assert read_product_signal_suggestions(session, product).status == "not_requested"
 
         refinement = signal_suggestions.DraftRefinement(guidance="Focus on Ottawa contractors")
         signal_suggestions.queue_product_search_draft(session, product, refinement)

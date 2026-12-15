@@ -35,8 +35,11 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
   const savedDraft = selectedProduct?.search_draft;
   const defaultWorkflow = savedDraft?.workflow ?? selectedProduct?.search_signal_defaults ?? latestWorkflow ?? productWorkflow;
   const isBasicProduct = selectedProduct?.source_evidence?.source === "basic_product";
-  const [initialDraft] = useState(() => savedDraft ?? (latestSearch
+  const [storedDefaults] = useState(() => savedDraft ?? (latestSearch
     ? previousSearchDefaults(latestSearch, defaultWorkflow) : null));
+  const initialDraft = useMemo(() => storedDefaults?.country_code === "MX"
+    ? { ...storedDefaults, country_code: null, region_code: "", city_ids: [], places: [] }
+    : storedDefaults, [storedDefaults]);
   const productFolders = audienceFolders.filter((folder) => folder.product_id === selectedProductId);
   const { showToast } = useToast();
   const [profileOptions, setProfileOptions] = useState<ProfileOptions | null>(null);
@@ -215,7 +218,7 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
       territoryApi.listLocationCities(country, initialDraft?.region_code || undefined),
     ]).then(([countryOptions, regionOptions, cityOptions]) => {
       if (!active || requestId !== locationRequest.current) return;
-      setCountries(countryOptions);
+      setCountries(countryOptions.filter(({ code }) => code === "CA" || code === "US"));
       setRegions(regionOptions);
       setCities(cityOptions);
       setSelectedCityIds(matchDraftCities(cityOptions, initialDraft?.city_ids ?? [], usePreviousCityNames.current ? initialDraft?.places ?? [] : []));
@@ -290,7 +293,8 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
   const attributeWorkflow: AttributeLeadWorkflow | null = usesAttributeRules
     ? { kind: "business_attributes", match: matchMode, rules: selectedRules, exclude_rules: excludeRules }
     : chosenServices.length ? null : { kind: "business_attributes", match: "all", rules: [], exclude_rules: [] };
-  const valid = Boolean(selectedProductId && hasLocalSource && !citiesBusy && selectedNiche && selectedCities.length && selectedCities.length <= MAX_SELECTED_CITIES &&
+  const valid = Boolean(selectedProductId && hasLocalSource && !citiesBusy && (mode === "edit" || countryCode === "CA" || countryCode === "US") &&
+    selectedNiche && selectedCities.length && selectedCities.length <= MAX_SELECTED_CITIES &&
     customerKinds.length && validSignals && ratingRangeValid && reviewRangeValid);
   const activeBatch = useMemo(() => profileBatch?.audience.id === selectedProfile?.id ? profileBatch : null, [profileBatch, selectedProfile?.id]);
 
@@ -360,12 +364,16 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
     const storedLocations = selectedProfile.locations || [];
     const nextCountry = (storedLocations[0]?.country_code || selectedProfile.country_code || "CA").toUpperCase();
     const nextRegion = storedLocations.length && storedLocations.every((location) => location.region_code === storedLocations[0]?.region_code) ? storedLocations[0]?.region_code || "" : "";
-    void loadLocationScope(
-      nextCountry,
-      nextRegion,
-      storedLocations.map((location) => location.id),
-      storedLocations.length ? storedLocations.map((location) => location.city) : [selectedProfile.city],
-    );
+    if (nextMode === "clone" && nextCountry === "MX") {
+      void loadLocationScope("CA", "");
+    } else {
+      void loadLocationScope(
+        nextCountry,
+        nextRegion,
+        storedLocations.map((location) => location.id),
+        storedLocations.length ? storedLocations.map((location) => location.city) : [selectedProfile.city],
+      );
+    }
     setCustomerKinds(selectedProfile.customer_kind === "both" ? ["residential", "commercial"] : [selectedProfile.customer_kind]);
     setMinGoogleRating(optionalNumberInput(selectedProfile.min_google_rating, MIN_GOOGLE_RATING));
     setMaxGoogleRating(optionalNumberInput(selectedProfile.max_google_rating, MAX_GOOGLE_RATING));
@@ -406,7 +414,12 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
         showToast({ title: "Search updated", message: "New criteria will apply to the next batch.", tone: "green" });
       } else {
         if (mode === "create") await saveDefaults(defaults);
-        const draftContext = mode === "create" ? buildDraftIntent() : selectedProfile?.search_contract?.draft_context;
+        const previousContext = selectedProfile?.search_contract?.draft_context;
+        const draftContext = mode === "create" ? buildDraftIntent() : previousContext && {
+          ...previousContext,
+          country_code: countryCode === "US" ? "US" as const : "CA" as const,
+          places: selectedCities.map(({ label }) => label),
+        };
         const input: ProfileCreateInput = {
           product_id: selectedProductId, folder_id: folderId || null,
           name: name.trim() || autoName(selectedNiche?.label, selectedCities, chosenServices, serviceOptions),
@@ -439,7 +452,7 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
     source_label: intent.source_label,
     trade: selectedNiche ? shortTradeLabel(selectedNiche.label) : intent.trade,
     places: selectedCities.length ? selectedCities.map(({ label }) => label) : intent.places,
-    country_code: hasLocalSource ? (countryCode === "US" || countryCode === "MX" ? countryCode : "CA") : intent.country_code,
+    country_code: hasLocalSource ? (countryCode === "US" ? "US" : "CA") : intent.country_code,
     unavailable: intent.unavailable,
   });
 
@@ -457,7 +470,7 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
   });
 
   const defaultsReady = mode === "create" && !selectedProfile && !citiesBusy && validDraft &&
-    (!hasLocalSource || (locationsReady && profileOptions)) &&
+    (!hasLocalSource || (locationsReady && profileOptions && (storedDefaults?.country_code !== "MX" || selectedCities.length > 0))) &&
     (initialDraft || appliedDraftId || skipAutoApply.current) &&
     intent.unavailable.every(({ label, evidence_needed }) => label.trim() && evidence_needed.trim());
   const defaults = defaultsReady ? JSON.stringify(buildProductDraft()) : "";
@@ -554,6 +567,7 @@ function ProductAudienceProfile({ defaultFolderId }: { defaultFolderId: string }
           <div className="audience-compact-field audience-location-field audience-location-scope">
             <div className="audience-location-controls">
               <label><span>Country</span><select value={countryCode} onChange={(event) => void loadLocationScope(event.target.value, "")}>
+                {mode === "edit" && countryCode === "MX" ? <option value="MX" hidden>Mexico</option> : null}
                 {countries.map((country) => <option key={country.code} value={country.code}>{country.name}</option>)}
               </select></label>
               <label><span>Province or state</span><select value={regionCode} onChange={(event) => void loadLocationScope(countryCode, event.target.value)}>
