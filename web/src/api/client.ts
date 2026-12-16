@@ -303,7 +303,7 @@ export class ApiClient {
     return this.request<import("../types/domain").SearchChat>(`/products/${productId}/search-chats/${chatId}`);
   }
 
-  sendSearchChatMessage(productId: string, chatId: string, requestId: string, message: string) {
+  sendSearchChatMessage(productId: string, chatId: string, requestId: string, message?: string) {
     return this.request<import("../types/domain").SearchChat>(`/products/${productId}/search-chats/${chatId}/messages`, {
       method: "POST", body: { request_id: requestId, message },
     });

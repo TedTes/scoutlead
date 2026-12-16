@@ -144,7 +144,7 @@ export type SearchChatSummary = { id: string; title: string; updated_at: string 
 
 export type SearchChat = {
   id: string;
-  turns: Array<{ id: string; message: string; reply: string | null; status: "pending" | "answered" | "failed" }>;
+  turns: Array<{ id: string; message: string | null; reply: string | null; status: "pending" | "answered" | "failed" }>;
   plan: PreparedProductSearch;
   runs: Array<{ id: string; name: string; status: string; created_at: string }>;
   default_location: string | null;

@@ -37,8 +37,26 @@ export function PreparedProductSearchScreen({
   const submitId = useRef<string>();
   const submitting = useRef(false);
   const newChatId = useRef<string>();
+  const openingRequestId = useRef<string>();
   const messageRequest = useRef<{ text: string; id: string }>();
   const chatEnd = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!selectedProductId || chatId || reviewedRunId) return;
+    let active = true;
+    newChatId.current ??= crypto.randomUUID();
+    openingRequestId.current ??= crypto.randomUUID();
+    void territoryApi.sendSearchChatMessage(selectedProductId, newChatId.current, openingRequestId.current).then(
+      (conversation) => {
+        if (!active) return;
+        setChat(conversation);
+        setPlan(conversation.plan);
+        setChatId(conversation.id);
+      },
+      () => { if (active) setError("Couldn’t prepare a suggestion for this product."); },
+    );
+    return () => { active = false; };
+  }, [chatId, reviewedRunId, reload, selectedProductId, territoryApi]);
 
   useEffect(() => {
     if (!selectedProductId || (!chatId && !reviewedRunId)) return;
@@ -98,7 +116,8 @@ export function PreparedProductSearchScreen({
   const needsLocation = Boolean(plan?.requires_geography || plan?.geography_assumed);
   const ready = plan?.status === "ready";
   const waiting = lastTurn?.status === "pending" || plan?.status === "pending";
-  const canSend = Boolean(draft.trim()) && !busy && !waiting;
+  const opening = !chatId && !reviewedRunId && !error;
+  const canSend = Boolean(draft.trim()) && !busy && !waiting && !opening;
   const canRun = ready && !busy && !running && (!needsLocation || Boolean(geography.trim())) &&
     Number.isInteger(numberOfLeads) && numberOfLeads >= 1 && numberOfLeads <= 100;
 
@@ -176,6 +195,7 @@ export function PreparedProductSearchScreen({
       setViewingRunId(undefined);
       setPlan((current) => current && { ...current, latest_run: created });
       setReload((value) => value + 1);
+      if (chatId) onSearchChatChange?.();
       void refreshDiscoveryRuns().catch(() => {});
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Couldn’t start the search.");
@@ -221,10 +241,10 @@ export function PreparedProductSearchScreen({
       </div> : null}
       {error ? <div className="audience-criteria-retry">
         <p className="audience-row-error" role="alert">{error}</p>
-        {chatId || reviewedRunId ? <button type="button" className="secondary" onClick={() => {
+        <button type="button" className="secondary" onClick={() => {
           setError("");
           setReload((value) => value + 1);
-        }}>Refresh chat</button> : null}
+        }}>{chatId || reviewedRunId ? "Refresh chat" : "Try again"}</button>
       </div> : null}
       {showPlan ? <div className="audience-compact-card">
         <div className="audience-compact-section audience-product-draft">
@@ -361,18 +381,32 @@ export function PreparedProductSearchScreen({
         </div>
       </div> : null}
       <div className="search-chat-history" aria-label="Search conversation" aria-live="polite">
-        {chat?.turns.map((turn) => <div className="search-chat-turn" key={turn.id}>
-          <p className="search-chat-user">{turn.message}</p>
-          {turn.reply ? <p className="search-chat-reply">{turn.reply}</p> : null}
-          {turn.status === "failed" ? <p className="audience-row-error">
-            ScoutLead couldn’t reply. <button type="button" className="secondary"
-              onClick={() => setDraft(turn.message)}>Use this message again</button>
-          </p> : null}
-        </div>)}
+        {chat?.turns.map((turn) => {
+          const message = turn.message;
+          if (!message && turn.status === "failed" && turn.id !== lastTurn?.id) return null;
+          return <div className="search-chat-turn" key={turn.id}>
+            {message ? <p className="search-chat-user">{message}</p> : null}
+            {turn.reply ? <p className="search-chat-reply">{turn.reply}</p> : null}
+            {turn.status === "failed" ? <p className="audience-row-error">
+              ScoutLead couldn’t reply. <button type="button" className="secondary" onClick={() => {
+                if (message) {
+                  setDraft(message);
+                } else {
+                  openingRequestId.current = undefined;
+                  setChatId(undefined);
+                  setChat(undefined);
+                  setPlan(undefined);
+                  setError("");
+                }
+              }}>{message ? "Use this message again" : "Try again"}</button>
+            </p> : null}
+          </div>;
+        })}
         {pendingMessage ? <p className="search-chat-user">{pendingMessage}</p> : null}
-        {waiting || pendingMessage || ((chatId || reviewedRunId) && !plan && !error) ? (
+        {opening || waiting || pendingMessage || ((chatId || reviewedRunId) && !plan && !error) ? (
           <p className="audience-row-status" role="status">
-            <LoaderCircle className="sl-spin" size={14} /> Preparing a reply…
+            <LoaderCircle className="sl-spin" size={14} />
+            {(opening || (waiting && lastTurn?.message === null)) ? "Looking at your product…" : "Preparing a reply…"}
           </p>
         ) : null}
         <div ref={chatEnd} />
