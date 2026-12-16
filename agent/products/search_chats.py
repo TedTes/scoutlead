@@ -3,7 +3,7 @@ from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from db.models import CampaignModel, ProductModel, QueueJobModel
@@ -19,7 +19,7 @@ class SearchChatMessageCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     request_id: UUID
-    message: str = Field(min_length=1, max_length=1500)
+    message: str | None = Field(default=None, min_length=1, max_length=1500)
 
 
 class SearchChatPreferences(BaseModel):
@@ -36,7 +36,7 @@ class SearchChatSummary(BaseModel):
 
 class SearchChatTurn(BaseModel):
     id: str
-    message: str
+    message: str | None
     reply: str | None = None
     status: Literal["pending", "answered", "failed"]
 
@@ -60,10 +60,17 @@ class SearchChatRead(BaseModel):
 
 def list_search_chats(session: Session, product: ProductModel) -> list[SearchChatSummary]:
     chat_id = QueueJobModel.payload["search_chat_id"].as_string()
-    title = func.max(QueueJobModel.payload["chat_title"].as_string())
+    message = QueueJobModel.payload["search_prompt"].as_string()
+    chat_title = QueueJobModel.payload["chat_title"].as_string()
+    title = func.coalesce(func.max(case((message.is_not(None), chat_title))), func.max(chat_title))
     updated = func.max(QueueJobModel.created_at)
+    run_chats = select(CampaignModel.source_inputs["search_chat_id"].as_string()).where(
+        CampaignModel.product_id == product.id,
+        CampaignModel.source_inputs["search_chat_id"].as_string().is_not(None),
+    )
     rows = session.execute(search_chat_jobs(product.id).with_only_columns(chat_id, title, updated)
-                           .group_by(chat_id).order_by(updated.desc(), chat_id)).all()
+                           .group_by(chat_id).having((func.count(message) > 0) | chat_id.in_(run_chats))
+                           .order_by(updated.desc(), chat_id)).all()
     return [SearchChatSummary(id=id, title=label, updated_at=at) for id, label, at in rows]
 
 

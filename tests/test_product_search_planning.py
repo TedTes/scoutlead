@@ -234,6 +234,25 @@ def test_product_search_chat_clarifies_scope_and_keeps_history_separate(monkeypa
         def generate(*, task, context, prompt, response_model, **_):
             assert task == "product_search_chat"
             calls.append(context)
+            if prompt.startswith("Open the conversation"):
+                assert context["product"] == {
+                    "name": "Dispatch tools", "description": "Scheduling for independent installers",
+                    "link": "https://example.com/dispatch",
+                }
+                assert context["website_excerpt"] == "Scheduling product"
+                if context["product_preferences"].get("location") == "Calgary":
+                    return response_model(
+                        message="Independent installers in Calgary could benefit from scheduling tools.",
+                        proposal=search_planning.BuyerSearchProposal(
+                            target="Independent installers", category="Installers", geography="Calgary",
+                            queries=[search_planning.ProposedQuery(
+                                provider_id="google_places", query="independent installers in {geography}",
+                            )],
+                        ),
+                    )
+                return response_model(
+                    message="Independent installers could benefit from easier scheduling. What city should I search?",
+                )
             if prompt == "What other businesses might be a fit?":
                 return response_model(message="Independent repair shops could be a fit.")
             return response_model(
@@ -317,3 +336,32 @@ def test_product_search_chat_clarifies_scope_and_keeps_history_separate(monkeypa
         assert list_search_chats(session, other) == []
         with pytest.raises(NotFoundError):
             read_search_chat(session, other, "first", registry)
+
+        save_search_chat_preferences(session, product, SearchChatPreferences())
+        opening = search_planning.enqueue_chat_message(session, product, "starter", "opening", None)
+        assert search_planning.enqueue_chat_message(session, product, "starter", "opening", None).id == opening.id
+        assert read_search_chat(session, product, "starter", registry).plan.status == "pending"
+        answer(opening.id)
+        starter = read_search_chat(session, product, "starter", registry)
+        intro, = starter.turns
+        assert intro.message is None and "Independent installers" in intro.reply
+        assert starter.plan.status == "clarifying"
+        assert starter.runs == [] and calls[-1]["conversation"] == []
+        assert "starter" not in [item.id for item in list_search_chats(session, product)]
+
+        reply = search_planning.enqueue_chat_message(session, product, "starter", "city", "Calgary")
+        answer(reply.id)
+        assert calls[-1]["conversation"] == [{"user": None, "assistant": intro.reply}]
+        assert read_search_chat(session, product, "starter", registry).plan.geography == "Calgary"
+        assert list_search_chats(session, product)[0].title == "Calgary"
+
+        save_search_chat_preferences(session, product, SearchChatPreferences(location="Calgary"))
+        opening = search_planning.enqueue_chat_message(session, product, "run-starter", "opening", None)
+        answer(opening.id)
+        assert read_search_chat(session, product, "run-starter", registry).plan.status == "ready"
+        assert "run-starter" not in [item.id for item in list_search_chats(session, product)]
+        starter_run = start_prepared_search(
+            session, product, RunPreparedSearch(version_id=opening.id, request_id="run-opening"), registry,
+        )
+        assert "run-starter" in [item.id for item in list_search_chats(session, product)]
+        assert read_search_chat(session, product, "run-starter", registry).runs[0].id == starter_run.id

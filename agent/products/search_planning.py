@@ -135,7 +135,7 @@ def search_chat_jobs(product_id: str, chat_id: str | None = None):
 
 
 def enqueue_chat_message(
-    session: Session, product: ProductModel, chat_id: str, request_id: str, message: str,
+    session: Session, product: ProductModel, chat_id: str, request_id: str, message: str | None,
 ) -> QueueJobModel:
     session.refresh(product, with_for_update=True)
     if product.archived_at:
@@ -147,13 +147,21 @@ def enqueue_chat_message(
     latest = session.scalar(jobs.order_by(QueueJobModel.created_at.desc(), QueueJobModel.id.desc()).limit(1))
     if latest is not None and latest.status in {JobStatus.QUEUED.value, JobStatus.RUNNING.value}:
         raise ConflictError("Wait for ScoutLead to reply before sending another message.")
+    if message is None and latest is not None and (
+        latest.payload.get("search_prompt") is not None or latest.payload.get("assistant_reply") is not None
+    ):
+        raise ConflictError("This search chat has already started.")
     inputs = _product_inputs(product)
+    if latest is not None and latest.payload.get("search_prompt") is not None:
+        title = latest.payload["chat_title"]
+    else:
+        title = " ".join((message or f"Find leads for {product.product_name}").split())[:100]
     return QueueRepository(session).enqueue(
         JobType.PRODUCT_SEARCH_PLAN,
         {
             "product_id": product.id, "inputs": inputs, "input_fingerprint": _fingerprint(inputs),
             "search_chat_id": chat_id, "chat_request_id": request_id, "search_prompt": message,
-            "chat_title": latest.payload["chat_title"] if latest else " ".join(message.split())[:100],
+            "chat_title": title,
         },
         parent_run_id=product.id,
         max_attempts=2,
@@ -268,6 +276,7 @@ def _generate_chat_reply(
     memory = (product.source_evidence or {}).get("search_chat_preferences", {})
     reference = session.scalar(search_plan_jobs(product).where(
         QueueJobModel.payload["search_prompt"].as_string().is_(None),
+        QueueJobModel.payload["search_chat_id"].as_string().is_(None),
         QueueJobModel.status == JobStatus.COMPLETED.value,
     ).limit(1))
     research = reference.payload.get("research") if reference else None
@@ -277,8 +286,17 @@ def _generate_chat_reply(
     messages = [
         {"user": turn.payload["search_prompt"], "assistant": turn.payload.get("assistant_reply")}
         for turn in reversed(history)
+        if turn.payload["search_prompt"] is not None or turn.payload.get("assistant_reply")
     ]
     message = job.payload["search_prompt"]
+    prompt = message if message is not None else (
+        "Open the conversation using the product's name, description and link in the supplied context. "
+        "Briefly recommend a specific audience that would benefit and why, based on the available product details. "
+        "If the product details aren't enough to recommend an audience, ask what the product helps customers do. "
+        "If a meaningful next choice is missing, ask for it after the recommendation. "
+        "If the available information is enough to run a well-scoped search, include a proposal for review. "
+        "No user message has been sent yet."
+    )
     session.rollback()
     if not research and website_text is None and inputs["link"]:
         website_text = _public_page_text(inputs["link"]) or ""
@@ -305,7 +323,7 @@ def _generate_chat_reply(
             "substitute a generic proxy for a buying signal. "
             "ScoutLead only starts a search when the user presses Run."
         ),
-        prompt=message,
+        prompt=prompt,
         response_model=SearchChatReply,
         context={
             "product": inputs, "website_excerpt": website_text or None, "buyer_research": research,
