@@ -76,6 +76,10 @@ class SearchScopeEdit(BaseModel):
     cities: list[str] | None = Field(default=None, max_length=5)
 
 
+class BuyerSearchCriterion(SearchIntentCriterion):
+    requirement_quote: str | None = Field(default=None, max_length=350)
+
+
 class BuyerSearchProposal(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -87,7 +91,7 @@ class BuyerSearchProposal(BaseModel):
     result_limit: int = Field(default=25, ge=1, le=100)
     audience_options: list[Annotated[str, Field(min_length=3, max_length=240)]] = Field(default_factory=list, max_length=3)
     queries: list[ProposedQuery] = Field(default_factory=list, max_length=8)
-    criteria: list[SearchIntentCriterion] = Field(default_factory=list, max_length=12)
+    criteria: list[BuyerSearchCriterion] = Field(default_factory=list, max_length=12)
     scope_offers: list[SearchScopeOffer] = Field(default_factory=list, max_length=4)
     scope_audiences: list[SearchScopeAudience] = Field(default_factory=list, max_length=4)
     scope_rating: SearchScopeRating | None = None
@@ -179,6 +183,20 @@ def scope_audiences(
 
 def _scope_choice_id(label: str) -> str:
     return _fingerprint({"label": " ".join(label.casefold().split())})[:16]
+
+
+def _starter_criteria(proposal: BuyerSearchProposal, description: str | None) -> list[BuyerSearchCriterion]:
+    text = " ".join((description or "").casefold().split())
+    criteria = []
+    for criterion in proposal.criteria:
+        quote = " ".join((criterion.requirement_quote or "").casefold().split())
+        grounded = bool(quote and quote in text and
+                        set(re.findall(r"\d+", criterion.description)) <= set(re.findall(r"\d+", quote)))
+        if grounded and criterion.mode != SearchCriterionMode.ALTERNATIVE:
+            criteria.append(criterion)
+        elif criterion.mode != SearchCriterionMode.EXCLUDED and compile_fact_predicate(criterion) is not None:
+            criteria.append(criterion.model_copy(update={"mode": SearchCriterionMode.ALTERNATIVE}))
+    return criteria
 
 
 def _refined_scope(
@@ -318,7 +336,7 @@ def enqueue_chat_message(
         preferences = (product.source_evidence or {}).get("search_chat_preferences", {})
         payload["starter_location"] = preferences.get("location")
         payload["starter_scope"] = preferences.get("scope")
-        key = _fingerprint({"version": 4, "product": inputs})
+        key = _fingerprint({"version": 5, "product": inputs})
         source = session.scalar(search_chat_jobs(product.id).where(
             QueueJobModel.payload["starter_key"].as_string() == key,
             QueueJobModel.status.in_([JobStatus.QUEUED.value, JobStatus.RUNNING.value]) |
@@ -476,6 +494,9 @@ def _generate_chat_reply(
         "Pick one narrow buyer category with the strongest support in the product details. If it is useful to choose "
         "who to search, return up to four scope_audiences ordered by fit. Attach a query only when a suitable "
         "source is available. Keep relevant buyer choices with empty queries if discovery is unavailable. "
+        "For business listings, suggest searchable types of businesses rather than roles at those businesses. "
+        "Put trade and geography choices in scope_audiences and the market picker rather than repeating "
+        "them as evidence requirements. If a needed choice cannot be inferred, ask for it in scope_questions. "
         "When the product has distinct offers that imply different observable buying signals, return scope_offers "
         "with the product's own offer labels and one positive verifiable condition per label (mode=alternative). "
         "Keep those offer conditions in scope_offers without repeating them in criteria. "
@@ -487,8 +508,12 @@ def _generate_chat_reply(
         "for all important missing inputs together. Use audience or offer for a short text field if choices cannot "
         "be inferred, and market for a location picker, with scope_market_kind=region for provinces or states "
         "or city for cities. Use context when the product description itself is too sparse to infer buyers. "
-        "Prefer structured audience options to asking the user to type a trade. Keep required evidence whose source "
-        "is missing in criteria with attribute_key=null, so that limitation is visible. "
+        "Prefer structured audience options to asking the user to type a trade. Include a condition with no supported "
+        "fact only if the supplied product description explicitly states it as a prerequisite for the intended buyers. "
+        "A discovery source may find candidates even when it cannot verify an optional buyer hypothesis. "
+        "Use attribute_key=null when no supported fact applies. For any explicit prerequisite quote the exact wording "
+        "in requirement_quote. Mark other verifiable suggestions as alternative criteria. Treat illustrative "
+        "trades, company sizes, usage levels, and internal workflows as hypotheses unless explicitly required. "
         "Use one plain sentence for message. Skip greetings, headings, Markdown, and recaps of the product."
     )
     session.rollback()
@@ -551,6 +576,7 @@ def _generate_chat_reply(
         proposal.geography = None
         proposal.geography_assumed = False
         proposal.result_limit = 25
+        proposal.criteria = _starter_criteria(proposal, inputs["description"])
         if not proposal.scope_questions:
             values["assistant_reply"] = f"Suggested audience: {proposal.target}"
         values["proposal"] = proposal.model_dump(mode="json")

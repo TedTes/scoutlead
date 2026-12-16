@@ -30,6 +30,7 @@ export function PreparedProductSearchScreen({
   const [scopeInput, setScopeInput] = useState<SearchScopeSelection>();
   const [scopeAnswers, setScopeAnswers] = useState<SearchScopeAnswers>({});
   const [criteria, setCriteria] = useState<string[]>();
+  const [requirementInput, setRequirementInput] = useState<{ version: string | null; released: string[] }>();
   const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -111,7 +112,7 @@ export function PreparedProductSearchScreen({
     return () => { active = false; };
   }, [viewingRunId, runId, runStatus, matched, territoryApi, refreshWorkspaceOverview]);
 
-  const decisions = plan?.criteria.filter(({ verifiable, effect }) => verifiable && effect !== "alternative") ?? [];
+  const decisions = plan?.criteria.filter(({ verifiable }) => verifiable) ?? [];
   const savedSettings = plan?.latest_run?.version_id && plan.latest_run.version_id === plan.version_id
     ? plan.latest_run : undefined;
   const planScope = plan?.scope;
@@ -131,10 +132,16 @@ export function PreparedProductSearchScreen({
       ? null : planScope.rating,
   };
   const scopeValue = draftScope && (scope?.rating ? draftScope : { ...draftScope, rating: null, rating_direction: null });
-  const selected = criteria ?? savedSettings?.enforced_criteria ?? decisions.map(({ id }) => id);
+  const selected = criteria ?? savedSettings?.enforced_criteria ??
+    decisions.filter(({ effect }) => effect !== "alternative").map(({ id }) => id);
   const numberOfLeads = savedSettings?.result_limit ?? plan?.result_limit ?? 25;
   const needsLocation = Boolean((scope?.requires_market ?? plan?.requires_geography) || plan?.geography_assumed);
-  const ready = plan?.status === "ready";
+  const requirements = plan?.unavailable_requirements ?? [];
+  const releasedRequirements = requirementInput && requirementInput.version === plan?.version_id
+    ? requirementInput.released : savedSettings?.released_requirements ?? [];
+  const ready = plan !== undefined && (plan.status === "ready" ||
+    (plan.can_run_with_scope_changes === true && requirements.length > 0 &&
+      requirements.every(({ id }) => releasedRequirements.includes(id))));
   const waiting = lastTurn?.status === "pending" || plan?.status === "pending";
   const opening = !chatId && !reviewedRunId && !error;
   const canSend = !busy && !waiting && !opening;
@@ -239,6 +246,7 @@ export function PreparedProductSearchScreen({
         geography: geography.trim() || undefined,
         result_limit: searchLimit,
         enforced_criteria: selected,
+        released_requirements: releasedRequirements,
         scope: scopeValue,
       });
       submitId.current = undefined;
@@ -313,13 +321,6 @@ export function PreparedProductSearchScreen({
         <div className="audience-compact-section audience-product-draft">
           {scope ? <h2 className="audience-plan-target">Search scope</h2> :
             plan?.target ? <p className="audience-plan-target">{plan.target}</p> : null}
-          {plan?.unavailable_filters?.length ? <div className="search-scope-unverified" role="status">
-            <strong>The connected sources can’t verify these requirements</strong>
-            <ul>{plan.unavailable_filters.map((requirement, index) => <li key={index}>{requirement}</li>)}</ul>
-            {!collectingDetails ? <p>Refine the requirements in chat to continue.</p> : null}
-          </div> : plan?.status === "blocked" ? (
-            <p className="audience-row-status" role="status">The connected sources can’t run this search.</p>
-          ) : null}
           {plan?.sources.length ? <p className="audience-row-status">
             {[geography || plan.geography, ...plan.sources].filter(Boolean).join(" · ")}
           </p> : null}
@@ -328,6 +329,27 @@ export function PreparedProductSearchScreen({
             onChange={(next) => { changedInput(); setScopeInput(next); }}
             onGeography={(next) => { changedInput(); setGeography(next); }}
             onAnswer={(field, next) => setScopeAnswers((current) => ({ ...current, [field]: next }))} /> : null}
+          {!collectingDetails && requirements.length ? <fieldset className="audience-plan-criteria search-scope-unverified">
+            <legend>Which evidence is required?</legend>
+            {requirements.map((requirement) => <label key={requirement.id}>
+              <input type="checkbox" checked={!releasedRequirements.includes(requirement.id)} disabled={running}
+                onChange={(event) => {
+                  changedInput();
+                  setRequirementInput({
+                    version: plan?.version_id ?? null,
+                    released: event.target.checked ? releasedRequirements.filter((id) => id !== requirement.id)
+                      : [...releasedRequirements, requirement.id],
+                  });
+                }} />
+              <span>{requirement.excluded ? "Exclude · " : ""}{requirement.label}
+                <small>Needs evidence · {requirement.evidence_needed}</small>
+              </span>
+            </label>)}
+            {plan?.can_run_with_scope_changes ? <p>Clear any requirement you’re willing to relax for this search.</p> : null}
+          </fieldset> : null}
+          {!collectingDetails && plan?.status === "blocked" && !plan.can_run_with_scope_changes ? (
+            <p className="audience-row-status" role="status">The connected sources can’t run this search.</p>
+          ) : null}
           {ready && !hasAudienceSource ? <p className="audience-row-status">
             Choose an audience with a connected source to run this search.
           </p> : null}

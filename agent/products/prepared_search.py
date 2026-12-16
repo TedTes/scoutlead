@@ -47,6 +47,13 @@ class PreparedCriterionRead(BaseModel):
     verifiable: bool
 
 
+class UnavailableRequirementRead(BaseModel):
+    id: str
+    label: str
+    evidence_needed: str
+    excluded: bool = False
+
+
 class SearchScopeChoiceRead(BaseModel):
     id: str
     label: str
@@ -85,6 +92,7 @@ class PreparedRunRead(BaseModel):
     geography: str | None = None
     result_limit: int | None = None
     enforced_criteria: list[str] = Field(default_factory=list)
+    released_requirements: list[str] = Field(default_factory=list)
     scope: SearchScopeSelection | None = None
     progress: PreparedSearchProgress | None = None
     resume_at: str | None = None
@@ -106,6 +114,8 @@ class PreparedSearchRead(BaseModel):
     google_requests_month: int | None = None
     provider_costs: list[str] = Field(default_factory=list)
     unavailable_filters: list[str] = Field(default_factory=list)
+    unavailable_requirements: list[UnavailableRequirementRead] = Field(default_factory=list)
+    can_run_with_scope_changes: bool = False
     criteria: list[PreparedCriterionRead] = Field(default_factory=list)
     scope: SearchScopeRead | None = None
     latest_run: PreparedRunRead | None = None
@@ -126,6 +136,7 @@ class RunPreparedSearch(BaseModel):
     geography: str | None = Field(default=None, min_length=1, max_length=120)
     result_limit: int = Field(default=25, ge=1, le=100)
     enforced_criteria: list[str] = Field(default_factory=list, max_length=12)
+    released_requirements: list[str] = Field(default_factory=list, max_length=12)
     scope: SearchScopeSelection | None = None
 
 
@@ -136,10 +147,15 @@ def _criteria(proposal: BuyerSearchProposal):
         yield str(index + 1), criterion, compile_fact_predicate(criterion)
 
 
-def _unavailable_filters(proposal: BuyerSearchProposal, prompt: str | None, *, scoped: bool) -> list[str]:
+def _unavailable_requirements(
+    proposal: BuyerSearchProposal, prompt: str | None, *, scoped: bool,
+) -> list[UnavailableRequirementRead]:
     if not prompt and not scoped:
         return []
-    return [criterion.description for _, criterion, predicate in _criteria(proposal)
+    return [UnavailableRequirementRead(
+                id=key, label=criterion.description, evidence_needed=criterion.evidence_requirement,
+                excluded=criterion.mode == SearchCriterionMode.EXCLUDED,
+            ) for key, criterion, predicate in _criteria(proposal)
             if predicate is None and criterion.mode != SearchCriterionMode.ALTERNATIVE]
 
 
@@ -325,7 +341,8 @@ def read_prepared_search(
     )
     queries = list({query.provider_id: query for query in queries}.values())
     scope = _scope_read(latest, proposal, queries, registry)
-    unavailable = _unavailable_filters(proposal, prompt, scoped=scope is not None)
+    requirements = _unavailable_requirements(proposal, prompt, scoped=scope is not None)
+    unavailable = []
     if proposal.scope_offers and not scope_offers(proposal):
         unavailable.extend(offer.condition.description for offer in proposal.scope_offers)
     geography = usable_geography(proposal.geography, queries)
@@ -344,7 +361,8 @@ def read_prepared_search(
         not queries or any(_needs_text_answer(question, proposal, registry) for question in scope.questions)
     ))
     return PreparedSearchRead(
-        status="clarifying" if clarification or needs_details else "ready" if queries and not unavailable else "blocked",
+        status="clarifying" if clarification or needs_details else
+        "ready" if queries and not unavailable and not requirements else "blocked",
         version_id=latest.id, target=proposal.target,
         prompt=prompt or proposal.target,
         geography=geography, requires_geography=needs_geography(queries, registry) and not geography,
@@ -352,7 +370,9 @@ def read_prepared_search(
         result_limit=proposal.result_limit, audience_options=proposal.audience_options,
         sources=[provider.label for query in queries if (provider := registry.provider(query.provider_id))],
         google_requests_today=google_today, google_requests_month=google_month, provider_costs=costs,
-        unavailable_filters=unavailable,
+        unavailable_filters=[requirement.label for requirement in requirements] + unavailable,
+        unavailable_requirements=requirements,
+        can_run_with_scope_changes=bool(queries and not clarification and not needs_details and not unavailable and requirements),
         criteria=[PreparedCriterionRead(id=key, label=criterion.description, effect=criterion.mode,
                                       evidence_needed=criterion.evidence_requirement, verifiable=predicate is not None)
                   for key, criterion, predicate in _criteria(proposal)],
@@ -368,6 +388,7 @@ def _read_run(session: Session, run: CampaignModel) -> PreparedRunRead:
     report.geography = (inputs.get("search_intent") or {}).get("location") or None
     report.result_limit = run.max_leads
     report.enforced_criteria = [item["id"] for item in inputs.get("buyer_criteria", []) if item.get("required")]
+    report.released_requirements = inputs.get("released_requirements", [])
     if inputs.get("search_scope") is not None:
         report.scope = SearchScopeSelection.model_validate(inputs["search_scope"])
     if progress := inputs.get("buyer_progress"):
@@ -428,8 +449,16 @@ def start_prepared_search(
     scoped = _is_scoped(version, proposal)
     if any(_needs_text_answer(question, proposal, registry) for question in proposal.scope_questions):
         raise ValidationError("Complete the missing search details before running.")
-    if _unavailable_filters(proposal, version.payload.get("search_prompt"), scoped=scoped):
-        raise ValidationError("Revise the search prompt to remove filters the connected sources cannot verify.")
+    unavailable = {
+        requirement.id for requirement in _unavailable_requirements(
+            proposal, version.payload.get("search_prompt"), scoped=scoped,
+        )
+    }
+    released = set(request.released_requirements)
+    if released - unavailable:
+        raise ValidationError("An unavailable requirement has changed. Review the current search scope.")
+    if unavailable - released:
+        raise ValidationError("The connected sources cannot verify all selected requirements.")
     proposed_queries = discovery_queries(proposal, registry)
     audiences = scope_audiences(proposal, registry)
     offers = scope_offers(proposal)
@@ -461,8 +490,7 @@ def start_prepared_search(
 
     criteria = list(_criteria(proposal))
     selected = set(request.enforced_criteria)
-    enforceable = {key for key, criterion, predicate in criteria
-                   if predicate is not None and criterion.mode != SearchCriterionMode.ALTERNATIVE}
+    enforceable = {key for key, _, predicate in criteria if predicate is not None}
     if selected - enforceable:
         raise ValidationError("A required criterion cannot be verified with the available evidence.")
     all_of: list[FactPredicate] = []
@@ -511,7 +539,7 @@ def start_prepared_search(
     findings = [{"id": key, "label": criterion.description, "evidence_needed": criterion.evidence_requirement,
                  "effect": criterion.mode.value, "required": key in selected,
                  "predicate": predicate.as_dict() if predicate is not None else None}
-                for key, criterion, predicate in criteria]
+                for key, criterion, predicate in criteria if key not in released]
     findings.extend({
         "id": f"offer-{index}", "label": offer.condition.description,
         "evidence_needed": offer.condition.evidence_requirement, "effect": "alternative", "required": False,
@@ -533,6 +561,7 @@ def start_prepared_search(
             "buyer_search_prompt": version.payload.get("search_prompt") or proposal.target,
             "buyer_progress": {"stage": "queued", "found": 0, "checked": 0, "matched": 0},
             "search_intent": intent.model_dump(mode="json"),
+            "released_requirements": sorted(released),
             **({"search_scope": scope.model_dump(mode="json")} if scope else {}),
             "discovery_tasks": [task.model_dump(mode="json") for task in tasks],
             "search_contract_hash": search_contract_hash(intent, contract),

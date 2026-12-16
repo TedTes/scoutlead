@@ -553,7 +553,9 @@ def test_partial_product_scope_keeps_audience_choices_and_source_limitations_in_
     )
     with Session(engine, expire_on_commit=False) as session:
         product = ProductService(session, workspace_id="workspace:clarifications").create(
-            BasicProductCreate(product_name="Tender assistant", product_description="Helps suppliers prepare public bids"),
+            BasicProductCreate(product_name="Tender assistant", product_description=(
+                "Helps suppliers prepare public bids. Only target suppliers that have bid on a public contract."
+            )),
         )
         queue = QueueRepository(session)
         queue.complete(queue.claim_next().id)
@@ -578,7 +580,14 @@ def test_partial_product_scope_keeps_audience_choices_and_source_limitations_in_
                     "criteria": [{
                         "id": "bids", "description": "Has bid on a public contract", "mode": "required",
                         "evidence_requirement": "A public bid submission record",
-                    }],
+                        "requirement_quote": "Only target suppliers that have bid on a public contract.",
+                    }] + ([
+                        {"id": "guess", "description": "Submits 2+ bids annually", "mode": "required",
+                         "requirement_quote": "Only target suppliers that have bid on a public contract."},
+                        {"id": "tools", "description": "Uses spreadsheets for bids", "mode": "required"},
+                        {"id": "suggestion", "description": "At least 20 Google reviews", "mode": "required",
+                         "attribute_key": "google_review_count", "operator": "greater_than_or_equal", "value": 20},
+                    ] if first_turn else []),
                 },
             })
 
@@ -593,6 +602,9 @@ def test_partial_product_scope_keeps_audience_choices_and_source_limitations_in_
         assert [choice.label for choice in plan.scope.audiences] == ["Training providers", "Snow removal"]
         assert not any(choice.has_source for choice in plan.scope.audiences)
         assert plan.unavailable_filters == ["Has bid on a public contract"]
+        assert [(criterion.label, criterion.effect.value) for criterion in plan.criteria] == [
+            ("Has bid on a public contract", "required"), ("At least 20 Google reviews", "alternative"),
+        ]
 
         selection = plan.scope.selection.model_copy(update={"audience_ids": [plan.scope.audiences[1].id]})
         context = search_scope_context(session, product, opening.id, selection, registry, chat_id="starter")
@@ -626,6 +638,56 @@ def test_partial_product_scope_keeps_audience_choices_and_source_limitations_in_
         assert direct.plan.unavailable_filters == plan.unavailable_filters
         assert direct.turns[-1].reply == "Search scope updated."
         assert direct.runs == []
+
+
+def test_user_can_relax_unverifiable_requirement_before_searching_available_sources():
+    engine = create_engine("sqlite:///:memory:")
+    create_database(engine)
+    registry = SourceProviderRegistry.configured(
+        google_places_configured=True, search_configured=False, openstreetmap_enabled=False,
+    )
+    with Session(engine, expire_on_commit=False) as session:
+        product = ProductService(session, workspace_id="workspace:evidence-controls").create(
+            BasicProductCreate(product_name="Bid assistant"),
+        )
+        queue = QueueRepository(session)
+        queue.complete(queue.claim_next().id)
+        turn = search_planning.enqueue_chat_message(
+            session, product, "chat", "ask", "Find plumbers in Regina who have bid on a public contract.",
+        )
+        job = queue.claim_next()
+        job.payload = {**job.payload, "assistant_reply": "Search scope prepared.", "proposal": {
+            "target": "Plumbers", "category": "Plumbers", "geography": "Regina, Saskatchewan, Canada",
+            "queries": [{"provider_id": "google_places", "query": "plumbers in {geography}"}],
+            "criteria": [
+                {"id": "bid", "description": "Has bid on a public contract", "mode": "required",
+                 "evidence_requirement": "A public bid submission record"},
+                {"id": "rating", "description": "At least four stars", "mode": "alternative",
+                 "attribute_key": "google_rating", "operator": "greater_than_or_equal", "value": 4},
+            ],
+        }}
+        queue.complete(job.id)
+        plan = read_search_chat(session, product, "chat", registry).plan
+        assert plan.status == "blocked" and plan.can_run_with_scope_changes
+        required, = plan.unavailable_requirements
+        assert required.evidence_needed == "A public bid submission record"
+        request = RunPreparedSearch(version_id=turn.id, request_id="run", enforced_criteria=["2"])
+        with pytest.raises(ValidationError, match="cannot verify"):
+            start_prepared_search(session, product, request, registry)
+        with pytest.raises(ValidationError, match="requirement has changed"):
+            start_prepared_search(
+                session, product, request.model_copy(update={"released_requirements": ["2"]}), registry,
+            )
+        assert queue.claim_next() is None
+        run = start_prepared_search(
+            session, product, request.model_copy(update={"released_requirements": [required.id]}), registry,
+        )
+        assert run.released_requirements == [required.id]
+        stored = session.get(CampaignModel, run.id).source_inputs
+        assert [criterion["label"] for criterion in stored["buyer_criteria"]] == ["At least four stars"]
+        assert stored["business_index_contract"]["search_contract"]["all_of"] == [
+            {"key": "google_rating", "operator": "greater_than_or_equal", "value": 4},
+        ]
 
 
 def test_saved_question_only_opener_can_accept_details_from_the_scope_card():

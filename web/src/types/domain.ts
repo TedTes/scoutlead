@@ -142,6 +142,8 @@ export type PreparedProductSearch = {
   google_requests_month?: number | null;
   provider_costs?: string[];
   unavailable_filters?: string[];
+  unavailable_requirements?: Array<{ id: string; label: string; evidence_needed: string; excluded: boolean }>;
+  can_run_with_scope_changes?: boolean;
   criteria: PreparedCriterion[];
   scope?: SearchScope | null;
   latest_run: PreparedProductRun | null;
@@ -152,6 +154,7 @@ export type PreparedProductRun = Pick<DiscoveryRun, "id" | "status"> & {
   geography?: string | null;
   result_limit?: number | null;
   enforced_criteria?: string[];
+  released_requirements?: string[];
   scope?: SearchScopeSelection | null;
   progress?: { stage?: string; found?: number; checked?: number; matched?: number; already_seen?: number; unverified?: number };
   resume_at?: string | null;
@@ -164,6 +167,7 @@ export type RunPreparedSearchInput = {
   geography?: string;
   result_limit: number;
   enforced_criteria: string[];
+  released_requirements?: string[];
   scope?: SearchScopeSelection;
 };
 
