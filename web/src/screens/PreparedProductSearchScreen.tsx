@@ -155,7 +155,7 @@ export function PreparedProductSearchScreen({
 
   const changedInput = () => { submitId.current = undefined; setDefaultSaved(false); };
 
-  const send = async (text = draft) => {
+  const send = async (text = draft, confirmScope = false) => {
     const message = text.trim();
     if (!message || !canSend || submitting.current) return;
     submitting.current = true;
@@ -170,7 +170,8 @@ export function PreparedProductSearchScreen({
     try {
       const response = await territoryApi.sendSearchChatMessage(selectedProductId, id, messageRequest.current.id, message,
         plan?.version_id && scopeValue && validRating
-          ? { version_id: plan.version_id, scope: scopeValue, geography: geography.trim() || undefined }
+          ? { version_id: plan.version_id, scope: scopeValue, geography: geography.trim() || undefined,
+              confirm_scope: confirmScope || undefined }
           : undefined);
       setChat(response);
       setPlan(response.plan);
@@ -312,10 +313,12 @@ export function PreparedProductSearchScreen({
         <div className="audience-compact-section audience-product-draft">
           {scope ? <h2 className="audience-plan-target">Search scope</h2> :
             plan?.target ? <p className="audience-plan-target">{plan.target}</p> : null}
-          {plan?.status === "blocked" || plan?.unavailable_filters?.length ? (
-            <p className="audience-row-status">{plan?.unavailable_filters?.length
-              ? `The connected sources can’t verify ${plan.unavailable_filters.slice(0, 2).join(" or ")}. Refine the search to continue.`
-              : "The connected sources can’t run this search."}</p>
+          {plan?.unavailable_filters?.length ? <div className="search-scope-unverified" role="status">
+            <strong>The connected sources can’t verify these requirements</strong>
+            <ul>{plan.unavailable_filters.map((requirement, index) => <li key={index}>{requirement}</li>)}</ul>
+            {!collectingDetails ? <p>Refine the requirements in chat to continue.</p> : null}
+          </div> : plan?.status === "blocked" ? (
+            <p className="audience-row-status" role="status">The connected sources can’t run this search.</p>
           ) : null}
           {plan?.sources.length ? <p className="audience-row-status">
             {[geography || plan.geography, ...plan.sources].filter(Boolean).join(" · ")}
@@ -361,7 +364,7 @@ export function PreparedProductSearchScreen({
           </> : null}
         </div>
 
-        <footer className="audience-compact-footer">
+        {running || ready || collectingDetails || runStatus === "failed" ? <footer className="audience-compact-footer">
         <div className="audience-footer-source" aria-live="polite">
           {running ? <>
             <strong>{progress?.stage === "checking" ? "Checking businesses" :
@@ -384,7 +387,7 @@ export function PreparedProductSearchScreen({
               const answers = answerFields.flatMap(({ question, field }) => field === "market" ? [] :
                 [`${question} ${scopeAnswers[field]?.trim() ?? ""}`]);
               if (hasMarket) answers.push(geography.trim() ? `Search market: ${geography.trim()}` : "Use the selected markets.");
-              void send(answers.join("\n") || "Use the selected search scope.");
+              void send(answers.join("\n") || "Use the selected search scope.", !answerFields.length);
             }}>
             Update search scope <ArrowRight size={15} />
           </button> : null}
@@ -400,7 +403,7 @@ export function PreparedProductSearchScreen({
             </button>
           </> : null}
         </div></div>
-        </footer>
+        </footer> : null}
       </div> : null}
 
       {(chat?.runs.length ?? 0) > 1 ? <label className="field search-chat-run-history">
@@ -456,7 +459,7 @@ export function PreparedProductSearchScreen({
           if (!message && turn.status === "failed" && turn.id !== lastTurn?.id) return null;
           return <div className="search-chat-turn" key={turn.id}>
             {message ? <p className="search-chat-user">{message}</p> : null}
-            {turn.reply && !((showStarter || collectingDetails) && turn.id === lastTurn?.id)
+            {turn.reply && !((showStarter || collectingDetails || plan?.status === "blocked") && turn.id === lastTurn?.id)
               ? <p className="search-chat-reply">{turn.reply}</p> : null}
             {turn.status === "failed" ? <p className="audience-row-error">
               <span role="alert">{turn.error ?? "ScoutLead couldn’t reply."}</span>{" "}

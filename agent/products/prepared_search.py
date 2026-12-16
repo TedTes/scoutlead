@@ -252,6 +252,9 @@ def _validate_scope(
         "offers": [offers[key].label for key in dict.fromkeys(scope.offer_ids)],
         "audiences": [audience.label for audience in selected_audiences],
         "markets": [city["label"] for city in _selected_cities(scope)],
+        "needs_text_answers": any(
+            _needs_text_answer(question, proposal, registry) for question in proposal.scope_questions
+        ),
     }
 
 

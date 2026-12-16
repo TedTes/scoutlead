@@ -304,7 +304,9 @@ export class ApiClient {
   }
 
   sendSearchChatMessage(productId: string, chatId: string, requestId: string, message?: string,
-    search?: { version_id: string; scope: import("../types/domain").SearchScopeSelection; geography?: string }) {
+    search?: {
+      version_id: string; scope: import("../types/domain").SearchScopeSelection; geography?: string; confirm_scope?: boolean;
+    }) {
     return this.request<import("../types/domain").SearchChat>(`/products/${productId}/search-chats/${chatId}/messages`, {
       method: "POST", body: { request_id: requestId, message, ...search },
     });

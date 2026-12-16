@@ -172,6 +172,8 @@ def add_product_search_chat_message(
     product = _service(session, services, auth).get(product_id)
     registry = source_provider_registry(services)
     selected_scope = None
+    if request.confirm_scope and request.scope is None:
+        raise ValidationError("Choose a search scope before confirming it.")
     if request.scope is not None:
         if request.version_id is None or request.message is None:
             raise ValidationError("Open a search plan before changing its scope.")
@@ -183,6 +185,7 @@ def add_product_search_chat_message(
     enqueue_chat_message(
         session, product, str(chat_id), str(request.request_id), request.message, selected_scope=selected_scope,
         expected_version_id=request.version_id if selected_scope is not None else None,
+        confirm_scope=request.confirm_scope,
     )
     return read_search_chat(session, product, str(chat_id), registry, services.google_places_budget)
 

@@ -254,6 +254,7 @@ def search_plan_content(session: Session, job: QueueJobModel) -> QueueJobModel:
 def enqueue_chat_message(
     session: Session, product: ProductModel, chat_id: str, request_id: str, message: str | None,
     *, selected_scope: dict | None = None, expected_version_id: str | None = None,
+    confirm_scope: bool = False,
 ) -> QueueJobModel:
     session.refresh(product, with_for_update=True)
     if product.archived_at:
@@ -286,12 +287,38 @@ def enqueue_chat_message(
     }
     if selected_scope is not None:
         payload["selected_scope"] = selected_scope
+    confirmed = False
+    if confirm_scope and selected_scope is not None and not selected_scope["needs_text_answers"] and content is not None:
+        proposal_data = content.payload.get("proposal") or content.payload.get("draft_proposal")
+        if proposal_data is not None:
+            proposal = BuyerSearchProposal.model_validate(proposal_data)
+            selection = SearchScopeSelection.model_validate(selected_scope["selection"])
+            markets = selected_scope["markets"]
+            if markets:
+                proposal.geography = markets[0] if not selection.city_ids else None
+                proposal.geography_assumed = False
+                proposal.country_code = selection.country_code or proposal.country_code
+            answered = {
+                field for field, choices in (
+                    ("market", markets), ("offer", selected_scope["offers"]), ("audience", selected_scope["audiences"]),
+                ) if choices
+            }
+            proposal.scope_questions = [question for question in proposal.scope_questions if question.field not in answered]
+            payload.update(
+                proposal=proposal.model_dump(mode="json"),
+                starter_scope=selection.model_dump(mode="json"),
+                assistant_reply="Search scope updated.",
+            )
+            if "chat_website_text" in content.payload:
+                payload["chat_website_text"] = content.payload["chat_website_text"]
+                payload["chat_website_url"] = content.payload.get("chat_website_url")
+            confirmed = True
     source = None
     if message is None:
         preferences = (product.source_evidence or {}).get("search_chat_preferences", {})
         payload["starter_location"] = preferences.get("location")
         payload["starter_scope"] = preferences.get("scope")
-        key = _fingerprint({"version": 3, "product": inputs})
+        key = _fingerprint({"version": 4, "product": inputs})
         source = session.scalar(search_chat_jobs(product.id).where(
             QueueJobModel.payload["starter_key"].as_string() == key,
             QueueJobModel.status.in_([JobStatus.QUEUED.value, JobStatus.RUNNING.value]) |
@@ -305,7 +332,7 @@ def enqueue_chat_message(
     job = QueueRepository(session).enqueue(
         JobType.PRODUCT_SEARCH_PLAN, payload, parent_run_id=product.id, max_attempts=2, commit=False,
     )
-    if source is not None:
+    if source is not None or confirmed:
         job.status = JobStatus.COMPLETED.value
         job.completed_at = utcnow()
     session.commit()
@@ -487,6 +514,9 @@ def _generate_chat_reply(
             "If you have enough information, give a short summary and a structured proposal for review. "
             "Use {geography} in any location-specific provider query. Use only available providers and "
             "supported fact keys. On user turns only mark conditions required or excluded when the user asked for them. "
+            "Only make a buyer criterion mandatory when the product explicitly requires it or the user requested it. "
+            "Treat inferred activity levels, budgets, and internal tools or workflows as optional hypotheses. "
+            "Never infer a numeric threshold for a required condition. "
             "Use the selected search scope as confirmed input. Preserve its choices unless the user changes them. "
             "Return relevant scope choices in the revised proposal. For an explicit choice change, populate scope_edit "
             "with the final selected labels from the proposal. For a confirmed city edit, give the full final list of "
@@ -497,7 +527,7 @@ def _generate_chat_reply(
             "source can verify them, using attribute_key=null and explaining the limitation. Never "
             "substitute a generic proxy for a buying signal. "
             "Keep chat replies to one or two plain sentences. Leave filter and source details to the search card. "
-            "ScoutLead only starts a search when the user presses Run."
+            "The search status comes from ScoutLead. Never tell the user that discovery has started or is running."
         ),
         prompt=prompt,
         response_model=SearchChatStarter if opening else SearchChatReply,
@@ -534,6 +564,7 @@ def _generate_chat_reply(
             values["draft_proposal"] = reply.proposal.model_dump(mode="json")
         else:
             values["proposal"] = reply.proposal.model_dump(mode="json")
+            values["assistant_reply"] = "Search scope updated."
             if selected_scope is not None:
                 snapshot, edited_cities = _refined_scope(
                     selected_scope["selection"], reply.scope_edit, reply.proposal, registry,

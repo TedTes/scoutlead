@@ -20521,6 +20521,10 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .search-scope-chip input { accent-color: var(--af-accent); margin: 0; }
 .search-scope-market { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); }
 .search-scope-rating { max-width: 160px; }
+.search-scope-unverified { color: var(--af-text-muted); font-size: 12px; }
+.search-scope-unverified strong { color: var(--af-text); }
+.search-scope-unverified ul { margin: 6px 0; padding-inline-start: 18px; }
+.search-scope-unverified p { margin: 0; }
 
 .new-leads-banner {
   align-items: center;

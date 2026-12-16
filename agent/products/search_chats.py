@@ -23,6 +23,7 @@ class SearchChatMessageCreate(BaseModel):
     version_id: str | None = Field(default=None, min_length=1, max_length=64)
     scope: SearchScopeSelection | None = None
     geography: str | None = Field(default=None, min_length=1, max_length=120)
+    confirm_scope: bool = False
 
 
 class SearchChatPreferences(BaseModel):

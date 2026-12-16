@@ -562,7 +562,7 @@ def test_partial_product_scope_keeps_audience_choices_and_source_limitations_in_
         def generate(*, response_model, context, **_):
             first_turn = context["selected_scope"] is None
             return response_model.model_validate({
-                "message": "Which province and trades should we search?" if first_turn else "Scope updated.",
+                "message": "Which province and trades should we search?" if first_turn else "Starting the search.",
                 "proposal": {
                     "target": "Suppliers that bid on public contracts",
                     "country_code": "CA",
@@ -603,11 +603,29 @@ def test_partial_product_scope_keeps_audience_choices_and_source_limitations_in_
         )
         search_planning.generate_search_plan(session, ai, queue.claim_next(), registry)
         queue.complete(reply.id)
-        refined = read_search_chat(session, product, "starter", registry).plan
+        refined_chat = read_search_chat(session, product, "starter", registry)
+        refined = refined_chat.plan
         assert refined.status == "blocked" and refined.geography == "Ontario, Canada"
+        assert refined_chat.turns[-1].reply == "Search scope updated."
         assert refined.scope.selection.audience_ids == selection.audience_ids
         with pytest.raises(ValidationError, match="cannot verify"):
             start_prepared_search(session, product, RunPreparedSearch(version_id=reply.id, request_id="run"), registry)
+
+        cached = search_planning.enqueue_chat_message(session, product, "direct", "open", None)
+        confirmed = search_planning.enqueue_chat_message(
+            session, product, "direct", "confirm", "Search market: Saskatchewan, Canada",
+            selected_scope={**context, "markets": ["Saskatchewan, Canada"]}, expected_version_id=cached.id,
+            confirm_scope=True,
+        )
+        assert queue.claim_next() is None
+        direct = read_search_chat(session, product, "direct", registry)
+        assert direct.plan.version_id == confirmed.id and direct.plan.status == "blocked"
+        assert direct.plan.geography == "Saskatchewan, Canada"
+        assert direct.plan.scope.selection.audience_ids == selection.audience_ids
+        assert direct.plan.scope.questions == []
+        assert direct.plan.unavailable_filters == plan.unavailable_filters
+        assert direct.turns[-1].reply == "Search scope updated."
+        assert direct.runs == []
 
 
 def test_saved_question_only_opener_can_accept_details_from_the_scope_card():
