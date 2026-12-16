@@ -17,7 +17,10 @@ from job_queue.repository import QueueRepository
 from job_queue.schemas import JobStatus, JobType
 from products.discovery_policy import validate_google_places_query
 from products.schemas import ProductRead
-from products.search_planning import BuyerSearchProposal, ProposedQuery, plan_sources, search_plan_jobs
+from products.search_planning import (
+    BuyerSearchProposal, ProposedQuery, discovery_queries, needs_geography, search_chat_jobs, search_plan_jobs,
+    usable_geography,
+)
 from shared.errors import ValidationError
 from source_providers.catalog import GOOGLE_PLACES_PROVIDER_ID, OPENSTREETMAP_PROVIDER_ID
 from source_providers.registry import SourceProviderRegistry
@@ -65,7 +68,7 @@ class PreparedRunRead(BaseModel):
 
 
 class PreparedSearchRead(BaseModel):
-    status: Literal["not_requested", "pending", "failed", "ready", "blocked"]
+    status: Literal["not_requested", "pending", "failed", "ready", "blocked", "clarifying"]
     version_id: str | None = None
     prompt: str | None = None
     target: str | None = None
@@ -114,39 +117,10 @@ def _unavailable_filters(proposal: BuyerSearchProposal, prompt: str | None) -> l
             if predicate is None and criterion.mode != SearchCriterionMode.ALTERNATIVE]
 
 
-def _queries(proposal: BuyerSearchProposal, registry: SourceProviderRegistry) -> list[ProposedQuery]:
-    available = {provider.id for provider in plan_sources(registry)}
-    # Keep the first proposed query per provider to bound calls for one search.
-    queries: dict[str, ProposedQuery] = {}
-    for query in proposal.queries:
-        terms = query.query.replace("{geography}", "").strip()
-        if query.provider_id in available and len(terms) >= 3 and not re.search(r"https?://|[{}]", terms, re.I):
-            queries.setdefault(query.provider_id, query)
-    return list(queries.values())
-
-
-def _needs_geography(queries: list[ProposedQuery], registry: SourceProviderRegistry) -> bool:
-    for query in queries:
-        if "{geography}" in query.query or query.provider_id in {GOOGLE_PLACES_PROVIDER_ID, OPENSTREETMAP_PROVIDER_ID}:
-            return True
-        config = registry.config(query.provider_id)
-        templates = str(config.get("input_template") or "") + str(config.get("search_url_template") or "")
-        if re.search(r"\{\s*(city|region|location|country)(?:_slug)?\s*\}", templates):
-            return True
-    return False
-
-
-def _usable_geography(value: str | None, queries: list[ProposedQuery]) -> str | None:
-    if (value or "").strip().casefold() in {"canada", "ca", "us", "usa", "united states", "north america"} and any(
-        query.provider_id in {GOOGLE_PLACES_PROVIDER_ID, OPENSTREETMAP_PROVIDER_ID} for query in queries
-    ):
-        return None
-    return value
-
-
 def read_prepared_search(
     session: Session, product: ProductModel, registry: SourceProviderRegistry,
-    *, version_id: str | None = None, run_id: str | None = None, google_budget: GooglePlacesRequestBudget | None = None,
+    *, version_id: str | None = None, run_id: str | None = None, chat_id: str | None = None,
+    google_budget: GooglePlacesRequestBudget | None = None,
 ) -> PreparedSearchRead:
     runs = select(CampaignModel).where(
         CampaignModel.product_id == product.id,
@@ -154,11 +128,17 @@ def read_prepared_search(
     )
     if run_id:
         runs = runs.where(CampaignModel.id == run_id)
+    if chat_id:
+        runs = runs.where(CampaignModel.source_inputs["search_chat_id"].as_string() == chat_id)
     run = session.scalar(runs.order_by(CampaignModel.created_at.desc()).limit(1))
     latest_run = _read_run(session, run) if run is not None else None
     if run_id and latest_run is not None:
         version_id = latest_run.version_id
     jobs = search_plan_jobs(product)
+    if chat_id:
+        jobs = jobs.where(QueueJobModel.payload["search_chat_id"].as_string() == chat_id)
+    elif not version_id:
+        jobs = jobs.where(QueueJobModel.payload["search_chat_id"].as_string().is_(None))
     if version_id:
         jobs = jobs.where(QueueJobModel.id == version_id)
     latest = session.scalar(jobs.limit(1))
@@ -166,15 +146,17 @@ def read_prepared_search(
         prompt = (run.source_inputs or {}).get("buyer_search_prompt") if run_id and run is not None else None
         return PreparedSearchRead(status="not_requested", prompt=prompt, latest_run=latest_run)
     prompt = latest.payload.get("search_prompt")
+    if latest.status == JobStatus.COMPLETED.value and "proposal" not in latest.payload and latest.payload.get("assistant_reply"):
+        return PreparedSearchRead(status="clarifying", version_id=latest.id, prompt=prompt, latest_run=latest_run)
     if latest.status != JobStatus.COMPLETED.value or "proposal" not in latest.payload:
         return PreparedSearchRead(
             status="pending" if latest.status in {JobStatus.QUEUED.value, JobStatus.RUNNING.value} else "failed",
             version_id=latest.id, prompt=prompt, latest_run=latest_run,
         )
     proposal = BuyerSearchProposal.model_validate(latest.payload["proposal"])
-    queries = _queries(proposal, registry)
+    queries = discovery_queries(proposal, registry)
     unavailable = _unavailable_filters(proposal, prompt)
-    geography = _usable_geography(proposal.geography, queries)
+    geography = usable_geography(proposal.geography, queries)
     google_today, google_month = (None, None)
     if (google_budget and (latest_run is None or latest_run.status != CampaignStatus.EXPANDING)
             and any(query.provider_id == GOOGLE_PLACES_PROVIDER_ID for query in queries)):
@@ -189,7 +171,7 @@ def read_prepared_search(
     return PreparedSearchRead(
         status="ready" if queries and not unavailable else "blocked", version_id=latest.id, target=proposal.target,
         prompt=prompt or proposal.target,
-        geography=geography, requires_geography=_needs_geography(queries, registry) and not geography,
+        geography=geography, requires_geography=needs_geography(queries, registry) and not geography,
         geography_assumed=bool(geography and proposal.geography_assumed),
         result_limit=proposal.result_limit, audience_options=proposal.audience_options,
         sources=[provider.label for query in queries if (provider := registry.provider(query.provider_id))],
@@ -255,17 +237,24 @@ def start_prepared_search(
     ))
     if version is None or "proposal" not in version.payload:
         raise ValidationError("This search plan is unavailable.")
+    chat_id = version.payload.get("search_chat_id")
+    if chat_id:
+        latest = session.scalar(search_chat_jobs(product.id, chat_id).order_by(
+            QueueJobModel.created_at.desc(), QueueJobModel.id.desc(),
+        ).limit(1))
+        if latest is None or latest.id != version.id:
+            raise ValidationError("Review the latest chat reply before running this search.")
     proposal = BuyerSearchProposal.model_validate(version.payload["proposal"])
     if _unavailable_filters(proposal, version.payload.get("search_prompt")):
         raise ValidationError("Revise the search prompt to remove filters the connected sources cannot verify.")
-    proposed_queries = _queries(proposal, registry)
+    proposed_queries = discovery_queries(proposal, registry)
     if not proposed_queries:
         raise ValidationError("The proposed sources are unavailable.")
     if proposal.geography_assumed and not request.geography:
         raise ValidationError("Confirm the suggested location before running.")
-    geography = request.geography or _usable_geography(proposal.geography, proposed_queries)
-    geography = _usable_geography(geography, proposed_queries) or ""
-    if not geography and _needs_geography(proposed_queries, registry):
+    geography = request.geography or usable_geography(proposal.geography, proposed_queries)
+    geography = usable_geography(geography, proposed_queries) or ""
+    if not geography and needs_geography(proposed_queries, registry):
         raise ValidationError("Choose a city or region for this search.")
 
     criteria = list(_criteria(proposal))
@@ -293,6 +282,7 @@ def start_prepared_search(
         product_id=product.id, name=proposal.target[:230], source_input=intent.search_query,
         source_inputs={
             "buyer_plan_version": version.id, "buyer_search_request": request.request_id,
+            **({"search_chat_id": chat_id} if chat_id else {}),
             "buyer_search_prompt": version.payload.get("search_prompt") or proposal.target,
             "buyer_progress": {"stage": "queued", "found": 0, "checked": 0, "matched": 0},
             "search_intent": intent.model_dump(mode="json"),

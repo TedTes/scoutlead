@@ -20423,6 +20423,76 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .audience-search-review > li { border-top: 1px solid var(--af-border); padding: 10px 0; }
 .audience-search-review p { color: var(--af-text-muted); margin: 3px 0 0; }
 
+.content:has(> .search-chat-screen) { display: flex; padding-bottom: 16px; }
+.search-chat-screen {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  padding-bottom: 0;
+}
+.search-chat {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+.search-chat-empty {
+  align-items: center;
+  display: grid;
+  flex: 1;
+  justify-items: center;
+  text-align: center;
+}
+.search-chat-empty h1 { font-size: clamp(18px, 2.5vw, 25px); margin: 0; }
+.search-chat-history,
+.search-chat-turn { display: grid; gap: 12px; min-width: 0; }
+.search-chat-history { margin-top: auto; }
+.search-chat-user,
+.search-chat-reply {
+  border-radius: var(--af-radius);
+  margin: 0;
+  max-width: 90%;
+  overflow-wrap: anywhere;
+  padding: 10px 14px;
+  white-space: pre-wrap;
+}
+.search-chat-user { background: var(--green-bg); justify-self: end; }
+.search-chat-reply {
+  background: var(--panel);
+  border: 1px solid var(--af-border);
+  justify-self: start;
+}
+.search-chat-history [role="status"] { align-items: center; display: flex; gap: 6px; }
+.search-chat-composer {
+  align-items: end;
+  background: var(--panel);
+  border: 1px solid var(--af-border-strong);
+  border-radius: var(--af-radius);
+  bottom: 0;
+  box-shadow: var(--af-shadow-card);
+  display: flex;
+  gap: 8px;
+  padding: 8px;
+  position: sticky;
+}
+.search-chat-composer:focus-within { border-color: var(--af-accent); }
+.search-chat-composer textarea {
+  background: transparent;
+  border: 0;
+  color: var(--af-text);
+  flex: 1;
+  font: inherit;
+  min-width: 0;
+  outline: none;
+  padding: 6px;
+  resize: vertical;
+}
+.search-chat-composer > button { flex: 0 0 36px; height: 36px; min-width: 0; padding: 0; }
+.search-chat-run-history { align-self: start; max-width: 100%; }
+.search-chat-run-history select { max-width: 100%; }
+
 .new-leads-banner {
   align-items: center;
   display: flex;

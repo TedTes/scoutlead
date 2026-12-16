@@ -1,7 +1,7 @@
-import { ArrowRight, LoaderCircle } from "lucide-react";
+import { ArrowRight, ArrowUp, LoaderCircle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useAppData } from "../state/app-data";
-import type { DiscoveryResult, LeadUpdateInput, PreparedProductSearch } from "../types/domain";
+import type { DiscoveryResult, LeadUpdateInput, PreparedProductSearch, SearchChat } from "../types/domain";
 
 const DISMISSAL_REASONS = ["Wrong business type", "Outside my market", "Weak buying signal"];
 
@@ -9,13 +9,23 @@ function runInProgress(status?: string) {
   return status === "expanding" || status === "discovering";
 }
 
-export function PreparedProductSearchScreen({ onOpenLeads, savedRunId }: { onOpenLeads?: () => void; savedRunId?: string }) {
-  const { selectedProductId, territoryApi, refreshDiscoveryRuns, refreshWorkspaceOverview } = useAppData();
+export function PreparedProductSearchScreen({
+  onOpenLeads, savedRunId, savedChatId, onSearchChatChange,
+}: {
+  onOpenLeads?: () => void;
+  savedRunId?: string;
+  savedChatId?: string;
+  onSearchChatChange?: () => void;
+}) {
+  const { selectedProductId, selectedProduct, territoryApi, refreshDiscoveryRuns, refreshWorkspaceOverview } = useAppData();
   const [plan, setPlan] = useState<PreparedProductSearch>();
-  const [versionId, setVersionId] = useState<string>();
-  const [draft, setDraft] = useState<string>();
-  const [locationInput, setGeography] = useState<string>();
+  const [chat, setChat] = useState<SearchChat>();
+  const [chatId, setChatId] = useState(savedChatId);
   const [reviewedRunId, setReviewedRunId] = useState(savedRunId);
+  const [viewingRunId, setViewingRunId] = useState<string>();
+  const [draft, setDraft] = useState("");
+  const [pendingMessage, setPendingMessage] = useState("");
+  const [locationInput, setGeography] = useState<string>();
   const [limit, setLimit] = useState<string>();
   const [criteria, setCriteria] = useState<string[]>();
   const [reload, setReload] = useState(0);
@@ -23,33 +33,42 @@ export function PreparedProductSearchScreen({ onOpenLeads, savedRunId }: { onOpe
   const [error, setError] = useState("");
   const [results, setResults] = useState<DiscoveryResult[]>([]);
   const [reviewing, setReviewing] = useState("");
+  const [savingDefault, setSavingDefault] = useState(false);
   const submitId = useRef<string>();
   const submitting = useRef(false);
+  const newChatId = useRef<string>();
+  const messageRequest = useRef<{ text: string; id: string }>();
+  const chatEnd = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!selectedProductId) return;
+    if (!selectedProductId || (!chatId && !reviewedRunId)) return;
     let active = true;
     let timer: number | undefined;
     const read = async () => {
       try {
-        let response = await territoryApi.getPreparedProductSearch(selectedProductId, versionId, reviewedRunId);
+        const conversation = chatId ? await territoryApi.getSearchChat(selectedProductId, chatId) : undefined;
+        const response = conversation?.plan ??
+          await territoryApi.getPreparedProductSearch(selectedProductId, undefined, reviewedRunId);
         if (!active) return;
-        if (response.status === "not_requested" && !versionId && !reviewedRunId) {
-          response = await territoryApi.prepareProductSearch(selectedProductId);
-        }
-        if (!active) return;
+        if (conversation) setChat(conversation);
         setPlan(response);
-        if (response.prompt) setDraft((current) => current ?? response.prompt ?? "");
-        if (response.status === "pending" || runInProgress(response.latest_run?.status)) {
+        const turns = conversation?.turns ?? [];
+        if (turns[turns.length - 1]?.status === "pending" || response.status === "pending" ||
+            runInProgress(response.latest_run?.status)) {
           timer = window.setTimeout(() => void read(), 2500);
         }
       } catch {
-        if (active) setError("Couldn’t load the search plan.");
+        if (active) setError("Couldn’t load this search chat.");
       }
     };
     void read();
     return () => { active = false; window.clearTimeout(timer); };
-  }, [reload, reviewedRunId, selectedProductId, territoryApi, versionId]);
+  }, [chatId, reload, reviewedRunId, selectedProductId, territoryApi]);
+
+  const lastTurn = chat?.turns[chat.turns.length - 1];
+  useEffect(() => {
+    if (lastTurn?.id || pendingMessage) chatEnd.current?.scrollIntoView({ block: "nearest" });
+  }, [lastTurn?.id, lastTurn?.status, pendingMessage]);
 
   const runId = plan?.latest_run?.id;
   const runStatus = plan?.latest_run?.status;
@@ -58,18 +77,17 @@ export function PreparedProductSearchScreen({ onOpenLeads, savedRunId }: { onOpe
   const running = runInProgress(runStatus);
 
   useEffect(() => {
-    if (!runId || !(matched || runStatus === "completed")) return;
+    const id = viewingRunId ?? runId;
+    if (!id || (!viewingRunId && !(matched || runStatus === "completed"))) return;
     let active = true;
-    void territoryApi.getResults(runId).then(
+    void territoryApi.getResults(id).then(
       (leads) => { if (active) setResults(leads.slice(0, 10)); },
-      () => {},
+      () => { if (active) setError("Couldn’t load the leads for this search."); },
     );
-    if (runStatus === "completed") void refreshWorkspaceOverview().catch(() => {});
+    if (!viewingRunId && runStatus === "completed") void refreshWorkspaceOverview().catch(() => {});
     return () => { active = false; };
-  }, [runId, runStatus, matched, territoryApi, refreshWorkspaceOverview]);
+  }, [viewingRunId, runId, runStatus, matched, territoryApi, refreshWorkspaceOverview]);
 
-  const prompt = draft ?? "";
-  const dirty = prompt.trim() !== (plan?.prompt ?? "");
   const decisions = plan?.criteria.filter(({ verifiable, effect }) => verifiable && effect !== "alternative") ?? [];
   const savedSettings = plan?.latest_run?.version_id && plan.latest_run.version_id === plan.version_id
     ? plan.latest_run : undefined;
@@ -78,55 +96,63 @@ export function PreparedProductSearchScreen({ onOpenLeads, savedRunId }: { onOpe
   const resultLimit = limit ?? String(savedSettings?.result_limit ?? plan?.result_limit ?? 25);
   const numberOfLeads = Number(resultLimit);
   const needsLocation = Boolean(plan?.requires_geography || plan?.geography_assumed);
-  const ready = plan?.status === "ready" && !dirty;
-  const canPrepare = prompt.trim().length >= 3 && !busy && !running &&
-    (dirty || plan?.status === "failed" || plan?.status === "not_requested");
+  const ready = plan?.status === "ready";
+  const waiting = lastTurn?.status === "pending" || plan?.status === "pending";
+  const canSend = Boolean(draft.trim()) && !busy && !waiting;
   const canRun = ready && !busy && !running && (!needsLocation || Boolean(geography.trim())) &&
     Number.isInteger(numberOfLeads) && numberOfLeads >= 1 && numberOfLeads <= 100;
 
   const changedInput = () => { submitId.current = undefined; };
 
-  const prepare = async (text: string) => {
-    if (text.trim().length < 3 || submitting.current || running) return;
+  const send = async () => {
+    if (!canSend || submitting.current) return;
+    const message = draft.trim();
     submitting.current = true;
     setBusy(true);
     setError("");
+    setPendingMessage(message);
+    newChatId.current ??= crypto.randomUUID();
+    const id = chatId ?? newChatId.current;
+    if (messageRequest.current?.text !== message) {
+      messageRequest.current = { text: message, id: crypto.randomUUID() };
+    }
     try {
-      const previousVersionId = plan?.status === "ready" ? plan.version_id ?? undefined : undefined;
-      const response = await territoryApi.prepareProductSearch(selectedProductId, text.trim(), previousVersionId);
-      setPlan(response);
-      setVersionId(response.version_id ?? undefined);
+      const response = await territoryApi.sendSearchChatMessage(selectedProductId, id, messageRequest.current.id, message);
+      setChat(response);
+      setPlan(response.plan);
+      setChatId(response.id);
       setReviewedRunId(undefined);
-      setDraft(text.trim());
-      setGeography("");
-      setLimit(undefined);
-      setCriteria(undefined);
-      changedInput();
+      setViewingRunId(undefined);
+      setLocationAndFilters();
+      setDraft("");
+      messageRequest.current = undefined;
       setReload((value) => value + 1);
-    } catch {
-      setError("Couldn’t prepare this search. Try again.");
+      onSearchChatChange?.();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Couldn’t send the message.");
     } finally {
+      setPendingMessage("");
       submitting.current = false;
       setBusy(false);
     }
   };
 
-  const retry = async () => {
-    if ((dirty || plan?.status === "failed") && prompt.trim().length >= 3 && !running) {
-      await prepare(prompt);
-      return;
-    }
-    setError("");
-    setVersionId(undefined);
-    setReload((value) => value + 1);
-    if (plan?.status === "failed") {
-      try {
-        const response = await territoryApi.prepareProductSearch(selectedProductId);
-        setPlan(response);
-        setVersionId(response.version_id ?? undefined);
-      } catch {
-        setError("Couldn’t prepare this search. Try again.");
-      }
+  function setLocationAndFilters() {
+    setGeography(undefined);
+    setLimit(undefined);
+    setCriteria(undefined);
+    changedInput();
+  }
+
+  const rememberLocation = async (location: string | null) => {
+    setSavingDefault(true);
+    try {
+      const saved = await territoryApi.saveSearchChatLocation(selectedProductId, location);
+      setChat((current) => current ? { ...current, default_location: saved.location } : current);
+    } catch {
+      setError("Couldn’t save the product’s location preference.");
+    } finally {
+      setSavingDefault(false);
     }
   };
 
@@ -147,6 +173,7 @@ export function PreparedProductSearchScreen({ onOpenLeads, savedRunId }: { onOpe
       submitId.current = undefined;
       setResults([]);
       setReviewedRunId(created.id);
+      setViewingRunId(undefined);
       setPlan((current) => current && { ...current, latest_run: created });
       setReload((value) => value + 1);
       void refreshDiscoveryRuns().catch(() => {});
@@ -184,45 +211,30 @@ export function PreparedProductSearchScreen({ onOpenLeads, savedRunId }: { onOpe
         : `Checked ${progress?.checked} businesses and found no new matches. Try relaxing a filter or widening the search.`;
   const refinement = plan?.latest_run?.refinement;
 
-  return <section className="audience-setup-screen audience-compact-screen">
-    <form className="audience-compact-form audience-product-search" onSubmit={(event) => {
-      event.preventDefault();
-      if (canPrepare) void prepare(prompt);
-      else void run();
-    }}>
-      <div className="audience-compact-card">
+  const confirmedLocation = geography || (plan?.geography_assumed ? "" : plan?.geography) || "";
+  const showPlan = ready || running || plan?.status === "blocked";
+
+  return <section className="audience-setup-screen audience-compact-screen search-chat-screen">
+    <div className="audience-compact-form audience-product-search search-chat">
+      {!chatId && !reviewedRunId && !pendingMessage ? <div className="search-chat-empty">
+        <h1>Find leads{selectedProduct ? ` for ${selectedProduct.product_name}` : ""}</h1>
+      </div> : null}
+      {error ? <div className="audience-criteria-retry">
+        <p className="audience-row-error" role="alert">{error}</p>
+        {chatId || reviewedRunId ? <button type="button" className="secondary" onClick={() => {
+          setError("");
+          setReload((value) => value + 1);
+        }}>Refresh chat</button> : null}
+      </div> : null}
+      {showPlan ? <div className="audience-compact-card">
         <div className="audience-compact-section audience-product-draft">
-          <label className="field">
-            <span>Who are you looking for?</span>
-            <textarea value={prompt} maxLength={1500} rows={2} disabled={busy || running}
-              placeholder="Describe the businesses you want to find"
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || !canPrepare) return;
-                event.preventDefault();
-                void prepare(prompt);
-              }} />
-          </label>
-          {error ? <div className="audience-criteria-retry">
-            <p className="audience-row-error" role="alert">{error}</p>
-            <button type="button" className="secondary" onClick={() => void retry()}>Try again</button>
-          </div> : null}
-          {!error && (!plan || plan.status === "pending" || busy) ? (
-            <p className="audience-row-status" role="status">
-              <LoaderCircle className="sl-spin" size={14} /> Preparing search…
-            </p>
-          ) : null}
-          {plan?.status === "failed" && !error ? <div className="audience-criteria-retry">
-            <p className="audience-row-error">The search couldn’t be prepared.</p>
-            <button type="button" className="secondary" disabled={busy} onClick={() => void retry()}>Try again</button>
-          </div> : null}
-          {!dirty && plan?.status === "blocked" ? (
+          {plan?.status === "blocked" ? (
             <p className="audience-row-status">{plan.unavailable_filters?.length
-              ? `The connected sources can’t verify ${plan.unavailable_filters.slice(0, 2).join(" or ")}. Refine the prompt to continue.`
-              : "The connected sources can’t run this search. Try changing the prompt."}</p>
+              ? `The connected sources can’t verify ${plan.unavailable_filters.slice(0, 2).join(" or ")}. Refine the search to continue.`
+              : "The connected sources can’t run this search."}</p>
           ) : null}
           {ready ? <>
-            {plan.target && plan.target !== prompt ? <p className="audience-plan-target">{plan.target}</p> : null}
+            {plan.target ? <p className="audience-plan-target">{plan.target}</p> : null}
             {plan.sources.length ? <p className="audience-row-status">
               {[geography || plan.geography, ...plan.sources].filter(Boolean).join(" · ")}
             </p> : null}
@@ -245,6 +257,12 @@ export function PreparedProductSearchScreen({ onOpenLeads, savedRunId }: { onOpe
                     onChange={(event) => { changedInput(); setLimit(event.target.value); }} />
                 </label>
               </div>
+              {chatId && confirmedLocation && confirmedLocation !== chat?.default_location ? (
+                <button type="button" className="secondary" disabled={savingDefault || running}
+                  onClick={() => void rememberLocation(confirmedLocation)}>Remember {confirmedLocation} for this product</button>
+              ) : null}
+              {chatId && chat?.default_location ? <button type="button" className="secondary" disabled={savingDefault || running}
+                onClick={() => void rememberLocation(null)}>Clear saved location</button> : null}
               {decisions.length ? <fieldset className="audience-plan-criteria">
                 <legend>Filters to apply</legend>
                 {decisions.map(({ id, effect, label }) => <label key={id}>
@@ -265,9 +283,8 @@ export function PreparedProductSearchScreen({ onOpenLeads, savedRunId }: { onOpe
             </details> : null}
           </> : null}
         </div>
-      </div>
 
-      <footer className="audience-compact-footer">
+        <footer className="audience-compact-footer">
         <div className="audience-footer-source" aria-live="polite">
           {running ? <>
             <strong>{progress?.stage === "checking" ? "Checking businesses" :
@@ -283,23 +300,33 @@ export function PreparedProductSearchScreen({ onOpenLeads, savedRunId }: { onOpe
           {runStatus === "failed" ? <span>The search couldn’t finish. You can try again.</span> : null}
         </div>
         <div className="audience-footer-submit"><div>
-          {dirty || plan?.status === "not_requested" ? <button type="submit" className="runbtn audience-create-button" disabled={!canPrepare}>
-            Review search <ArrowRight size={15} />
-          </button> : <>
+          {ready ? <>
             {(plan?.audience_options?.length ?? 0) > 0 && numberOfLeads > 5 ? (
               <button type="button" className="secondary" disabled={!canRun}
                 onClick={() => { changedInput(); void run(5); }}>Run sample · up to 5</button>
             ) : null}
-            <button type="submit" className="runbtn audience-create-button" disabled={!canRun}>
+            <button type="button" className="runbtn audience-create-button" disabled={!canRun} onClick={() => void run()}>
               Run <ArrowRight size={15} />
             </button>
-          </>}
+          </> : null}
         </div></div>
-      </footer>
+        </footer>
+      </div> : null}
 
-      {zeroResults || results.length || refinement ? <div className="audience-compact-card">
+      {(chat?.runs.length ?? 0) > 1 ? <label className="field search-chat-run-history">
+        <span>Search runs</span>
+        <select value={viewingRunId ?? ""} onChange={(event) => {
+          setResults([]);
+          setViewingRunId(event.target.value || undefined);
+        }}>
+          <option value="">Latest run</option>
+          {chat?.runs.filter(({ id }) => id !== runId).map((run) =>
+            <option key={run.id} value={run.id}>{run.name} · {new Date(run.created_at).toLocaleString()}</option>)}
+        </select>
+      </label> : null}
+      {(!viewingRunId && zeroResults) || results.length || (!viewingRunId && refinement) ? <div className="audience-compact-card">
         <div className="audience-compact-section audience-product-draft">
-          {zeroResults ? <p role="status">{emptyMessage}</p> : null}
+          {!viewingRunId && zeroResults ? <p role="status">{emptyMessage}</p> : null}
           {results.length ? <>
             <header className="audience-search-review-header">
               <h2>Review leads</h2>
@@ -329,10 +356,38 @@ export function PreparedProductSearchScreen({ onOpenLeads, savedRunId }: { onOpe
               })}
             </ul>
           </> : null}
-          {refinement ? <button type="button" className="secondary" disabled={running}
-            onClick={() => setDraft(`${prompt}\n${refinement}`)}>{refinement}</button> : null}
+          {!viewingRunId && refinement ? <button type="button" className="secondary" disabled={running}
+            onClick={() => setDraft(refinement)}>{refinement}</button> : null}
         </div>
       </div> : null}
-    </form>
+      <div className="search-chat-history" aria-label="Search conversation" aria-live="polite">
+        {chat?.turns.map((turn) => <div className="search-chat-turn" key={turn.id}>
+          <p className="search-chat-user">{turn.message}</p>
+          {turn.reply ? <p className="search-chat-reply">{turn.reply}</p> : null}
+          {turn.status === "failed" ? <p className="audience-row-error">
+            ScoutLead couldn’t reply. <button type="button" className="secondary"
+              onClick={() => setDraft(turn.message)}>Use this message again</button>
+          </p> : null}
+        </div>)}
+        {pendingMessage ? <p className="search-chat-user">{pendingMessage}</p> : null}
+        {waiting || pendingMessage || ((chatId || reviewedRunId) && !plan && !error) ? (
+          <p className="audience-row-status" role="status">
+            <LoaderCircle className="sl-spin" size={14} /> Preparing a reply…
+          </p>
+        ) : null}
+        <div ref={chatEnd} />
+      </div>
+      <form className="search-chat-composer" onSubmit={(event) => { event.preventDefault(); void send(); }}>
+        <textarea value={draft} rows={2} maxLength={1500} aria-label="Message ScoutLead"
+          placeholder={chat ? "Refine this search or ask for a recommendation" : "Describe the customers you want to find"}
+          onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+            event.preventDefault();
+            void send();
+          }} />
+        <button type="submit" className="runbtn" disabled={!canSend} aria-label="Send message"><ArrowUp size={17} /></button>
+      </form>
+    </div>
   </section>;
 }

@@ -295,6 +295,26 @@ export class ApiClient {
     return this.request<import("../types/domain").PreparedProductSearch>(`/products/${productId}/search-plan${query}`);
   }
 
+  getSearchChats(productId: string) {
+    return this.request<import("../types/domain").SearchChatSummary[]>(`/products/${productId}/search-chats`);
+  }
+
+  getSearchChat(productId: string, chatId: string) {
+    return this.request<import("../types/domain").SearchChat>(`/products/${productId}/search-chats/${chatId}`);
+  }
+
+  sendSearchChatMessage(productId: string, chatId: string, requestId: string, message: string) {
+    return this.request<import("../types/domain").SearchChat>(`/products/${productId}/search-chats/${chatId}/messages`, {
+      method: "POST", body: { request_id: requestId, message },
+    });
+  }
+
+  saveSearchChatLocation(productId: string, location: string | null) {
+    return this.request<{ location: string | null }>(`/products/${productId}/search-chat-preferences`, {
+      method: "PUT", body: { location },
+    });
+  }
+
   previewProductWebsite(sourceUrl: string) {
     return this.request<{ product_name: string; product_description: string }>("/products/website-preview", {
       method: "POST", body: { source_url: sourceUrl },

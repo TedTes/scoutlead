@@ -1,4 +1,5 @@
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response, status
 from pydantic import BaseModel, HttpUrl
@@ -9,7 +10,11 @@ from products.lead_workflow import LeadMatchAttribute, rule_catalog
 from products.prepared_search import (
     PrepareSearchPrompt, PreparedRunRead, PreparedSearchRead, RunPreparedSearch, read_prepared_search, start_prepared_search,
 )
-from products.search_planning import enqueue_search_plan
+from products.search_chats import (
+    SearchChatMessageCreate, SearchChatPreferences, SearchChatRead, SearchChatSummary,
+    list_search_chats, read_search_chat, save_search_chat_preferences,
+)
+from products.search_planning import enqueue_chat_message, enqueue_search_plan
 from products.schemas import (
     BasicProductCreate,
     ProductCreate,
@@ -138,6 +143,43 @@ def get_search_plan(
         session, product, source_provider_registry(services),
         version_id=version_id, run_id=run_id, google_budget=services.google_places_budget,
     )
+
+
+@router.get("/{product_id}/search-chats", response_model=list[SearchChatSummary])
+def product_search_chats(
+    product_id: str, session: DbSession, services: Annotated[AppServices, Depends(get_services)], auth: CurrentAuth,
+):
+    return list_search_chats(session, _service(session, services, auth).get(product_id))
+
+
+@router.get("/{product_id}/search-chats/{chat_id}", response_model=SearchChatRead)
+def get_product_search_chat(
+    product_id: str, chat_id: UUID, session: DbSession,
+    services: Annotated[AppServices, Depends(get_services)], auth: CurrentAuth,
+):
+    product = _service(session, services, auth).get(product_id)
+    return read_search_chat(session, product, str(chat_id), source_provider_registry(services),
+                            services.google_places_budget)
+
+
+@router.post("/{product_id}/search-chats/{chat_id}/messages", response_model=SearchChatRead,
+             status_code=status.HTTP_202_ACCEPTED)
+def add_product_search_chat_message(
+    product_id: str, chat_id: UUID, request: SearchChatMessageCreate, session: DbSession,
+    services: Annotated[AppServices, Depends(get_services)], auth: CurrentAuth,
+):
+    product = _service(session, services, auth).get(product_id)
+    enqueue_chat_message(session, product, str(chat_id), str(request.request_id), request.message)
+    return read_search_chat(session, product, str(chat_id), source_provider_registry(services),
+                            services.google_places_budget)
+
+
+@router.put("/{product_id}/search-chat-preferences", response_model=SearchChatPreferences)
+def update_product_search_chat_preferences(
+    product_id: str, request: SearchChatPreferences, session: DbSession,
+    services: Annotated[AppServices, Depends(get_services)], auth: CurrentAuth,
+):
+    return save_search_chat_preferences(session, _service(session, services, auth).get(product_id), request)
 
 
 @router.post("/{product_id}/search-plan", response_model=PreparedSearchRead, status_code=status.HTTP_202_ACCEPTED)

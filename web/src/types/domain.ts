@@ -104,7 +104,7 @@ export type PreparedCriterion = {
 };
 
 export type PreparedProductSearch = {
-  status: "not_requested" | "pending" | "failed" | "ready" | "blocked";
+  status: "not_requested" | "pending" | "failed" | "ready" | "blocked" | "clarifying";
   version_id: string | null;
   prompt?: string | null;
   target: string | null;
@@ -138,6 +138,16 @@ export type RunPreparedSearchInput = {
   geography?: string;
   result_limit: number;
   enforced_criteria: string[];
+};
+
+export type SearchChatSummary = { id: string; title: string; updated_at: string };
+
+export type SearchChat = {
+  id: string;
+  turns: Array<{ id: string; message: string; reply: string | null; status: "pending" | "answered" | "failed" }>;
+  plan: PreparedProductSearch;
+  runs: Array<{ id: string; name: string; status: string; created_at: string }>;
+  default_location: string | null;
 };
 
 export type LeadMatchEvidence = {

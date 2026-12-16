@@ -1,0 +1,114 @@
+from datetime import datetime
+from typing import Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from db.models import CampaignModel, ProductModel, QueueJobModel
+from job_queue.schemas import JobStatus
+from products.prepared_search import PreparedSearchRead, read_prepared_search
+from products.search_planning import search_chat_jobs
+from shared.errors import NotFoundError, ValidationError
+from source_providers.registry import SourceProviderRegistry
+from tools.google_places_budget import GooglePlacesRequestBudget
+
+
+class SearchChatMessageCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    request_id: UUID
+    message: str = Field(min_length=1, max_length=1500)
+
+
+class SearchChatPreferences(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    location: str | None = Field(default=None, min_length=1, max_length=120)
+
+
+class SearchChatSummary(BaseModel):
+    id: str
+    title: str
+    updated_at: datetime
+
+
+class SearchChatTurn(BaseModel):
+    id: str
+    message: str
+    reply: str | None = None
+    status: Literal["pending", "answered", "failed"]
+
+
+class SearchChatRun(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    name: str
+    status: str
+    created_at: datetime
+
+
+class SearchChatRead(BaseModel):
+    id: str
+    turns: list[SearchChatTurn]
+    plan: PreparedSearchRead
+    runs: list[SearchChatRun]
+    default_location: str | None = None
+
+
+def list_search_chats(session: Session, product: ProductModel) -> list[SearchChatSummary]:
+    chat_id = QueueJobModel.payload["search_chat_id"].as_string()
+    title = func.max(QueueJobModel.payload["chat_title"].as_string())
+    updated = func.max(QueueJobModel.created_at)
+    rows = session.execute(search_chat_jobs(product.id).with_only_columns(chat_id, title, updated)
+                           .group_by(chat_id).order_by(updated.desc(), chat_id)).all()
+    return [SearchChatSummary(id=id, title=label, updated_at=at) for id, label, at in rows]
+
+
+def read_search_chat(
+    session: Session, product: ProductModel, chat_id: str, registry: SourceProviderRegistry,
+    google_budget: GooglePlacesRequestBudget | None = None,
+) -> SearchChatRead:
+    jobs = list(session.scalars(search_chat_jobs(product.id, chat_id).order_by(
+        QueueJobModel.created_at, QueueJobModel.id,
+    )))
+    if not jobs:
+        raise NotFoundError("Search chat not found.")
+    turns = []
+    for job in jobs:
+        reply = job.payload.get("assistant_reply")
+        pending = job.status in {JobStatus.RUNNING.value, JobStatus.QUEUED.value}
+        turns.append(SearchChatTurn(
+            id=job.id, message=job.payload["search_prompt"], reply=reply,
+            status="pending" if pending else "answered" if reply else "failed",
+        ))
+    plan = read_prepared_search(
+        session, product, registry, version_id=jobs[-1].id, chat_id=chat_id, google_budget=google_budget,
+    )
+    runs = session.scalars(select(CampaignModel).where(
+        CampaignModel.product_id == product.id,
+        CampaignModel.source_inputs["search_chat_id"].as_string() == chat_id,
+    ).order_by(CampaignModel.created_at.desc(), CampaignModel.id.desc()))
+    return SearchChatRead(
+        id=chat_id, turns=turns, plan=plan,
+        runs=[SearchChatRun.model_validate(run) for run in runs],
+        default_location=(product.source_evidence or {}).get("search_chat_preferences", {}).get("location"),
+    )
+
+
+def save_search_chat_preferences(
+    session: Session, product: ProductModel, preferences: SearchChatPreferences,
+) -> SearchChatPreferences:
+    session.refresh(product, with_for_update=True)
+    if product.archived_at:
+        raise ValidationError("Archived products cannot update chat preferences.")
+    evidence = dict(product.source_evidence or {})
+    if preferences.location:
+        evidence["search_chat_preferences"] = {"location": preferences.location}
+    else:
+        evidence.pop("search_chat_preferences", None)
+    product.source_evidence = evidence
+    session.commit()
+    return preferences

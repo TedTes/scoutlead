@@ -17,9 +17,12 @@ from leads.schemas import LeadRead
 from leads.workspace import WorkspaceLeadService
 from products import search_planning
 from products.prepared_search import RunPreparedSearch, read_prepared_search, start_prepared_search
+from products.search_chats import (
+    SearchChatPreferences, list_search_chats, read_search_chat, save_search_chat_preferences,
+)
 from products.schemas import BasicProductCreate, ProductUpdate
 from products.service import ProductService
-from shared.errors import ValidationError
+from shared.errors import ConflictError, NotFoundError, ValidationError
 from source_providers.registry import SourceProviderRegistry
 from tests.test_business_index import RecordingSourceRegistry
 from tests.test_source_requests import FakeEmbeddingClient
@@ -206,3 +209,111 @@ def test_prompt_plan_validates_assumptions_and_persists_the_search():
             session.commit()
             feedback = read_prepared_search(session, product, registry, run_id=run.id).latest_run.refinement
             assert feedback == ("Narrow the search to a different business type." if index == 2 else None)
+
+
+def test_product_search_chat_clarifies_scope_and_keeps_history_separate(monkeypatch):
+    engine = create_engine("sqlite:///:memory:")
+    create_database(engine)
+    registry = SourceProviderRegistry.configured(
+        google_places_configured=True, search_configured=False, openstreetmap_enabled=False,
+    )
+    with Session(engine, expire_on_commit=False) as session:
+        products = ProductService(session, workspace_id="workspace:search-chat")
+        queue = QueueRepository(session)
+        product = products.create(BasicProductCreate(
+            product_name="Dispatch tools", product_description="Scheduling for independent installers",
+            source_url="https://example.com/dispatch",
+        ))
+        queue.complete(queue.claim_next().id)
+        other = products.create(BasicProductCreate(product_name="Inventory tracker"))
+        queue.complete(queue.claim_next().id)
+        assert list_search_chats(session, product) == []
+        monkeypatch.setattr(search_planning, "_public_page_text", lambda url: "Scheduling product")
+        calls = []
+
+        def generate(*, task, context, prompt, response_model, **_):
+            assert task == "product_search_chat"
+            calls.append(context)
+            if prompt == "What other businesses might be a fit?":
+                return response_model(message="Independent repair shops could be a fit.")
+            return response_model(
+                message="I can look for independent installers.",
+                proposal=search_planning.BuyerSearchProposal(
+                    target="Independent installers", category="Installers",
+                    geography="Calgary" if prompt == "Calgary" else "Toronto",
+                    geography_assumed=prompt != "Calgary",
+                    queries=[search_planning.ProposedQuery(
+                        provider_id="google_places", query="independent installers in {geography}",
+                    )],
+                ),
+            )
+
+        ai_calls = []
+
+        def client(feature, *, workspace_id, product_id, max_attempts):
+            ai_calls.append((feature, workspace_id, product_id))
+            return SimpleNamespace(generate_object=generate)
+
+        def answer(job_id):
+            job = queue.claim_next()
+            assert job.id == job_id
+            search_planning.generate_search_plan(session, SimpleNamespace(client=client), job, registry)
+            queue.complete(job.id)
+
+        request = "Find independent installers"
+        first = search_planning.enqueue_chat_message(session, product, "first", "first-message", request)
+        assert search_planning.enqueue_chat_message(session, product, "first", "first-message", request).id == first.id
+        with pytest.raises(ConflictError):
+            search_planning.enqueue_chat_message(session, product, "first", "too-early", "Calgary")
+        assert read_search_chat(session, product, "first", registry).plan.status == "pending"
+        answer(first.id)
+        chat = read_search_chat(session, product, "first", registry)
+        assert chat.plan.status == "clarifying" and chat.plan.geography is None
+        question = "What city or region should I search?"
+        assert [(turn.message, turn.reply) for turn in chat.turns] == [(request, question)]
+
+        second = search_planning.enqueue_chat_message(session, product, "first", "second-message", "Calgary")
+        answer(second.id)
+        chat = read_search_chat(session, product, "first", registry)
+        assert chat.plan.status == "ready" and chat.plan.geography == "Calgary"
+        assert calls[1]["conversation"] == [{"user": request, "assistant": question}]
+        assert calls[1]["product"] == {
+            "name": "Dispatch tools", "description": "Scheduling for independent installers",
+            "link": "https://example.com/dispatch",
+        }
+        assert calls[1]["website_excerpt"] == "Scheduling product"
+        assert all(call == ("vetting", product.workspace_id, product.id) for call in ai_calls)
+        assert chat.runs == []
+        request = RunPreparedSearch(version_id=second.id, request_id="run", result_limit=5)
+        run = start_prepared_search(session, product, request, registry)
+        stored_run = session.get(CampaignModel, run.id)
+        assert stored_run.source_inputs["search_chat_id"] == "first"
+        assert stored_run.source_inputs["discovery_tasks"][0]["query"] == "independent installers in Calgary"
+        stored_run.status = "completed"
+        session.commit()
+        queue.complete(queue.claim_next().id)
+        assert read_search_chat(session, product, "first", registry).default_location is None
+
+        followup = search_planning.enqueue_chat_message(
+            session, product, "first", "followup", "What other businesses might be a fit?",
+        )
+        answer(followup.id)
+        assert calls[-1]["last_run_settings"]["geography"] == "Calgary"
+        with pytest.raises(ValidationError, match="latest chat reply"):
+            start_prepared_search(session, product, request.model_copy(update={"request_id": "stale"}), registry)
+        assert [item.id for item in read_search_chat(session, product, "first", registry).runs] == [run.id]
+
+        save_search_chat_preferences(session, product, SearchChatPreferences(location="Calgary"))
+        separate = search_planning.enqueue_chat_message(
+            session, product, "separate", "question", "What other businesses might be a fit?",
+        )
+        answer(separate.id)
+        assert calls[-1]["conversation"] == [] and calls[-1]["last_run_settings"] is None
+        assert calls[-1]["product_preferences"] == {"location": "Calgary"}
+        assert read_search_chat(session, product, "separate", registry).plan.latest_run is None
+        assert [item.title for item in list_search_chats(session, product)] == [
+            "What other businesses might be a fit?", "Find independent installers",
+        ]
+        assert list_search_chats(session, other) == []
+        with pytest.raises(NotFoundError):
+            read_search_chat(session, other, "first", registry)

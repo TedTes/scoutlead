@@ -21,7 +21,16 @@ export function renderScreen(
     view: "this_week",
     onViewChange: () => undefined,
   },
-  audienceNavigation: { defaultFolderId?: string; overviewProductId?: string; savedRunId?: string; onOpenLeads?: () => void; onOpenAudience: (id: string, productId: string) => void } = {
+  audienceNavigation: {
+    defaultFolderId?: string;
+    overviewProductId?: string;
+    savedRunId?: string;
+    savedChatId?: string;
+    searchViewKey?: number;
+    onSearchChatChange?: () => void;
+    onOpenLeads?: () => void;
+    onOpenAudience: (id: string, productId: string) => void;
+  } = {
     onOpenAudience: () => undefined,
   },
 ) {
@@ -45,6 +54,8 @@ export function renderScreen(
       );
     default:
       return <AudienceProfileScreen defaultFolderId={audienceNavigation.defaultFolderId}
-        onOpenLeads={audienceNavigation.onOpenLeads} savedRunId={audienceNavigation.savedRunId} />;
+        onOpenLeads={audienceNavigation.onOpenLeads} savedRunId={audienceNavigation.savedRunId}
+        savedChatId={audienceNavigation.savedChatId} searchViewKey={audienceNavigation.searchViewKey}
+        onSearchChatChange={audienceNavigation.onSearchChatChange} />;
   }
 }
