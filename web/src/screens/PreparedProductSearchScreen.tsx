@@ -233,6 +233,17 @@ export function PreparedProductSearchScreen({
 
   const confirmedLocation = geography || (plan?.geography_assumed ? "" : plan?.geography) || "";
   const showPlan = ready || running || plan?.status === "blocked";
+  const showStarter = showPlan && lastTurn?.message === null && lastTurn.id === plan?.version_id;
+  const filterChoices = decisions.length ? <fieldset className="audience-plan-criteria">
+    <legend>Filters to apply</legend>
+    {decisions.map(({ id, effect, label }) => <label key={id}>
+      <input type="checkbox" checked={selected.includes(id)} disabled={running} onChange={(event) => {
+        changedInput();
+        setCriteria(event.target.checked ? [...selected, id] : selected.filter((value) => value !== id));
+      }} />
+      <span>{effect === "excluded" ? "Exclude · " : ""}{label}</span>
+    </label>)}
+  </fieldset> : null;
 
   return <section className="audience-setup-screen audience-compact-screen search-chat-screen">
     <div className="audience-compact-form audience-product-search search-chat">
@@ -248,13 +259,13 @@ export function PreparedProductSearchScreen({
       </div> : null}
       {showPlan ? <div className="audience-compact-card">
         <div className="audience-compact-section audience-product-draft">
+          {plan?.target ? <p className="audience-plan-target">{plan.target}</p> : null}
           {plan?.status === "blocked" ? (
             <p className="audience-row-status">{plan.unavailable_filters?.length
               ? `The connected sources can’t verify ${plan.unavailable_filters.slice(0, 2).join(" or ")}. Refine the search to continue.`
               : "The connected sources can’t run this search."}</p>
           ) : null}
           {ready ? <>
-            {plan.target ? <p className="audience-plan-target">{plan.target}</p> : null}
             {plan.sources.length ? <p className="audience-row-status">
               {[geography || plan.geography, ...plan.sources].filter(Boolean).join(" · ")}
             </p> : null}
@@ -265,12 +276,12 @@ export function PreparedProductSearchScreen({
               {plan.geography_assumed && plan.geography && !geography ? <button className="secondary" type="button"
                 onClick={() => { changedInput(); setGeography(plan.geography ?? ""); }}>Use {plan.geography}</button> : null}
             </label> : null}
-            {decisions.length ? <p className="audience-row-status">
+            {showStarter ? filterChoices : decisions.length ? <p className="audience-row-status">
               {decisions.filter(({ id }) => selected.includes(id)).map(({ label, effect }) =>
                 effect === "excluded" ? `Exclude ${label}` : label).join(" · ")}
             </p> : null}
             <details className="audience-plan-options">
-              <summary>{resultLimit} leads maximum{decisions.length ? " · Edit filters" : " · Edit limit"}</summary>
+              <summary>{resultLimit} leads maximum{decisions.length && !showStarter ? " · Edit filters" : " · Edit limit"}</summary>
               <div className="audience-draft-selection">
                 <label className="field"><span>Maximum leads</span>
                   <input type="number" min={1} max={100} value={resultLimit} disabled={running}
@@ -283,16 +294,7 @@ export function PreparedProductSearchScreen({
               ) : null}
               {chatId && chat?.default_location ? <button type="button" className="secondary" disabled={savingDefault || running}
                 onClick={() => void rememberLocation(null)}>Clear saved location</button> : null}
-              {decisions.length ? <fieldset className="audience-plan-criteria">
-                <legend>Filters to apply</legend>
-                {decisions.map(({ id, effect, label }) => <label key={id}>
-                  <input type="checkbox" checked={selected.includes(id)} disabled={running} onChange={(event) => {
-                    changedInput();
-                    setCriteria(event.target.checked ? [...selected, id] : selected.filter((value) => value !== id));
-                  }} />
-                  <span>{effect === "excluded" ? "Exclude · " : ""}{label}</span>
-                </label>)}
-              </fieldset> : null}
+              {!showStarter ? filterChoices : null}
             </details>
             {(plan.audience_options?.length ?? 0) > 0 && !running ? <details className="audience-plan-options">
               <summary>Explore another audience</summary>
@@ -386,7 +388,7 @@ export function PreparedProductSearchScreen({
           if (!message && turn.status === "failed" && turn.id !== lastTurn?.id) return null;
           return <div className="search-chat-turn" key={turn.id}>
             {message ? <p className="search-chat-user">{message}</p> : null}
-            {turn.reply ? <p className="search-chat-reply">{turn.reply}</p> : null}
+            {turn.reply && !(showStarter && turn.id === lastTurn?.id) ? <p className="search-chat-reply">{turn.reply}</p> : null}
             {turn.status === "failed" ? <p className="audience-row-error">
               <span role="alert">{turn.error ?? "ScoutLead couldn’t reply."}</span>{" "}
               <button type="button" className="secondary" onClick={() => {

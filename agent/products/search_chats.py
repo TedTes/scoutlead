@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from db.models import CampaignModel, ProductModel, QueueJobModel
 from job_queue.schemas import JobStatus
 from products.prepared_search import PreparedSearchRead, read_prepared_search
-from products.search_planning import search_chat_jobs
+from products.search_planning import search_chat_jobs, search_plan_content
 from shared.errors import NotFoundError, ValidationError
 from source_providers.registry import SourceProviderRegistry
 from tools.google_places_budget import GooglePlacesRequestBudget
@@ -86,12 +86,13 @@ def read_search_chat(
         raise NotFoundError("Search chat not found.")
     turns = []
     for job in jobs:
-        reply = job.payload.get("assistant_reply")
-        pending = job.status in {JobStatus.RUNNING.value, JobStatus.QUEUED.value}
+        content = search_plan_content(session, job)
+        reply = content.payload.get("assistant_reply")
+        pending = content.status in {JobStatus.RUNNING.value, JobStatus.QUEUED.value}
         turns.append(SearchChatTurn(
             id=job.id, message=job.payload["search_prompt"], reply=reply,
             status="pending" if pending else "answered" if reply else "failed",
-            error=job.payload.get("public_error") if not pending and not reply else None,
+            error=content.payload.get("public_error") if not pending and not reply else None,
         ))
     plan = read_prepared_search(
         session, product, registry, version_id=jobs[-1].id, chat_id=chat_id, google_budget=google_budget,

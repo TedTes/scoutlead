@@ -11,12 +11,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ai_controls.service import AIControl
-from business_index.contracts import fact_catalog_for_prompt
+from business_index.contracts import compile_fact_predicate, fact_catalog_for_prompt
 from db.models import CampaignModel, ProductModel, QueueJobModel
 from job_queue.repository import QueueRepository
 from job_queue.schemas import JobStatus, JobType
 from products.signal_suggestions import _public_page_text
 from shared.errors import ConflictError, ValidationError
+from shared.utils import utcnow
 from source_providers.catalog import GOOGLE_PLACES_PROVIDER_ID, OPENSTREETMAP_PROVIDER_ID
 from source_providers.registry import SourceProviderRegistry
 from source_requests.schemas import SearchIntentCriterion
@@ -52,6 +53,10 @@ class BuyerSearchProposal(BaseModel):
 class SearchChatReply(BaseModel):
     message: str = Field(min_length=1, max_length=1500)
     proposal: BuyerSearchProposal | None = None
+
+
+class SearchChatStarter(SearchChatReply):
+    message: str = Field(min_length=1, max_length=240)
 
 
 def enqueue_search_plan(
@@ -134,6 +139,14 @@ def search_chat_jobs(product_id: str, chat_id: str | None = None):
     return jobs.where(key == chat_id if chat_id else key.is_not(None))
 
 
+def search_plan_content(session: Session, job: QueueJobModel) -> QueueJobModel:
+    if source_id := job.payload.get("starter_source_id"):
+        source = session.get(QueueJobModel, source_id)
+        if source is not None and source.parent_run_id == job.parent_run_id:
+            return source
+    return job
+
+
 def enqueue_chat_message(
     session: Session, product: ProductModel, chat_id: str, request_id: str, message: str | None,
 ) -> QueueJobModel:
@@ -145,10 +158,11 @@ def enqueue_chat_message(
     if existing is not None:
         return existing
     latest = session.scalar(jobs.order_by(QueueJobModel.created_at.desc(), QueueJobModel.id.desc()).limit(1))
-    if latest is not None and latest.status in {JobStatus.QUEUED.value, JobStatus.RUNNING.value}:
+    content = search_plan_content(session, latest) if latest is not None else None
+    if content is not None and content.status in {JobStatus.QUEUED.value, JobStatus.RUNNING.value}:
         raise ConflictError("Wait for ScoutLead to reply before sending another message.")
     if message is None and latest is not None and (
-        latest.payload.get("search_prompt") is not None or latest.payload.get("assistant_reply") is not None
+        latest.payload.get("search_prompt") is not None or content.payload.get("assistant_reply") is not None
     ):
         raise ConflictError("This search chat has already started.")
     inputs = _product_inputs(product)
@@ -156,16 +170,34 @@ def enqueue_chat_message(
         title = latest.payload["chat_title"]
     else:
         title = " ".join((message or f"Find leads for {product.product_name}").split())[:100]
-    return QueueRepository(session).enqueue(
-        JobType.PRODUCT_SEARCH_PLAN,
-        {
-            "product_id": product.id, "inputs": inputs, "input_fingerprint": _fingerprint(inputs),
-            "search_chat_id": chat_id, "chat_request_id": request_id, "search_prompt": message,
-            "chat_title": title,
-        },
-        parent_run_id=product.id,
-        max_attempts=2,
+    payload = {
+        "product_id": product.id, "inputs": inputs, "input_fingerprint": _fingerprint(inputs),
+        "search_chat_id": chat_id, "chat_request_id": request_id, "search_prompt": message,
+        "chat_title": title,
+    }
+    source = None
+    if message is None:
+        location = (product.source_evidence or {}).get("search_chat_preferences", {}).get("location")
+        payload["starter_location"] = location
+        key = _fingerprint({"version": 1, "product": inputs})
+        source = session.scalar(search_chat_jobs(product.id).where(
+            QueueJobModel.payload["starter_key"].as_string() == key,
+            QueueJobModel.status.in_([JobStatus.QUEUED.value, JobStatus.RUNNING.value]) |
+            ((QueueJobModel.status == JobStatus.COMPLETED.value) &
+             QueueJobModel.payload["assistant_reply"].as_string().is_not(None)),
+        ).order_by(QueueJobModel.created_at.desc()).limit(1))
+        if source is None:
+            payload["starter_key"] = key
+        else:
+            payload["starter_source_id"] = source.id
+    job = QueueRepository(session).enqueue(
+        JobType.PRODUCT_SEARCH_PLAN, payload, parent_run_id=product.id, max_attempts=2, commit=False,
     )
+    if source is not None:
+        job.status = JobStatus.COMPLETED.value
+        job.completed_at = utcnow()
+    session.commit()
+    return job
 
 
 def generate_search_plan(
@@ -253,13 +285,21 @@ def _generate_chat_reply(
     job_id, product_id, workspace_id = job.id, product.id, product.workspace_id
     chat_id = job.payload["search_chat_id"]
     inputs = _product_inputs(product)
+    opening = job.payload["search_prompt"] is None
+    if opening and inputs != job.payload["inputs"]:
+        return
     history = list(session.scalars(search_chat_jobs(product_id, chat_id).where(
         QueueJobModel.id != job_id,
     ).order_by(QueueJobModel.created_at.desc(), QueueJobModel.id.desc()).limit(12)))
-    previous = next((
-        turn.payload.get("proposal") or turn.payload.get("draft_proposal")
-        for turn in history if turn.payload.get("proposal") or turn.payload.get("draft_proposal")
-    ), None)
+    history = [(turn, search_plan_content(session, turn)) for turn in history]
+    previous = None
+    for turn, content in history:
+        proposal = content.payload.get("proposal") or content.payload.get("draft_proposal")
+        if proposal:
+            previous = dict(proposal)
+            if "starter_location" in turn.payload:
+                previous["geography"] = turn.payload["starter_location"]
+            break
     last_run = session.scalar(select(CampaignModel).where(
         CampaignModel.product_id == product_id,
         CampaignModel.source_inputs["search_chat_id"].as_string() == chat_id,
@@ -274,28 +314,31 @@ def _generate_chat_reply(
                         if criterion.get("required")],
         }
     memory = (product.source_evidence or {}).get("search_chat_preferences", {})
+    if opening:
+        memory = {}
     reference = session.scalar(search_plan_jobs(product).where(
         QueueJobModel.payload["search_prompt"].as_string().is_(None),
         QueueJobModel.payload["search_chat_id"].as_string().is_(None),
         QueueJobModel.status == JobStatus.COMPLETED.value,
     ).limit(1))
     research = reference.payload.get("research") if reference else None
-    website_text = next((turn.payload["chat_website_text"] for turn in [job, *history]
+    website_text = next((turn.payload["chat_website_text"] for turn in [job, *(content for _, content in history)]
                          if turn.payload.get("chat_website_url") == inputs["link"]
                          and "chat_website_text" in turn.payload), None)
     messages = [
         {"user": turn.payload["search_prompt"], "assistant": turn.payload.get("assistant_reply")}
-        for turn in reversed(history)
+        for _, turn in reversed(history)
         if turn.payload["search_prompt"] is not None or turn.payload.get("assistant_reply")
     ]
     message = job.payload["search_prompt"]
     prompt = message if message is not None else (
-        "Open the conversation using the product's name, description and link in the supplied context. "
-        "Briefly recommend a specific audience that would benefit and why, based on the available product details. "
-        "If the product details aren't enough to recommend an audience, ask what the product helps customers do. "
-        "If a meaningful next choice is missing, ask for it after the recommendation. "
-        "If the available information is enough to run a well-scoped search, include a proposal for review. "
-        "No user message has been sent yet."
+        "Open the conversation with a reusable search proposal based on the product's name, description and link. "
+        "Pick one narrow buyer category with the strongest support in the product details, and at most one "
+        "verifiable buying signal to suggest as a required criterion. Keep target a short audience label and "
+        "leave geography unspecified. Include the proposal even when "
+        "the location is missing, so the user can edit the search before running it. If the product details "
+        "are too thin to propose any audience, ask one short question in message and return proposal=null. "
+        "Use one plain sentence for message. Skip greetings, headings, Markdown, and recaps of the product."
     )
     session.rollback()
     if not research and website_text is None and inputs["link"]:
@@ -314,17 +357,19 @@ def _generate_chat_reply(
             "When a local source needs a location and the user has supplied none, ask for one. Product "
             "materials may describe a market, but that alone does not confirm where to run this search. "
             "Respect a newer change in the conversation over the saved settings of a previous run. "
-            "If asking a question or discussing recommendations without an agreed scope, return proposal=null. "
+            "On user turns, when asking a question or discussing recommendations without an agreed scope, "
+            "return proposal=null. An opening suggestion may use an incomplete scope for review. "
             "If you have enough information, give a short summary and a structured proposal for review. "
             "Use {geography} in any location-specific provider query. Use only available providers and "
-            "supported fact keys. Only mark conditions required or excluded when the user asked for them. "
+            "supported fact keys. On user turns only mark conditions required or excluded when the user asked for them. "
             "Use alternative criteria for optional recommendations. Keep explicit requirements even if no "
             "source can verify them, using attribute_key=null and explaining the limitation. Never "
             "substitute a generic proxy for a buying signal. "
+            "Keep chat replies to one or two plain sentences. Leave filter and source details to the search card. "
             "ScoutLead only starts a search when the user presses Run."
         ),
         prompt=prompt,
-        response_model=SearchChatReply,
+        response_model=SearchChatStarter if opening else SearchChatReply,
         context={
             "product": inputs, "website_excerpt": website_text or None, "buyer_research": research,
             "product_preferences": memory, "conversation": messages, "previous_search": previous,
@@ -335,7 +380,15 @@ def _generate_chat_reply(
         },
     )
     values = {"assistant_reply": reply.message, "inputs": inputs, "input_fingerprint": _fingerprint(inputs)}
-    if reply.proposal is not None:
+    if opening and reply.proposal is not None:
+        proposal = reply.proposal
+        proposal.geography = None
+        proposal.geography_assumed = False
+        proposal.country_code = None
+        proposal.criteria = [criterion for criterion in proposal.criteria if compile_fact_predicate(criterion) is not None]
+        values["assistant_reply"] = f"Suggested audience: {proposal.target}"
+        values["proposal"] = proposal.model_dump(mode="json")
+    elif reply.proposal is not None:
         queries = discovery_queries(reply.proposal, registry)
         geography = usable_geography(reply.proposal.geography, queries)
         if needs_geography(queries, registry) and (not geography or reply.proposal.geography_assumed):

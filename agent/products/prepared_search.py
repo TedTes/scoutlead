@@ -18,8 +18,8 @@ from job_queue.schemas import JobStatus, JobType
 from products.discovery_policy import validate_google_places_query
 from products.schemas import ProductRead
 from products.search_planning import (
-    BuyerSearchProposal, ProposedQuery, discovery_queries, needs_geography, search_chat_jobs, search_plan_jobs,
-    usable_geography,
+    BuyerSearchProposal, ProposedQuery, discovery_queries, needs_geography, search_chat_jobs, search_plan_content,
+    search_plan_jobs, usable_geography,
 )
 from shared.errors import ValidationError
 from source_providers.catalog import GOOGLE_PLACES_PROVIDER_ID, OPENSTREETMAP_PROVIDER_ID
@@ -117,6 +117,13 @@ def _unavailable_filters(proposal: BuyerSearchProposal, prompt: str | None) -> l
             if predicate is None and criterion.mode != SearchCriterionMode.ALTERNATIVE]
 
 
+def _search_proposal(version: QueueJobModel, content: QueueJobModel) -> BuyerSearchProposal:
+    proposal = BuyerSearchProposal.model_validate(content.payload["proposal"])
+    if "starter_location" in version.payload:
+        proposal.geography = version.payload["starter_location"]
+    return proposal
+
+
 def read_prepared_search(
     session: Session, product: ProductModel, registry: SourceProviderRegistry,
     *, version_id: str | None = None, run_id: str | None = None, chat_id: str | None = None,
@@ -145,15 +152,16 @@ def read_prepared_search(
     if latest is None:
         prompt = (run.source_inputs or {}).get("buyer_search_prompt") if run_id and run is not None else None
         return PreparedSearchRead(status="not_requested", prompt=prompt, latest_run=latest_run)
+    content = search_plan_content(session, latest)
     prompt = latest.payload.get("search_prompt")
-    if latest.status == JobStatus.COMPLETED.value and "proposal" not in latest.payload and latest.payload.get("assistant_reply"):
+    if content.status == JobStatus.COMPLETED.value and "proposal" not in content.payload and content.payload.get("assistant_reply"):
         return PreparedSearchRead(status="clarifying", version_id=latest.id, prompt=prompt, latest_run=latest_run)
-    if latest.status != JobStatus.COMPLETED.value or "proposal" not in latest.payload:
+    if content.status != JobStatus.COMPLETED.value or "proposal" not in content.payload:
         return PreparedSearchRead(
-            status="pending" if latest.status in {JobStatus.QUEUED.value, JobStatus.RUNNING.value} else "failed",
+            status="pending" if content.status in {JobStatus.QUEUED.value, JobStatus.RUNNING.value} else "failed",
             version_id=latest.id, prompt=prompt, latest_run=latest_run,
         )
-    proposal = BuyerSearchProposal.model_validate(latest.payload["proposal"])
+    proposal = _search_proposal(latest, content)
     queries = discovery_queries(proposal, registry)
     unavailable = _unavailable_filters(proposal, prompt)
     geography = usable_geography(proposal.geography, queries)
@@ -235,7 +243,8 @@ def start_prepared_search(
     version = session.scalar(search_plan_jobs(product).where(
         QueueJobModel.id == request.version_id, QueueJobModel.status == JobStatus.COMPLETED.value,
     ))
-    if version is None or "proposal" not in version.payload:
+    content = search_plan_content(session, version) if version is not None else None
+    if content is None or content.status != JobStatus.COMPLETED.value or "proposal" not in content.payload:
         raise ValidationError("This search plan is unavailable.")
     chat_id = version.payload.get("search_chat_id")
     if chat_id:
@@ -244,7 +253,7 @@ def start_prepared_search(
         ).limit(1))
         if latest is None or latest.id != version.id:
             raise ValidationError("Review the latest chat reply before running this search.")
-    proposal = BuyerSearchProposal.model_validate(version.payload["proposal"])
+    proposal = _search_proposal(version, content)
     if _unavailable_filters(proposal, version.payload.get("search_prompt")):
         raise ValidationError("Revise the search prompt to remove filters the connected sources cannot verify.")
     proposed_queries = discovery_queries(proposal, registry)
