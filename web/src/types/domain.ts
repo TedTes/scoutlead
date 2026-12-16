@@ -103,6 +103,24 @@ export type PreparedCriterion = {
   verifiable: boolean;
 };
 
+export type SearchScopeSelection = {
+  offer_ids: string[];
+  audience_ids: string[];
+  country_code: "CA" | "US" | null;
+  city_ids: string[];
+  rating: number | null;
+  rating_direction: "minimum" | "maximum" | null;
+};
+
+export type SearchScope = {
+  offers: Array<{ id: string; label: string; evidence?: string | null }>;
+  audiences: Array<{ id: string; label: string; requires_market?: boolean; offers_google_rating?: boolean }>;
+  show_market: boolean;
+  requires_market: boolean;
+  rating?: { question: string; direction: "minimum" | "maximum" } | null;
+  selection: SearchScopeSelection;
+};
+
 export type PreparedProductSearch = {
   status: "not_requested" | "pending" | "failed" | "ready" | "blocked" | "clarifying";
   version_id: string | null;
@@ -119,6 +137,7 @@ export type PreparedProductSearch = {
   provider_costs?: string[];
   unavailable_filters?: string[];
   criteria: PreparedCriterion[];
+  scope?: SearchScope | null;
   latest_run: PreparedProductRun | null;
 };
 
@@ -127,6 +146,7 @@ export type PreparedProductRun = Pick<DiscoveryRun, "id" | "status"> & {
   geography?: string | null;
   result_limit?: number | null;
   enforced_criteria?: string[];
+  scope?: SearchScopeSelection | null;
   progress?: { stage?: string; found?: number; checked?: number; matched?: number; already_seen?: number; unverified?: number };
   resume_at?: string | null;
   refinement?: string | null;
@@ -138,6 +158,7 @@ export type RunPreparedSearchInput = {
   geography?: string;
   result_limit: number;
   enforced_criteria: string[];
+  scope?: SearchScopeSelection;
 };
 
 export type SearchChatSummary = { id: string; title: string; updated_at: string };

@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from db.models import CampaignModel, ProductModel, QueueJobModel
 from job_queue.schemas import JobStatus
 from products.prepared_search import PreparedSearchRead, read_prepared_search
-from products.search_planning import search_chat_jobs, search_plan_content
+from products.search_planning import SearchScopeSelection, search_chat_jobs, search_plan_content
 from shared.errors import NotFoundError, ValidationError
 from source_providers.registry import SourceProviderRegistry
 from tools.google_places_budget import GooglePlacesRequestBudget
@@ -20,12 +20,17 @@ class SearchChatMessageCreate(BaseModel):
 
     request_id: UUID
     message: str | None = Field(default=None, min_length=1, max_length=1500)
+    version_id: str | None = Field(default=None, min_length=1, max_length=64)
+    scope: SearchScopeSelection | None = None
+    geography: str | None = Field(default=None, min_length=1, max_length=120)
 
 
 class SearchChatPreferences(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     location: str | None = Field(default=None, min_length=1, max_length=120)
+    version_id: str | None = Field(default=None, min_length=1, max_length=64)
+    scope: SearchScopeSelection | None = None
 
 
 class SearchChatSummary(BaseModel):
@@ -115,8 +120,19 @@ def save_search_chat_preferences(
     if product.archived_at:
         raise ValidationError("Archived products cannot update chat preferences.")
     evidence = dict(product.source_evidence or {})
-    if preferences.location:
-        evidence["search_chat_preferences"] = {"location": preferences.location}
+    saved = dict(evidence.get("search_chat_preferences") or {})
+    if "location" in preferences.model_fields_set or "scope" not in preferences.model_fields_set:
+        if preferences.location:
+            saved["location"] = preferences.location
+        else:
+            saved.pop("location", None)
+    if "scope" in preferences.model_fields_set:
+        if preferences.scope is not None:
+            saved["scope"] = preferences.scope.model_dump(mode="json")
+        else:
+            saved.pop("scope", None)
+    if saved:
+        evidence["search_chat_preferences"] = saved
     else:
         evidence.pop("search_chat_preferences", None)
     product.source_evidence = evidence

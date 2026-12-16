@@ -8,7 +8,8 @@ from app.dependencies import AppServices, CurrentAuth, DbSession, get_services
 from app.service_factory import source_provider_registry
 from products.lead_workflow import LeadMatchAttribute, rule_catalog
 from products.prepared_search import (
-    PrepareSearchPrompt, PreparedRunRead, PreparedSearchRead, RunPreparedSearch, read_prepared_search, start_prepared_search,
+    PrepareSearchPrompt, PreparedRunRead, PreparedSearchRead, RunPreparedSearch, read_prepared_search,
+    search_scope_context, start_prepared_search,
 )
 from products.search_chats import (
     SearchChatMessageCreate, SearchChatPreferences, SearchChatRead, SearchChatSummary,
@@ -169,9 +170,21 @@ def add_product_search_chat_message(
     services: Annotated[AppServices, Depends(get_services)], auth: CurrentAuth,
 ):
     product = _service(session, services, auth).get(product_id)
-    enqueue_chat_message(session, product, str(chat_id), str(request.request_id), request.message)
-    return read_search_chat(session, product, str(chat_id), source_provider_registry(services),
-                            services.google_places_budget)
+    registry = source_provider_registry(services)
+    selected_scope = None
+    if request.scope is not None:
+        if request.version_id is None or request.message is None:
+            raise ValidationError("Open a search plan before changing its scope.")
+        selected_scope = search_scope_context(
+            session, product, request.version_id, request.scope, registry, chat_id=str(chat_id),
+        )
+        if request.geography and not selected_scope["markets"]:
+            selected_scope["markets"] = [request.geography]
+    enqueue_chat_message(
+        session, product, str(chat_id), str(request.request_id), request.message, selected_scope=selected_scope,
+        expected_version_id=request.version_id if selected_scope is not None else None,
+    )
+    return read_search_chat(session, product, str(chat_id), registry, services.google_places_budget)
 
 
 @router.put("/{product_id}/search-chat-preferences", response_model=SearchChatPreferences)
@@ -179,7 +192,12 @@ def update_product_search_chat_preferences(
     product_id: str, request: SearchChatPreferences, session: DbSession,
     services: Annotated[AppServices, Depends(get_services)], auth: CurrentAuth,
 ):
-    return save_search_chat_preferences(session, _service(session, services, auth).get(product_id), request)
+    product = _service(session, services, auth).get(product_id)
+    if request.scope is not None:
+        if request.version_id is None:
+            raise ValidationError("Open a search plan before saving its scope.")
+        search_scope_context(session, product, request.version_id, request.scope, source_provider_registry(services))
+    return save_search_chat_preferences(session, product, request)
 
 
 @router.post("/{product_id}/search-plan", response_model=PreparedSearchRead, status_code=status.HTTP_202_ACCEPTED)

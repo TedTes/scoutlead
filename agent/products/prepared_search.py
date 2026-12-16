@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from itertools import product as combinations
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -9,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from business_index.contracts import compile_fact_predicate, search_contract_hash
 from business_index.repository import BusinessIndexRepository
-from business_index.schemas import FactPredicate, OpportunityType, SearchContract
+from business_index.schemas import FactOperator, FactPredicate, OpportunityType, SearchContract
 from campaigns.repository import CampaignRepository
 from campaigns.schemas import CampaignCreate, CampaignStatus
 from db.models import CampaignModel, LeadModel, ProductModel, QueueJobModel
@@ -18,7 +19,8 @@ from job_queue.schemas import JobStatus, JobType
 from products.discovery_policy import validate_google_places_query
 from products.schemas import ProductRead
 from products.search_planning import (
-    BuyerSearchProposal, ProposedQuery, discovery_queries, needs_geography, search_chat_jobs, search_plan_content,
+    BuyerSearchProposal, ProposedQuery, SearchScopeRating, SearchScopeSelection, discovery_queries,
+    needs_geography, scope_audiences, scope_offers, search_chat_jobs, search_plan_content,
     search_plan_jobs, usable_geography,
 )
 from shared.errors import ValidationError
@@ -26,6 +28,7 @@ from source_providers.catalog import GOOGLE_PLACES_PROVIDER_ID, OPENSTREETMAP_PR
 from source_providers.registry import SourceProviderRegistry
 from source_requests.compiler import SourceRequestCompiler
 from source_requests.schemas import SearchCriterionMode, SourceRequestCreate, SourceRequestIntent, SourceTask
+from territories.location_catalog import cities
 from tools.google_places_budget import GooglePlacesRequestBudget
 
 
@@ -42,6 +45,23 @@ class PreparedCriterionRead(BaseModel):
     effect: SearchCriterionMode
     evidence_needed: str
     verifiable: bool
+
+
+class SearchScopeChoiceRead(BaseModel):
+    id: str
+    label: str
+    evidence: str | None = None
+    requires_market: bool = False
+    offers_google_rating: bool = False
+
+
+class SearchScopeRead(BaseModel):
+    offers: list[SearchScopeChoiceRead]
+    audiences: list[SearchScopeChoiceRead]
+    show_market: bool
+    requires_market: bool
+    rating: SearchScopeRating | None = None
+    selection: SearchScopeSelection
 
 
 class PreparedSearchProgress(BaseModel):
@@ -62,6 +82,7 @@ class PreparedRunRead(BaseModel):
     geography: str | None = None
     result_limit: int | None = None
     enforced_criteria: list[str] = Field(default_factory=list)
+    scope: SearchScopeSelection | None = None
     progress: PreparedSearchProgress | None = None
     resume_at: str | None = None
     refinement: str | None = None
@@ -83,6 +104,7 @@ class PreparedSearchRead(BaseModel):
     provider_costs: list[str] = Field(default_factory=list)
     unavailable_filters: list[str] = Field(default_factory=list)
     criteria: list[PreparedCriterionRead] = Field(default_factory=list)
+    scope: SearchScopeRead | None = None
     latest_run: PreparedRunRead | None = None
 
 
@@ -101,6 +123,7 @@ class RunPreparedSearch(BaseModel):
     geography: str | None = Field(default=None, min_length=1, max_length=120)
     result_limit: int = Field(default=25, ge=1, le=100)
     enforced_criteria: list[str] = Field(default_factory=list, max_length=12)
+    scope: SearchScopeSelection | None = None
 
 
 def _criteria(proposal: BuyerSearchProposal):
@@ -110,8 +133,8 @@ def _criteria(proposal: BuyerSearchProposal):
         yield str(index + 1), criterion, compile_fact_predicate(criterion)
 
 
-def _unavailable_filters(proposal: BuyerSearchProposal, prompt: str | None) -> list[str]:
-    if not prompt:
+def _unavailable_filters(proposal: BuyerSearchProposal, prompt: str | None, *, scoped: bool) -> list[str]:
+    if not prompt and not scoped:
         return []
     return [criterion.description for _, criterion, predicate in _criteria(proposal)
             if predicate is None and criterion.mode != SearchCriterionMode.ALTERNATIVE]
@@ -122,6 +145,91 @@ def _search_proposal(version: QueueJobModel, content: QueueJobModel) -> BuyerSea
     if "starter_location" in version.payload:
         proposal.geography = version.payload["starter_location"]
     return proposal
+
+
+def _is_scoped(version: QueueJobModel, proposal: BuyerSearchProposal) -> bool:
+    return (
+        "starter_scope" in version.payload or bool(proposal.scope_offers or proposal.scope_audiences or proposal.scope_rating)
+    )
+
+
+def _scope_rating(proposal: BuyerSearchProposal, queries: list[ProposedQuery]) -> SearchScopeRating | None:
+    return proposal.scope_rating if any(query.provider_id == GOOGLE_PLACES_PROVIDER_ID for query in queries) else None
+
+
+def _scope_read(
+    version: QueueJobModel, proposal: BuyerSearchProposal, queries: list[ProposedQuery], registry: SourceProviderRegistry,
+) -> SearchScopeRead | None:
+    if not _is_scoped(version, proposal):
+        return None
+    offers = scope_offers(proposal)
+    audiences = scope_audiences(proposal, registry)
+    saved = SearchScopeSelection.model_validate(version.payload.get("starter_scope") or {})
+    rating = _scope_rating(proposal, queries)
+    if rating is None or saved.rating_direction != rating.direction:
+        saved.rating = None
+        saved.rating_direction = None
+    selection = saved.model_copy(update={
+        "offer_ids": [key for key in saved.offer_ids if key in offers] or list(offers)[:1],
+        "audience_ids": [key for key in saved.audience_ids if key in audiences] or list(audiences)[:1],
+    })
+    return SearchScopeRead(
+        offers=[SearchScopeChoiceRead(id=key, label=offer.label, evidence=offer.condition.description)
+                for key, offer in offers.items()],
+        audiences=[SearchScopeChoiceRead(
+            id=key, label=audience.label, requires_market=needs_geography(audience.queries, registry),
+            offers_google_rating=_scope_rating(proposal, audience.queries) is not None,
+        ) for key, audience in audiences.items()],
+        show_market=bool(proposal.geography or needs_geography(queries, registry)),
+        requires_market=needs_geography(queries, registry), rating=rating, selection=selection,
+    )
+
+
+def _selected_cities(scope: SearchScopeSelection) -> list[dict]:
+    if not scope.city_ids:
+        return []
+    available = {city["id"]: city for city in cities(scope.country_code)} if scope.country_code else {}
+    if set(scope.city_ids) - available.keys():
+        raise ValidationError("Choose cities from the selected country.")
+    return [available[key] for key in dict.fromkeys(scope.city_ids)]
+
+
+def _validate_scope(
+    proposal: BuyerSearchProposal, scope: SearchScopeSelection, registry: SourceProviderRegistry, *, running: bool,
+) -> dict:
+    offers = scope_offers(proposal)
+    audiences = scope_audiences(proposal, registry)
+    if set(scope.offer_ids) - offers.keys() or set(scope.audience_ids) - audiences.keys():
+        raise ValidationError("A selected search option is unavailable. Review the current search scope.")
+    if running and ((offers and not scope.offer_ids) or (audiences and not scope.audience_ids)):
+        raise ValidationError("Select at least one option from each search group.")
+    selected_audiences = [audiences[key] for key in dict.fromkeys(scope.audience_ids)]
+    queries = [query for audience in selected_audiences for query in audience.queries] if selected_audiences else (
+        discovery_queries(proposal, registry) + [query for audience in audiences.values() for query in audience.queries]
+    )
+    rating = _scope_rating(proposal, queries)
+    if scope.rating is not None and (rating is None or scope.rating_direction != rating.direction):
+        raise ValidationError("The selected sources cannot apply this Google rating filter.")
+    return {
+        "selection": scope.model_dump(mode="json"),
+        "offers": [offers[key].label for key in dict.fromkeys(scope.offer_ids)],
+        "audiences": [audience.label for audience in selected_audiences],
+        "markets": [city["label"] for city in _selected_cities(scope)],
+    }
+
+
+def search_scope_context(
+    session: Session, product: ProductModel, version_id: str, scope: SearchScopeSelection,
+    registry: SourceProviderRegistry, *, chat_id: str | None = None,
+) -> dict:
+    jobs = search_plan_jobs(product).where(QueueJobModel.id == version_id)
+    if chat_id:
+        jobs = jobs.where(QueueJobModel.payload["search_chat_id"].as_string() == chat_id)
+    version = session.scalar(jobs)
+    content = search_plan_content(session, version) if version is not None else None
+    if content is None or content.status != JobStatus.COMPLETED.value or "proposal" not in content.payload:
+        raise ValidationError("This search scope is unavailable.")
+    return _validate_scope(_search_proposal(version, content), scope, registry, running=False)
 
 
 def read_prepared_search(
@@ -162,8 +270,15 @@ def read_prepared_search(
             version_id=latest.id, prompt=prompt, latest_run=latest_run,
         )
     proposal = _search_proposal(latest, content)
-    queries = discovery_queries(proposal, registry)
-    unavailable = _unavailable_filters(proposal, prompt)
+    audiences = scope_audiences(proposal, registry)
+    queries = [query for audience in audiences.values() for query in audience.queries] or discovery_queries(proposal, registry)
+    queries = list({query.provider_id: query for query in queries}.values())
+    scope = _scope_read(latest, proposal, queries, registry)
+    unavailable = _unavailable_filters(proposal, prompt, scoped=scope is not None)
+    if proposal.scope_offers and not scope_offers(proposal):
+        unavailable.extend(offer.condition.description for offer in proposal.scope_offers)
+    if proposal.scope_audiences and not audiences:
+        unavailable.extend(audience.label for audience in proposal.scope_audiences)
     geography = usable_geography(proposal.geography, queries)
     google_today, google_month = (None, None)
     if (google_budget and (latest_run is None or latest_run.status != CampaignStatus.EXPANDING)
@@ -188,6 +303,7 @@ def read_prepared_search(
         criteria=[PreparedCriterionRead(id=key, label=criterion.description, effect=criterion.mode,
                                       evidence_needed=criterion.evidence_requirement, verifiable=predicate is not None)
                   for key, criterion, predicate in _criteria(proposal)],
+        scope=scope,
         latest_run=latest_run,
     )
 
@@ -199,6 +315,8 @@ def _read_run(session: Session, run: CampaignModel) -> PreparedRunRead:
     report.geography = (inputs.get("search_intent") or {}).get("location") or None
     report.result_limit = run.max_leads
     report.enforced_criteria = [item["id"] for item in inputs.get("buyer_criteria", []) if item.get("required")]
+    if inputs.get("search_scope") is not None:
+        report.scope = SearchScopeSelection.model_validate(inputs["search_scope"])
     if progress := inputs.get("buyer_progress"):
         report.progress = PreparedSearchProgress.model_validate(progress)
     if run.status == CampaignStatus.EXPANDING.value:
@@ -254,16 +372,34 @@ def start_prepared_search(
         if latest is None or latest.id != version.id:
             raise ValidationError("Review the latest chat reply before running this search.")
     proposal = _search_proposal(version, content)
-    if _unavailable_filters(proposal, version.payload.get("search_prompt")):
+    scoped = _is_scoped(version, proposal)
+    if _unavailable_filters(proposal, version.payload.get("search_prompt"), scoped=scoped):
         raise ValidationError("Revise the search prompt to remove filters the connected sources cannot verify.")
     proposed_queries = discovery_queries(proposal, registry)
-    if not proposed_queries:
+    audiences = scope_audiences(proposal, registry)
+    offers = scope_offers(proposal)
+    if (not proposed_queries and not audiences) or (proposal.scope_offers and not offers) or (
+        proposal.scope_audiences and not audiences
+    ):
         raise ValidationError("The proposed sources are unavailable.")
-    if proposal.geography_assumed and not request.geography:
+    if request.scope is not None and not scoped:
+        raise ValidationError("This search version has no editable scope.")
+    scope = request.scope
+    if scoped and scope is None:
+        available = [query for audience in audiences.values() for query in audience.queries] or proposed_queries
+        scope = _scope_read(version, proposal, available, registry).selection
+    scope_context = _validate_scope(proposal, scope, registry, running=True) if scope else {}
+    selected_audiences = [audiences[key] for key in dict.fromkeys(scope.audience_ids)] if scope else []
+    selected_offers = [offers[key] for key in dict.fromkeys(scope.offer_ids)] if scope else []
+    searches = [(audience.category, audience.queries) for audience in selected_audiences] or [
+        (proposal.category, proposed_queries),
+    ]
+    selected_queries = [query for _, queries in searches for query in queries]
+    markets = scope_context.get("markets", [])
+    if proposal.geography_assumed and not request.geography and not markets:
         raise ValidationError("Confirm the suggested location before running.")
-    geography = request.geography or usable_geography(proposal.geography, proposed_queries)
-    geography = usable_geography(geography, proposed_queries) or ""
-    if not geography and needs_geography(proposed_queries, registry):
+    geography = usable_geography(request.geography or proposal.geography, selected_queries) or ""
+    if not markets and not geography and needs_geography(selected_queries, registry):
         raise ValidationError("Choose a city or region for this search.")
 
     criteria = list(_criteria(proposal))
@@ -277,32 +413,75 @@ def start_prepared_search(
     for key, criterion, predicate in criteria:
         if key in selected and predicate is not None:
             (none_of if criterion.mode == SearchCriterionMode.EXCLUDED else all_of).append(predicate)
-    contract = SearchContract(all_of=tuple(all_of), none_of=tuple(none_of), prefer_website_gaps=False)
-    intent, tasks = _compile_queries(product, proposal, proposed_queries, geography, request.result_limit, registry)
-    scope = geography or {"CA": "Canada", "US": "United States"}.get(proposal.country_code, "")
+    alternative_filters = [(offer, compile_fact_predicate(offer.condition)) for offer in selected_offers]
+    rating_predicate = None
+    if scope and scope.rating is not None:
+        rating_predicate = FactPredicate(
+            "google_rating",
+            FactOperator.GREATER_THAN_OR_EQUAL if scope.rating_direction == "minimum" else FactOperator.LESS_THAN_OR_EQUAL,
+            scope.rating,
+        )
+        all_of.append(rating_predicate)
+    contract = SearchContract(
+        all_of=tuple(all_of), none_of=tuple(none_of),
+        any_of=tuple(predicate for _, predicate in alternative_filters if predicate is not None),
+        prefer_website_gaps=False,
+    )
+    places = markets or [geography]
+    intents = []
+    tasks = []
+    for (category, queries), place in combinations(searches, places):
+        intent, compiled = _compile_queries(
+            product, proposal.model_copy(update={
+                "category": category, "country_code": scope.country_code if scope and markets else proposal.country_code,
+            }), queries, place, request.result_limit, registry,
+        )
+        intents.append(intent)
+        tasks.extend(compiled)
+    market_label = " · ".join(sorted(filter(None, places))) or {"CA": "Canada", "US": "United States"}.get(
+        proposal.country_code, "",
+    )
+    intent = intents[0].model_copy(update={
+        "location": market_label, "included_subcategories": [audience.category for audience in selected_audiences],
+    })
+    category_label = " · ".join(sorted(audience.category for audience in selected_audiences)) or intent.business_category
     segment = BusinessIndexRepository(session).resolve_or_create_segment(
-        business_category=intent.business_category, market_label=scope,
+        business_category=category_label[:120], market_label=market_label[:240],
         source_plan=[], target_business_count=request.result_limit,
         record_demand=False, schedule_refresh=False, commit=False,
     )
 
+    findings = [{"id": key, "label": criterion.description, "evidence_needed": criterion.evidence_requirement,
+                 "effect": criterion.mode.value, "required": key in selected,
+                 "predicate": predicate.as_dict() if predicate is not None else None}
+                for key, criterion, predicate in criteria]
+    findings.extend({
+        "id": f"offer-{index}", "label": offer.condition.description,
+        "evidence_needed": offer.condition.evidence_requirement, "effect": "alternative", "required": False,
+        "predicate": predicate.as_dict(),
+    } for index, (offer, predicate) in enumerate(alternative_filters) if predicate is not None)
+    if rating_predicate is not None:
+        findings.append({
+            "id": "rating", "label": f"Google rating {scope.rating_direction} {scope.rating:g}",
+            "evidence_needed": "Google business listing rating", "effect": "required", "required": False,
+            "predicate": rating_predicate.as_dict(),
+        })
     repository = CampaignRepository(session, workspace_id=product.workspace_id)
     run = repository.create(CampaignCreate(
-        product_id=product.id, name=proposal.target[:230], source_input=intent.search_query,
+        product_id=product.id, name=(category_label if selected_audiences else proposal.target)[:230],
+        source_input=intent.search_query,
         source_inputs={
             "buyer_plan_version": version.id, "buyer_search_request": request.request_id,
             **({"search_chat_id": chat_id} if chat_id else {}),
             "buyer_search_prompt": version.payload.get("search_prompt") or proposal.target,
             "buyer_progress": {"stage": "queued", "found": 0, "checked": 0, "matched": 0},
             "search_intent": intent.model_dump(mode="json"),
+            **({"search_scope": scope.model_dump(mode="json")} if scope else {}),
             "discovery_tasks": [task.model_dump(mode="json") for task in tasks],
             "search_contract_hash": search_contract_hash(intent, contract),
             "business_index_segment_id": segment.id,
             "business_index_contract": {"opportunity_type": OpportunityType.ANY.value, "search_contract": contract.as_dict()},
-            "buyer_criteria": [{"id": key, "label": criterion.description, "evidence_needed": criterion.evidence_requirement,
-                                "effect": criterion.mode.value, "required": key in selected,
-                                "predicate": predicate.as_dict() if predicate is not None else None}
-                               for key, criterion, predicate in criteria],
+            "buyer_criteria": findings,
         },
         max_leads=request.result_limit, channels=["manual"],
     ), commit=False)

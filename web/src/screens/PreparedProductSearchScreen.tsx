@@ -1,7 +1,8 @@
 import { ArrowRight, ArrowUp, LoaderCircle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useAppData } from "../state/app-data";
-import type { DiscoveryResult, LeadUpdateInput, PreparedProductSearch, SearchChat } from "../types/domain";
+import type { DiscoveryResult, LeadUpdateInput, PreparedProductSearch, SearchChat, SearchScopeSelection } from "../types/domain";
+import { SearchScopeFields, suggestedSearchCountry } from "./SearchScopeFields";
 
 const DISMISSAL_REASONS = ["Wrong business type", "Outside my market", "Weak buying signal"];
 
@@ -26,7 +27,7 @@ export function PreparedProductSearchScreen({
   const [draft, setDraft] = useState("");
   const [pendingMessage, setPendingMessage] = useState("");
   const [locationInput, setGeography] = useState<string>();
-  const [limit, setLimit] = useState<string>();
+  const [scopeInput, setScopeInput] = useState<SearchScopeSelection>();
   const [criteria, setCriteria] = useState<string[]>();
   const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -34,6 +35,7 @@ export function PreparedProductSearchScreen({
   const [results, setResults] = useState<DiscoveryResult[]>([]);
   const [reviewing, setReviewing] = useState("");
   const [savingDefault, setSavingDefault] = useState(false);
+  const [defaultSaved, setDefaultSaved] = useState(false);
   const submitId = useRef<string>();
   const submitting = useRef(false);
   const newChatId = useRef<string>();
@@ -109,19 +111,40 @@ export function PreparedProductSearchScreen({
   const decisions = plan?.criteria.filter(({ verifiable, effect }) => verifiable && effect !== "alternative") ?? [];
   const savedSettings = plan?.latest_run?.version_id && plan.latest_run.version_id === plan.version_id
     ? plan.latest_run : undefined;
-  const geography = locationInput ?? savedSettings?.geography ?? "";
+  const planScope = plan?.scope;
+  const baseScope = savedSettings?.scope ?? planScope?.selection;
+  const geography = locationInput ?? (baseScope?.city_ids.length ? "" : savedSettings?.geography ??
+    (planScope && !plan?.geography_assumed ? plan?.geography : undefined)) ?? "";
+  const draftScope = scopeInput ?? (baseScope && {
+    ...baseScope,
+    country_code: baseScope.country_code ?? suggestedSearchCountry(geography),
+  });
+  const chosenAudiences = planScope?.audiences.filter(({ id }) => draftScope?.audience_ids.includes(id)) ?? [];
+  const scope = planScope && {
+    ...planScope,
+    requires_market: chosenAudiences.length
+      ? chosenAudiences.some(({ requires_market }) => requires_market) : planScope.requires_market,
+    rating: chosenAudiences.length && !chosenAudiences.some(({ offers_google_rating }) => offers_google_rating)
+      ? null : planScope.rating,
+  };
+  const scopeValue = draftScope && (scope?.rating ? draftScope : { ...draftScope, rating: null, rating_direction: null });
   const selected = criteria ?? savedSettings?.enforced_criteria ?? decisions.map(({ id }) => id);
-  const resultLimit = limit ?? String(savedSettings?.result_limit ?? plan?.result_limit ?? 25);
-  const numberOfLeads = Number(resultLimit);
-  const needsLocation = Boolean(plan?.requires_geography || plan?.geography_assumed);
+  const numberOfLeads = savedSettings?.result_limit ?? plan?.result_limit ?? 25;
+  const needsLocation = Boolean((scope?.requires_market ?? plan?.requires_geography) || plan?.geography_assumed);
   const ready = plan?.status === "ready";
   const waiting = lastTurn?.status === "pending" || plan?.status === "pending";
   const opening = !chatId && !reviewedRunId && !error;
   const canSend = Boolean(draft.trim()) && !busy && !waiting && !opening;
-  const canRun = ready && !busy && !running && (!needsLocation || Boolean(geography.trim())) &&
+  const validRating = scopeValue?.rating == null ||
+    (Number.isFinite(scopeValue.rating) && scopeValue.rating >= 0 && scopeValue.rating <= 5);
+  const validScope = !scope || Boolean(scopeValue &&
+    (!scope.offers.length || scopeValue.offer_ids.length) && (!scope.audiences.length || scopeValue.audience_ids.length) &&
+    validRating);
+  const canRun = ready && !busy && !running && validScope &&
+    (!needsLocation || Boolean(geography.trim() || scopeValue?.city_ids.length)) &&
     Number.isInteger(numberOfLeads) && numberOfLeads >= 1 && numberOfLeads <= 100;
 
-  const changedInput = () => { submitId.current = undefined; };
+  const changedInput = () => { submitId.current = undefined; setDefaultSaved(false); };
 
   const send = async () => {
     if (!canSend || submitting.current) return;
@@ -136,7 +159,10 @@ export function PreparedProductSearchScreen({
       messageRequest.current = { text: message, id: crypto.randomUUID() };
     }
     try {
-      const response = await territoryApi.sendSearchChatMessage(selectedProductId, id, messageRequest.current.id, message);
+      const response = await territoryApi.sendSearchChatMessage(selectedProductId, id, messageRequest.current.id, message,
+        plan?.version_id && scopeValue && validRating
+          ? { version_id: plan.version_id, scope: scopeValue, geography: geography.trim() || undefined }
+          : undefined);
       setChat(response);
       setPlan(response.plan);
       setChatId(response.id);
@@ -158,7 +184,7 @@ export function PreparedProductSearchScreen({
 
   function setLocationAndFilters() {
     setGeography(undefined);
-    setLimit(undefined);
+    setScopeInput(undefined);
     setCriteria(undefined);
     changedInput();
   }
@@ -170,6 +196,20 @@ export function PreparedProductSearchScreen({
       setChat((current) => current ? { ...current, default_location: saved.location } : current);
     } catch {
       setError("Couldn’t save the product’s location preference.");
+    } finally {
+      setSavingDefault(false);
+    }
+  };
+
+  const saveDefaultScope = async () => {
+    if (!scopeValue || !plan?.version_id) return;
+    setSavingDefault(true);
+    setError("");
+    try {
+      await territoryApi.saveSearchChatScope(selectedProductId, plan.version_id, scopeValue, geography.trim() || null);
+      setDefaultSaved(true);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Couldn’t save the product’s search scope.");
     } finally {
       setSavingDefault(false);
     }
@@ -188,6 +228,7 @@ export function PreparedProductSearchScreen({
         geography: geography.trim() || undefined,
         result_limit: searchLimit,
         enforced_criteria: selected,
+        scope: scopeValue,
       });
       submitId.current = undefined;
       setResults([]);
@@ -259,7 +300,8 @@ export function PreparedProductSearchScreen({
       </div> : null}
       {showPlan ? <div className="audience-compact-card">
         <div className="audience-compact-section audience-product-draft">
-          {plan?.target ? <p className="audience-plan-target">{plan.target}</p> : null}
+          {scope?.audiences.length ? <h2 className="audience-plan-target">Search scope</h2> :
+            plan?.target ? <p className="audience-plan-target">{plan.target}</p> : null}
           {plan?.status === "blocked" ? (
             <p className="audience-row-status">{plan.unavailable_filters?.length
               ? `The connected sources can’t verify ${plan.unavailable_filters.slice(0, 2).join(" or ")}. Refine the search to continue.`
@@ -269,25 +311,23 @@ export function PreparedProductSearchScreen({
             {plan.sources.length ? <p className="audience-row-status">
               {[geography || plan.geography, ...plan.sources].filter(Boolean).join(" · ")}
             </p> : null}
-            {needsLocation ? <label className="field">
+            {scope && scopeValue ? <SearchScopeFields scope={scope} value={scopeValue} geography={geography}
+              disabled={running || savingDefault} onChange={(next) => { changedInput(); setScopeInput(next); }}
+              onGeography={(next) => { changedInput(); setGeography(next); }} /> : null}
+            {!scope && needsLocation ? <label className="field">
               <span>{plan.geography_assumed ? "Confirm city or region" : "City or region"}</span>
               <input required maxLength={120} value={geography} placeholder={plan.geography ?? undefined}
                 disabled={running} onChange={(event) => { changedInput(); setGeography(event.target.value); }} />
               {plan.geography_assumed && plan.geography && !geography ? <button className="secondary" type="button"
                 onClick={() => { changedInput(); setGeography(plan.geography ?? ""); }}>Use {plan.geography}</button> : null}
             </label> : null}
-            {showStarter ? filterChoices : decisions.length ? <p className="audience-row-status">
+            {scope || showStarter ? filterChoices : decisions.length ? <p className="audience-row-status">
               {decisions.filter(({ id }) => selected.includes(id)).map(({ label, effect }) =>
                 effect === "excluded" ? `Exclude ${label}` : label).join(" · ")}
             </p> : null}
+            {!scope && ((!showStarter && decisions.length > 0) || (chatId && (confirmedLocation || chat?.default_location))) ? (
             <details className="audience-plan-options">
-              <summary>{resultLimit} leads maximum{decisions.length && !showStarter ? " · Edit filters" : " · Edit limit"}</summary>
-              <div className="audience-draft-selection">
-                <label className="field"><span>Maximum leads</span>
-                  <input type="number" min={1} max={100} value={resultLimit} disabled={running}
-                    onChange={(event) => { changedInput(); setLimit(event.target.value); }} />
-                </label>
-              </div>
+              <summary>Search options</summary>
               {chatId && confirmedLocation && confirmedLocation !== chat?.default_location ? (
                 <button type="button" className="secondary" disabled={savingDefault || running}
                   onClick={() => void rememberLocation(confirmedLocation)}>Remember {confirmedLocation} for this product</button>
@@ -295,8 +335,8 @@ export function PreparedProductSearchScreen({
               {chatId && chat?.default_location ? <button type="button" className="secondary" disabled={savingDefault || running}
                 onClick={() => void rememberLocation(null)}>Clear saved location</button> : null}
               {!showStarter ? filterChoices : null}
-            </details>
-            {(plan.audience_options?.length ?? 0) > 0 && !running ? <details className="audience-plan-options">
+            </details>) : null}
+            {!scope?.audiences.length && (plan.audience_options?.length ?? 0) > 0 && !running ? <details className="audience-plan-options">
               <summary>Explore another audience</summary>
               <div className="audience-trade-chips">
                 {plan.audience_options?.map((option, index) => <button className="secondary" key={index}
@@ -323,7 +363,9 @@ export function PreparedProductSearchScreen({
         </div>
         <div className="audience-footer-submit"><div>
           {ready ? <>
-            {(plan?.audience_options?.length ?? 0) > 0 && numberOfLeads > 5 ? (
+            {scope ? <button type="button" className="secondary" disabled={!validScope || savingDefault || running || defaultSaved}
+              onClick={() => void saveDefaultScope()}>{defaultSaved ? "Default saved" : "Save as product default"}</button> : null}
+            {!scope && (plan?.audience_options?.length ?? 0) > 0 && numberOfLeads > 5 ? (
               <button type="button" className="secondary" disabled={!canRun}
                 onClick={() => { changedInput(); void run(5); }}>Run sample · up to 5</button>
             ) : null}

@@ -20493,6 +20493,35 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .search-chat-run-history { align-self: start; max-width: 100%; }
 .search-chat-run-history select { max-width: 100%; }
 
+.search-scope-fields { display: grid; gap: 16px; }
+.search-scope-fields fieldset { border: 0; display: grid; gap: 8px; margin: 0; min-width: 0; padding: 0; }
+.search-scope-fields legend { font-weight: 650; margin-bottom: 7px; padding: 0; }
+.search-scope-fields p,
+.search-scope-fields small { color: var(--af-text-muted); margin: 0; }
+.search-scope-options { display: flex; flex-wrap: wrap; gap: 7px; }
+.search-scope-offer { align-content: start; display: grid; gap: 4px; }
+.search-scope-offer small { max-width: 210px; }
+.search-scope-chip {
+  align-items: center;
+  border: 1px solid var(--af-border-strong);
+  border-radius: 16px;
+  cursor: pointer;
+  display: inline-flex;
+  gap: 6px;
+  justify-self: start;
+  min-height: 32px;
+  padding: 4px 10px;
+}
+.search-scope-chip:has(:checked) {
+  background: var(--af-accent-weak);
+  border-color: var(--af-accent);
+  color: var(--af-accent-ink);
+}
+.search-scope-chip:has(:disabled) { cursor: default; opacity: .65; }
+.search-scope-chip input { accent-color: var(--af-accent); margin: 0; }
+.search-scope-market { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); }
+.search-scope-rating { max-width: 160px; }
+
 .new-leads-banner {
   align-items: center;
   display: flex;

@@ -18,7 +18,7 @@ from leads.repository import LeadRepository
 from leads.schemas import LeadRead
 from leads.workspace import WorkspaceLeadService
 from products import search_planning
-from products.prepared_search import RunPreparedSearch, read_prepared_search, start_prepared_search
+from products.prepared_search import RunPreparedSearch, read_prepared_search, search_scope_context, start_prepared_search
 from products.search_chats import (
     SearchChatPreferences, list_search_chats, read_search_chat, save_search_chat_preferences,
 )
@@ -26,6 +26,7 @@ from products.schemas import BasicProductCreate, ProductUpdate
 from products.service import ProductService
 from shared.errors import ConflictError, NotFoundError, ValidationError
 from source_providers.registry import SourceProviderRegistry
+from territories.location_catalog import cities
 from tests.test_business_index import RecordingSourceRegistry
 from tests.test_source_requests import FakeEmbeddingClient
 from tests.test_smoke_campaign import FakeWorkflowLLM
@@ -421,3 +422,124 @@ def test_product_search_chat_clarifies_scope_and_keeps_history_separate(monkeypa
         revised = search_planning.enqueue_chat_message(session, product, "revised", "opening", None)
         assert revised.payload["starter_key"] != opening.payload["starter_key"]
         assert read_search_chat(session, product, "revised", registry).plan.status == "pending"
+
+
+def test_search_scope_choices_drive_discovery_and_reopen_as_product_defaults():
+    engine = create_engine("sqlite:///:memory:")
+    create_database(engine)
+    registry = SourceProviderRegistry.configured(
+        google_places_configured=True, search_configured=False, openstreetmap_enabled=True,
+    )
+    with Session(engine, expire_on_commit=False) as session:
+        queue = QueueRepository(session)
+        business_offer = ProductService(session, workspace_id="workspace:scope").create(
+            BasicProductCreate(product_name="Site studio", product_description="New websites and website upgrades"),
+        )
+        queue.complete(queue.claim_next().id)
+        opening = search_planning.enqueue_chat_message(session, business_offer, "start", "open", None)
+
+        def generate(*, response_model, **_):
+            return response_model.model_validate({
+                "message": "Suggested scope",
+                "proposal": {
+                    "target": "Local service businesses",
+                    "scope_offers": [
+                        {"label": "New website", "condition": {
+                            "id": "missing", "description": "No verified website", "mode": "alternative",
+                            "attribute_key": "website_status", "operator": "equals", "value": "missing",
+                        }},
+                        {"label": "Website upgrade", "condition": {
+                            "id": "offline", "description": "Website unavailable or parked", "mode": "alternative",
+                            "attribute_key": "website_status", "operator": "in", "value": ["unavailable", "parked"],
+                        }},
+                        {"label": "Fresh branding", "condition": {
+                            "id": "brand", "description": "Looks dated", "mode": "alternative",
+                        }},
+                    ],
+                    "scope_audiences": [
+                        {"label": "Plumbers", "category": "Plumbing", "queries": [
+                            {"provider_id": "google_places", "query": "plumbers in {geography}"},
+                        ]},
+                        {"label": "Electricians", "category": "Electrical", "queries": [
+                            {"provider_id": "openstreetmap", "query": "electricians in {geography}"},
+                        ]},
+                    ],
+                    "scope_rating": {"question": "Set a minimum Google rating?", "direction": "minimum"},
+                },
+            })
+
+        search_planning.generate_search_plan(
+            session, SimpleNamespace(client=lambda *_, **__: SimpleNamespace(generate_object=generate)),
+            queue.claim_next(), registry,
+        )
+        queue.complete(opening.id)
+        plan = read_search_chat(session, business_offer, "start", registry).plan
+        assert plan.status == "ready" and plan.requires_geography and plan.scope.show_market
+        assert plan.result_limit == 25
+        assert [offer.label for offer in plan.scope.offers] == ["New website", "Website upgrade"]
+        assert [audience.label for audience in plan.scope.audiences] == ["Plumbers", "Electricians"]
+        assert plan.scope.selection.offer_ids == [plan.scope.offers[0].id]
+        assert plan.scope.selection.audience_ids == [plan.scope.audiences[0].id]
+        ca_cities = [city for city in cities("CA") if city["name"] in {"Ottawa", "Calgary"}]
+        selection = search_planning.SearchScopeSelection(
+            offer_ids=[offer.id for offer in plan.scope.offers],
+            audience_ids=[audience.id for audience in plan.scope.audiences],
+            city_ids=[city["id"] for city in ca_cities], country_code="CA",
+            rating=4.2, rating_direction="minimum",
+        )
+        context = search_scope_context(session, business_offer, opening.id, selection, registry, chat_id="start")
+        assert context["offers"] == ["New website", "Website upgrade"]
+        assert context["markets"] == [city["label"] for city in ca_cities]
+        assert queue.claim_next() is None
+        with pytest.raises(ValidationError, match="selected country"):
+            search_scope_context(
+                session, business_offer, opening.id, selection.model_copy(update={"country_code": "US"}), registry,
+            )
+        with pytest.raises(ValidationError, match="cannot apply this Google rating"):
+            search_scope_context(
+                session, business_offer, opening.id,
+                selection.model_copy(update={"audience_ids": [plan.scope.audiences[1].id]}), registry,
+            )
+        save_search_chat_preferences(session, business_offer, SearchChatPreferences(scope=selection))
+        reopened = search_planning.enqueue_chat_message(session, business_offer, "reopened", "open", None)
+        assert queue.claim_next() is None
+        prepared = read_search_chat(session, business_offer, "reopened", registry).plan
+        assert prepared.scope.selection == selection
+
+        refinement = search_planning.enqueue_chat_message(
+            session, business_offer, "start", "refine", "Only plumbers in Ottawa",
+            selected_scope=context, expected_version_id=opening.id,
+        )
+
+        def refine(*, response_model, context, **_):
+            assert context["selected_scope"]["markets"] == [city["label"] for city in ca_cities]
+            reply = generate(response_model=response_model)
+            return reply.model_copy(update={"scope_edit": search_planning.SearchScopeEdit(
+                audience_labels=["Plumbers"], cities=["Ottawa"], country_code="CA",
+            )})
+
+        search_planning.generate_search_plan(
+            session, SimpleNamespace(client=lambda *_, **__: SimpleNamespace(generate_object=refine)),
+            queue.claim_next(), registry,
+        )
+        queue.complete(refinement.id)
+        refined = read_search_chat(session, business_offer, "start", registry).plan.scope.selection
+        assert refined.audience_ids == [plan.scope.audiences[0].id]
+        assert refined.city_ids == [city["id"] for city in ca_cities if city["name"] == "Ottawa"]
+        assert read_search_chat(session, business_offer, "reopened", registry).plan.scope.selection == selection
+        run = start_prepared_search(
+            session, business_offer,
+            RunPreparedSearch(version_id=reopened.id, request_id="run", scope=selection), registry,
+        )
+        stored = session.get(CampaignModel, run.id)
+        assert run.result_limit == 25 and run.scope == selection
+        assert {(task["input"]["business_category"], task["input"]["location"])
+                for task in stored.source_inputs["discovery_tasks"]} == {
+            (category, city["label"]) for category in ("Plumbing", "Electrical") for city in ca_cities
+        }
+        contract = stored.source_inputs["business_index_contract"]["search_contract"]
+        assert contract["all_of"] == [{"key": "google_rating", "operator": "greater_than_or_equal", "value": 4.2}]
+        assert contract["any_of"] == [
+            {"key": "website_status", "operator": "equals", "value": "missing"},
+            {"key": "website_status", "operator": "in", "value": ["unavailable", "parked"]},
+        ]

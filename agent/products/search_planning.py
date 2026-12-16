@@ -20,7 +20,8 @@ from shared.errors import ConflictError, ValidationError
 from shared.utils import utcnow
 from source_providers.catalog import GOOGLE_PLACES_PROVIDER_ID, OPENSTREETMAP_PROVIDER_ID
 from source_providers.registry import SourceProviderRegistry
-from source_requests.schemas import SearchIntentCriterion
+from source_requests.schemas import SearchCriterionMode, SearchIntentCriterion
+from territories.location_catalog import cities
 
 
 class BuyerResearch(BaseModel):
@@ -36,6 +37,40 @@ class ProposedQuery(BaseModel):
     query: str = Field(min_length=1, max_length=500)
 
 
+class SearchScopeOffer(BaseModel):
+    label: str = Field(min_length=1, max_length=72)
+    condition: SearchIntentCriterion
+
+
+class SearchScopeAudience(BaseModel):
+    label: str = Field(min_length=1, max_length=72)
+    category: str = Field(min_length=1, max_length=120)
+    queries: list[ProposedQuery] = Field(min_length=1, max_length=4)
+
+
+class SearchScopeRating(BaseModel):
+    question: str = Field(min_length=1, max_length=140)
+    direction: Literal["minimum", "maximum"]
+
+
+class SearchScopeSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    offer_ids: list[str] = Field(default_factory=list, max_length=4)
+    audience_ids: list[str] = Field(default_factory=list, max_length=4)
+    country_code: Literal["CA", "US"] | None = None
+    city_ids: list[str] = Field(default_factory=list, max_length=5)
+    rating: float | None = Field(default=None, ge=0, le=5)
+    rating_direction: Literal["minimum", "maximum"] | None = None
+
+
+class SearchScopeEdit(BaseModel):
+    offer_labels: list[str] | None = Field(default=None, max_length=4)
+    audience_labels: list[str] | None = Field(default=None, max_length=4)
+    country_code: Literal["CA", "US"] | None = None
+    cities: list[str] | None = Field(default=None, max_length=5)
+
+
 class BuyerSearchProposal(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -48,11 +83,15 @@ class BuyerSearchProposal(BaseModel):
     audience_options: list[Annotated[str, Field(min_length=3, max_length=240)]] = Field(default_factory=list, max_length=3)
     queries: list[ProposedQuery] = Field(default_factory=list, max_length=8)
     criteria: list[SearchIntentCriterion] = Field(default_factory=list, max_length=12)
+    scope_offers: list[SearchScopeOffer] = Field(default_factory=list, max_length=4)
+    scope_audiences: list[SearchScopeAudience] = Field(default_factory=list, max_length=4)
+    scope_rating: SearchScopeRating | None = None
 
 
 class SearchChatReply(BaseModel):
     message: str = Field(min_length=1, max_length=1500)
     proposal: BuyerSearchProposal | None = None
+    scope_edit: SearchScopeEdit | None = None
 
 
 class SearchChatStarter(SearchChatReply):
@@ -102,13 +141,68 @@ def plan_sources(registry: SourceProviderRegistry):
 
 
 def discovery_queries(proposal: BuyerSearchProposal, registry: SourceProviderRegistry) -> list[ProposedQuery]:
+    return _available_queries(proposal.queries, registry)
+
+
+def _available_queries(values: list[ProposedQuery], registry: SourceProviderRegistry) -> list[ProposedQuery]:
     available = {provider.id for provider in plan_sources(registry)}
     queries: dict[str, ProposedQuery] = {}
-    for query in proposal.queries:
+    for query in values:
         terms = query.query.replace("{geography}", "").strip()
         if query.provider_id in available and len(terms) >= 3 and not re.search(r"https?://|[{}]", terms, re.I):
             queries.setdefault(query.provider_id, query)
     return list(queries.values())
+
+
+def scope_offers(proposal: BuyerSearchProposal) -> dict[str, SearchScopeOffer]:
+    return {_scope_choice_id(offer.label): offer for offer in proposal.scope_offers
+            if offer.condition.mode != SearchCriterionMode.EXCLUDED and compile_fact_predicate(offer.condition) is not None}
+
+
+def scope_audiences(proposal: BuyerSearchProposal, registry: SourceProviderRegistry) -> dict[str, SearchScopeAudience]:
+    choices = {}
+    for audience in proposal.scope_audiences:
+        if queries := _available_queries(audience.queries, registry):
+            choices[_scope_choice_id(audience.label)] = audience.model_copy(update={"queries": queries})
+    return choices
+
+
+def _scope_choice_id(label: str) -> str:
+    return _fingerprint({"label": " ".join(label.casefold().split())})[:16]
+
+
+def _refined_scope(
+    current: dict, edit: SearchScopeEdit | None, proposal: BuyerSearchProposal, registry: SourceProviderRegistry,
+) -> tuple[SearchScopeSelection, bool]:
+    selection = SearchScopeSelection.model_validate(current)
+    if edit is None:
+        return selection, False
+    if edit.offer_labels is not None:
+        available = scope_offers(proposal)
+        requested = [_scope_choice_id(label) for label in edit.offer_labels]
+        if all(key in available for key in requested):
+            selection.offer_ids = requested
+    if edit.audience_labels is not None:
+        available = scope_audiences(proposal, registry)
+        requested = [_scope_choice_id(label) for label in edit.audience_labels]
+        if all(key in available for key in requested):
+            selection.audience_ids = requested
+    if edit.cities is not None:
+        country = edit.country_code or selection.country_code
+        catalog = cities(country) if country else []
+        by_label = {city["label"].casefold(): city["id"] for city in catalog}
+        matches = []
+        for label in edit.cities:
+            normalized = label.strip().casefold()
+            candidates = [city["id"] for city in catalog if city["name"].casefold() == normalized]
+            match = by_label.get(normalized) or (candidates[0] if len(candidates) == 1 else None)
+            if match is None:
+                return selection, False
+            matches.append(match)
+        selection.country_code = country
+        selection.city_ids = list(dict.fromkeys(matches))
+        return selection, True
+    return selection, False
 
 
 def needs_geography(queries: list[ProposedQuery], registry: SourceProviderRegistry) -> bool:
@@ -149,6 +243,7 @@ def search_plan_content(session: Session, job: QueueJobModel) -> QueueJobModel:
 
 def enqueue_chat_message(
     session: Session, product: ProductModel, chat_id: str, request_id: str, message: str | None,
+    *, selected_scope: dict | None = None, expected_version_id: str | None = None,
 ) -> QueueJobModel:
     session.refresh(product, with_for_update=True)
     if product.archived_at:
@@ -158,6 +253,11 @@ def enqueue_chat_message(
     if existing is not None:
         return existing
     latest = session.scalar(jobs.order_by(QueueJobModel.created_at.desc(), QueueJobModel.id.desc()).limit(1))
+    inputs = _product_inputs(product)
+    if expected_version_id is not None and (
+        latest is None or latest.id != expected_version_id or latest.payload.get("input_fingerprint") != _fingerprint(inputs)
+    ):
+        raise ConflictError("Review the latest search scope before sending another message.")
     content = search_plan_content(session, latest) if latest is not None else None
     if content is not None and content.status in {JobStatus.QUEUED.value, JobStatus.RUNNING.value}:
         raise ConflictError("Wait for ScoutLead to reply before sending another message.")
@@ -165,7 +265,6 @@ def enqueue_chat_message(
         latest.payload.get("search_prompt") is not None or content.payload.get("assistant_reply") is not None
     ):
         raise ConflictError("This search chat has already started.")
-    inputs = _product_inputs(product)
     if latest is not None and latest.payload.get("search_prompt") is not None:
         title = latest.payload["chat_title"]
     else:
@@ -175,11 +274,14 @@ def enqueue_chat_message(
         "search_chat_id": chat_id, "chat_request_id": request_id, "search_prompt": message,
         "chat_title": title,
     }
+    if selected_scope is not None:
+        payload["selected_scope"] = selected_scope
     source = None
     if message is None:
-        location = (product.source_evidence or {}).get("search_chat_preferences", {}).get("location")
-        payload["starter_location"] = location
-        key = _fingerprint({"version": 1, "product": inputs})
+        preferences = (product.source_evidence or {}).get("search_chat_preferences", {})
+        payload["starter_location"] = preferences.get("location")
+        payload["starter_scope"] = preferences.get("scope")
+        key = _fingerprint({"version": 2, "product": inputs})
         source = session.scalar(search_chat_jobs(product.id).where(
             QueueJobModel.payload["starter_key"].as_string() == key,
             QueueJobModel.status.in_([JobStatus.QUEUED.value, JobStatus.RUNNING.value]) |
@@ -331,10 +433,19 @@ def _generate_chat_reply(
         if turn.payload["search_prompt"] is not None or turn.payload.get("assistant_reply")
     ]
     message = job.payload["search_prompt"]
+    selected_scope = job.payload.get("selected_scope")
     prompt = message if message is not None else (
         "Open the conversation with a reusable search proposal based on the product's name, description and link. "
-        "Pick one narrow buyer category with the strongest support in the product details, and at most one "
-        "verifiable buying signal to suggest as a required criterion. Keep target a short audience label and "
+        "Pick one narrow buyer category with the strongest support in the product details. If it is useful to choose "
+        "who to search, return up to four scope_audiences ordered by fit, each with a query for its best available source. "
+        "When the product has distinct offers that imply different observable buying signals, return scope_offers "
+        "with the product's own offer labels and one positive verifiable condition per label (mode=alternative). "
+        "Keep those offer conditions in scope_offers without repeating them in criteria. "
+        "For example a new website offer could require verified absence, and a website upgrade offer could "
+        "look for an existing URL with a verified issue such as a parked or unavailable site. "
+        "Only propose scope_rating when Google rating directly affects buyer fit and Google listing data is available. "
+        "Use a short question and a direction, leaving the threshold to the user. Never infer a rating threshold. "
+        "Omit irrelevant control groups. Keep target a short audience label and "
         "leave geography unspecified. Include the proposal even when "
         "the location is missing, so the user can edit the search before running it. If the product details "
         "are too thin to propose any audience, ask one short question in message and return proposal=null. "
@@ -362,6 +473,12 @@ def _generate_chat_reply(
             "If you have enough information, give a short summary and a structured proposal for review. "
             "Use {geography} in any location-specific provider query. Use only available providers and "
             "supported fact keys. On user turns only mark conditions required or excluded when the user asked for them. "
+            "Use the selected search scope as confirmed input. Preserve its choices unless the user changes them. "
+            "Return relevant scope choices in the revised proposal. For an explicit choice change, populate scope_edit "
+            "with the final selected labels from the proposal. For a confirmed city edit, give the full final list of "
+            "city names and its country_code. Leave scope_edit unset for conversation or when no choice changed. "
+            "When only the market is missing, return the "
+            "proposal with geography unset so the user can select the market directly. "
             "Use alternative criteria for optional recommendations. Keep explicit requirements even if no "
             "source can verify them, using attribute_key=null and explaining the limitation. Never "
             "substitute a generic proxy for a buying signal. "
@@ -374,6 +491,7 @@ def _generate_chat_reply(
             "product": inputs, "website_excerpt": website_text or None, "buyer_research": research,
             "product_preferences": memory, "conversation": messages, "previous_search": previous,
             "last_run_settings": confirmed_settings,
+            "selected_scope": selected_scope,
             "sources": [{"id": p.id, "label": p.label, "capabilities": sorted(p.capabilities),
                          "adapter_kind": p.adapter_kind} for p in plan_sources(registry)],
             "facts": fact_catalog_for_prompt(),
@@ -385,17 +503,30 @@ def _generate_chat_reply(
         proposal.geography = None
         proposal.geography_assumed = False
         proposal.country_code = None
-        proposal.criteria = [criterion for criterion in proposal.criteria if compile_fact_predicate(criterion) is not None]
+        proposal.result_limit = 25
         values["assistant_reply"] = f"Suggested audience: {proposal.target}"
         values["proposal"] = proposal.model_dump(mode="json")
     elif reply.proposal is not None:
         queries = discovery_queries(reply.proposal, registry)
         geography = usable_geography(reply.proposal.geography, queries)
-        if needs_geography(queries, registry) and (not geography or reply.proposal.geography_assumed):
+        if selected_scope is None and not reply.proposal.scope_audiences and not reply.proposal.scope_offers and (
+            needs_geography(queries, registry) and (not geography or reply.proposal.geography_assumed)
+        ):
             values["assistant_reply"] = "What city or region should I search?"
             values["draft_proposal"] = reply.proposal.model_dump(mode="json")
         else:
             values["proposal"] = reply.proposal.model_dump(mode="json")
+            if selected_scope is not None:
+                snapshot, edited_cities = _refined_scope(
+                    selected_scope["selection"], reply.scope_edit, reply.proposal, registry,
+                )
+                values["starter_scope"] = snapshot.model_dump(mode="json")
+                if edited_cities:
+                    values["proposal"]["geography"] = None
+                elif not geography and not snapshot.city_ids and len(selected_scope["markets"]) == 1:
+                    values["proposal"]["geography"] = selected_scope["markets"][0]
+                if reply.scope_edit and reply.scope_edit.cities is not None and not edited_cities:
+                    values["assistant_reply"] = "Choose the city in the search scope to apply that change."
     _save_plan_payload(session, job_id, **values)
 
 

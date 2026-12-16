@@ -303,15 +303,23 @@ export class ApiClient {
     return this.request<import("../types/domain").SearchChat>(`/products/${productId}/search-chats/${chatId}`);
   }
 
-  sendSearchChatMessage(productId: string, chatId: string, requestId: string, message?: string) {
+  sendSearchChatMessage(productId: string, chatId: string, requestId: string, message?: string,
+    search?: { version_id: string; scope: import("../types/domain").SearchScopeSelection; geography?: string }) {
     return this.request<import("../types/domain").SearchChat>(`/products/${productId}/search-chats/${chatId}/messages`, {
-      method: "POST", body: { request_id: requestId, message },
+      method: "POST", body: { request_id: requestId, message, ...search },
     });
   }
 
   saveSearchChatLocation(productId: string, location: string | null) {
     return this.request<{ location: string | null }>(`/products/${productId}/search-chat-preferences`, {
       method: "PUT", body: { location },
+    });
+  }
+
+  saveSearchChatScope(productId: string, versionId: string, scope: import("../types/domain").SearchScopeSelection,
+    location: string | null) {
+    return this.request(`/products/${productId}/search-chat-preferences`, {
+      method: "PUT", body: { version_id: versionId, scope, location },
     });
   }
 
