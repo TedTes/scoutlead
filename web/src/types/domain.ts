@@ -106,15 +106,31 @@ export type PreparedCriterion = {
 export type PreparedProductSearch = {
   status: "not_requested" | "pending" | "failed" | "ready" | "blocked";
   version_id: string | null;
+  prompt?: string | null;
   target: string | null;
   geography: string | null;
   requires_geography: boolean;
+  geography_assumed?: boolean;
+  result_limit?: number;
+  audience_options?: string[];
   sources: string[];
+  google_requests_today?: number | null;
+  google_requests_month?: number | null;
+  provider_costs?: string[];
+  unavailable_filters?: string[];
   criteria: PreparedCriterion[];
   latest_run: PreparedProductRun | null;
 };
 
-export type PreparedProductRun = Pick<DiscoveryRun, "id" | "status">;
+export type PreparedProductRun = Pick<DiscoveryRun, "id" | "status"> & {
+  version_id?: string | null;
+  geography?: string | null;
+  result_limit?: number | null;
+  enforced_criteria?: string[];
+  progress?: { stage?: string; found?: number; checked?: number; matched?: number; already_seen?: number; unverified?: number };
+  resume_at?: string | null;
+  refinement?: string | null;
+};
 
 export type RunPreparedSearchInput = {
   version_id: string;

@@ -287,12 +287,24 @@ export class ApiClient {
     });
   }
 
-  getPreparedProductSearch(productId: string) {
-    return this.request<import("../types/domain").PreparedProductSearch>(`/products/${productId}/search-plan`);
+  getPreparedProductSearch(productId: string, versionId?: string, runId?: string) {
+    const params = new URLSearchParams();
+    if (versionId) params.set("version_id", versionId);
+    if (runId) params.set("run_id", runId);
+    const query = params.size ? `?${params}` : "";
+    return this.request<import("../types/domain").PreparedProductSearch>(`/products/${productId}/search-plan${query}`);
   }
 
-  prepareProductSearch(productId: string) {
-    return this.request<import("../types/domain").PreparedProductSearch>(`/products/${productId}/search-plan`, { method: "POST" });
+  previewProductWebsite(sourceUrl: string) {
+    return this.request<{ product_name: string; product_description: string }>("/products/website-preview", {
+      method: "POST", body: { source_url: sourceUrl },
+    });
+  }
+
+  prepareProductSearch(productId: string, prompt?: string, previousVersionId?: string) {
+    return this.request<import("../types/domain").PreparedProductSearch>(`/products/${productId}/search-plan`, {
+      method: "POST", body: prompt ? { prompt, previous_version_id: previousVersionId } : undefined,
+    });
   }
 
   runPreparedProductSearch(productId: string, input: import("../types/domain").RunPreparedSearchInput) {
@@ -429,10 +441,12 @@ export class ApiClient {
     contacted?: import("../types/domain").ContactedFilters;
     includeEvaluations?: boolean;
     productId?: string;
+    createdAfter?: string;
   } = {}) {
     const params = new URLSearchParams();
     if (input.view) params.set("view", input.view);
     if (input.productId) params.set("product_id", input.productId);
+    if (input.createdAfter) params.set("created_after", input.createdAfter);
     if (input.limit !== undefined) params.set("limit", String(input.limit));
     if (input.offset !== undefined) params.set("offset", String(input.offset));
     if (input.search?.trim()) params.set("search", input.search.trim());

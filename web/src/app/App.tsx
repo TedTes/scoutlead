@@ -94,6 +94,17 @@ function AppShell({
   const navigationStorageKey = `scoutlead:last-view:${accountId || "local"}`;
   const workflowStorageKey = `scoutlead:last-workflow:${accountId || "local"}`;
   const accountStorageKey = `scoutlead:account-section:${accountId || "local"}`;
+  const visitStorageKey = `scoutlead:last-visit:${accountId || "local"}`;
+  const [previousVisit] = useState(() => {
+    try {
+      const value = localStorage.getItem(visitStorageKey);
+      return value && Number.isFinite(Date.parse(value)) ? value : undefined;
+    } catch {
+      return undefined;
+    }
+  });
+  const [newLeadsSince, setNewLeadsSince] = useState<string>();
+  const visitHandled = useRef(false);
   const [viewMode, setViewMode] = useState<AppViewMode>(() => readStoredAppView(navigationStorageKey));
   const settingsReturnView = useRef<AppViewMode>("audiences");
   const [leadWorkflowView, setLeadWorkflowView] = useState<LeadWorkflowView>(() =>
@@ -118,6 +129,7 @@ function AppShell({
   const [deleteFolder, setDeleteFolder] = useState<AudienceFolder | null>(null);
   const [moveAudience, setMoveAudience] = useState<Territory | null>(null);
   const [newAudienceFolderId, setNewAudienceFolderId] = useState("");
+  const [savedPromptRunId, setSavedPromptRunId] = useState<string>();
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [audienceMenuId, setAudienceMenuId] = useState("");
   const [folderMenuId, setFolderMenuId] = useState("");
@@ -168,6 +180,7 @@ function AppShell({
     routePath === "/app/trace" ||
     routePath === "/app/debug/trace";
   const productProfiles = territories.filter((profile) => profile.product_id === selectedProductId);
+  const savedPromptSearches = productDiscoveryRuns.filter((run) => run.source_inputs?.buyer_search_prompt);
   const selectedRun = productDiscoveryRuns.find((run) => run.id === selectedDiscoveryRunId);
   const selectedRunExists = Boolean(
     selectedProfileId && selectedRun?.territory_id === selectedProfileId,
@@ -232,6 +245,8 @@ function AppShell({
     return [...recent.slice(0, 4), selected];
   }, [productProfiles, selectedProfileId]);
   const openWorkflowView = (nextView: LeadWorkflowView) => {
+    visitHandled.current = true;
+    setNewLeadsSince(undefined);
     setLeadWorkflowView(nextView);
     setLeadListRequestId((requestId) => requestId + 1);
     setSelectedProfileId("");
@@ -241,6 +256,7 @@ function AppShell({
   };
 
   const openAudienceOverview = () => {
+    visitHandled.current = true;
     setSelectedProfileId("");
     setSelectedDiscoveryRunId("");
     setViewMode("audiences");
@@ -248,6 +264,7 @@ function AppShell({
   };
 
   const openAudienceProfile = (profile: Territory) => {
+    visitHandled.current = true;
     setShowAllProducts(false);
     setAudienceMenuId("");
     setFolderMenuId("");
@@ -267,7 +284,9 @@ function AppShell({
     setRoutePath("/app");
   };
 
-  const startNewAudience = (folderId = "") => {
+  const startNewAudience = (folderId = "", savedRunId?: string) => {
+    visitHandled.current = true;
+    setNewLeadsSince(undefined);
     if (isTraceRoute) returnToApp();
     setShowAllProducts(false);
     setMobileRailOpen(false);
@@ -278,6 +297,7 @@ function AppShell({
     setAudienceMenuId("");
     setFolderMenuId("");
     setNewAudienceFolderId(folderId);
+    setSavedPromptRunId(savedRunId);
   };
 
   const selectScreen = (screen: AppViewMode) => {
@@ -353,12 +373,15 @@ function AppShell({
   };
 
   const changeActiveProduct = (productId: string) => {
+    visitHandled.current = true;
+    setNewLeadsSince(undefined);
     setShowAllProducts(false);
     if (productId === selectedProductId) return;
     setSelectedProductId(productId);
     setSelectedProfileId("");
     setSelectedDiscoveryRunId("");
     setNewAudienceFolderId("");
+    setSavedPromptRunId(undefined);
     if (activeScreen === "results") setViewMode("results");
   };
 
@@ -392,6 +415,32 @@ function AppShell({
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
   }, []);
+
+  useEffect(() => {
+    writeStoredValue(visitStorageKey, new Date().toISOString());
+  }, [visitStorageKey]);
+
+  useEffect(() => {
+    if (loading || !selectedProductId || !previousVisit || visitHandled.current || accountSettingsOpen || isTraceRoute) return;
+    let active = true;
+    void territoryApi.getWorkspaceLeads({
+      productId: selectedProductId, view: "inbox", createdAfter: previousVisit, limit: 1,
+    }).then((page) => {
+      if (!active || visitHandled.current) return;
+      visitHandled.current = true;
+      if (!page.total) return;
+      setSelectedProfileId("");
+      setSelectedDiscoveryRunId("");
+      setShowAllProducts(false);
+      setLeadWorkflowView("inbox");
+      setNewLeadsSince(previousVisit);
+      setViewMode("results");
+    }).catch(() => { if (active) visitHandled.current = true; });
+    return () => { active = false; };
+  }, [
+    accountSettingsOpen, isTraceRoute, loading, previousVisit, selectedProductId, setSelectedDiscoveryRunId,
+    setSelectedProfileId, territoryApi,
+  ]);
 
   useEffect(() => {
     if (loading || products.length || accountSettingsOpen || localStorage.getItem(onboardingStorageKey) === "dismissed") return;
@@ -581,7 +630,17 @@ function AppShell({
                     <span>{`View all (${productProfiles.length})`}</span>
                   </button>
                 ) : null}
-                {!productProfiles.length ? (
+                {savedPromptSearches.map((run) => (
+                  <div className="audience-list-row" key={run.id}>
+                    <button className={activeScreen === "overview" && savedPromptRunId === run.id
+                      ? "audience-list-main active" : "audience-list-main"} type="button" title={run.name ?? undefined}
+                      onClick={() => startNewAudience("", run.id)}>
+                      <Users className="lead-workspace-icon" size={15} />
+                      <span className="audience-list-copy"><strong>{run.name || "Saved search"}</strong><small>Prompt search</small></span>
+                    </button>
+                  </div>
+                ))}
+                {!productProfiles.length && !savedPromptSearches.length ? (
                   <p className="lead-workspace-empty">Create a lead search to start receiving leads.</p>
                 ) : null}
               </div>
@@ -655,6 +714,8 @@ function AppShell({
               {
                 listRequestId: leadListRequestId,
                 leadProductId: leadProductId || undefined,
+                newLeadsSince,
+                onShowAllLeads: () => setNewLeadsSince(undefined),
                 view: leadWorkflowView,
                 onViewChange: setLeadWorkflowView,
                 accountControl: isGlobalResultsView ? undefined : productControl,
@@ -662,6 +723,7 @@ function AppShell({
               },
               {
                 defaultFolderId: newAudienceFolderId,
+                savedRunId: savedPromptRunId,
                 overviewProductId: leadProductId || undefined,
                 onOpenLeads: () => openWorkflowView("inbox"),
                 onOpenAudience: (audienceId, productId) => {
@@ -685,6 +747,7 @@ function AppShell({
         <AddProductDialog
           onboarding={!products.length}
           products={products}
+          onPreview={(link) => territoryApi.previewProductWebsite(link)}
           onClose={() => setIsCreatingProduct(false)}
           onSkip={() => {
             localStorage.setItem(onboardingStorageKey, "dismissed");
@@ -1116,29 +1179,48 @@ function AddProductDialog({
   products,
   onClose,
   onCreate,
+  onPreview,
   onSkip,
 }: {
   onboarding?: boolean;
   products: Product[];
   onClose: () => void;
   onCreate: (input: { product_name: string; product_description?: string; source_url?: string }) => Promise<Product | null>;
+  onPreview: (link: string) => Promise<{ product_name: string; product_description: string }>;
   onSkip?: () => void;
 }) {
   const [productName, setProductName] = useState("");
   const [description, setDescription] = useState("");
   const [link, setLink] = useState("");
+  const [enterDetails, setEnterDetails] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
   const name = productName.trim();
   const duplicate = products.some((product) => !product.archived_at &&
     product.product_name.trim().toLowerCase() === name.toLowerCase());
-  const canCreate = Boolean(name) && !duplicate && !creating;
+  const canCreate = Boolean(name) && !duplicate && !creating && !previewing;
 
   return (
     <Modal className="add-product-modal" title="Add product"
-      onClose={() => { if (!creating) (onboarding && onSkip ? onSkip : onClose)(); }}>
+      onClose={() => { if (!creating && !previewing) (onboarding && onSkip ? onSkip : onClose)(); }}>
       <form className="add-product-form" onSubmit={async (event) => {
         event.preventDefault();
+        if (!enterDetails && link.trim() && !previewing) {
+          setPreviewing(true);
+          setError("");
+          try {
+            const preview = await onPreview(link.trim());
+            setProductName(preview.product_name);
+            setDescription(preview.product_description);
+          } catch (cause) {
+            setError(cause instanceof Error ? cause.message : "Couldn’t read the product website.");
+          } finally {
+            setEnterDetails(true);
+            setPreviewing(false);
+          }
+          return;
+        }
         if (!canCreate) return;
         setCreating(true);
         setError("");
@@ -1157,6 +1239,12 @@ function AddProductDialog({
         }
       }}>
         <label className="field">
+          <span>{enterDetails ? "Product link (optional)" : "Paste your product’s website"}</span>
+          <input type="url" autoFocus={!enterDetails} placeholder="https://" maxLength={1000} value={link}
+            disabled={previewing || creating} onChange={(event) => setLink(event.target.value)} />
+        </label>
+        {enterDetails ? <>
+        <label className="field">
           <span>Product name</span>
           <input autoFocus required maxLength={255} value={productName}
             onChange={(event) => setProductName(event.target.value)} />
@@ -1166,18 +1254,17 @@ function AddProductDialog({
           <span>Description (optional)</span>
           <textarea rows={3} maxLength={4000} value={description} onChange={(event) => setDescription(event.target.value)} />
         </label>
-        <label className="field">
-          <span>Product link (optional)</span>
-          <input type="url" placeholder="https://" maxLength={1000} value={link} onChange={(event) => setLink(event.target.value)} />
-        </label>
+        </> : <button className="secondary" type="button" disabled={previewing} onClick={() => setEnterDetails(true)}>
+          No website yet? Describe it
+        </button>}
         {error ? <p className="form-error" role="alert">{error}</p> : null}
         <div className="dialog-actions">
-          <button className="secondary" disabled={creating} type="button"
+          <button className="secondary" disabled={creating || previewing} type="button"
             onClick={onboarding && onSkip ? onSkip : onClose}>
             {onboarding ? "Skip for now" : "Cancel"}
           </button>
-          <button className="runbtn" disabled={!canCreate} type="submit">
-            {creating ? "Adding…" : "Add product"}
+          <button className="runbtn" disabled={enterDetails ? !canCreate : !link.trim() || previewing} type="submit">
+            {creating ? "Adding…" : previewing ? "Reading website…" : enterDetails ? "Add product" : "Continue"}
           </button>
         </div>
       </form>

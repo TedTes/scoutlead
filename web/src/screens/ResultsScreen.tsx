@@ -156,14 +156,18 @@ type BulkEmailOverride = {
 export function ResultsScreen({
   accountControl,
   leadProductId,
+  newLeadsSince,
   listRequestId = 0,
+  onShowAllLeads,
   onWorkflowViewChange,
   toolbarHost,
   workflowView,
 }: {
   accountControl?: ReactNode;
   leadProductId?: string;
+  newLeadsSince?: string;
   listRequestId?: number;
+  onShowAllLeads?: () => void;
   onWorkflowViewChange: (view: LeadWorkflowView) => void;
   toolbarHost?: HTMLDivElement | null;
   workflowView: LeadWorkflowView;
@@ -210,7 +214,8 @@ export function ResultsScreen({
   const [leadSearch, setLeadSearch] = useState("");
   const loadWorkspaceLeads = useCallback((
     view: string, offset?: number, search?: string, filters?: ContactedFilters,
-  ) => fetchWorkspaceLeadPage(view, offset, search, filters, leadProductId), [fetchWorkspaceLeadPage, leadProductId]);
+  ) => fetchWorkspaceLeadPage(view, offset, search, filters, leadProductId, view === "inbox" ? newLeadsSince : undefined),
+  [fetchWorkspaceLeadPage, leadProductId, newLeadsSince]);
   const [contactedFilters, setContactedFilters] = useState<ContactedFilters>({});
   const [workspaceLeadsLoading, setWorkspaceLeadsLoading] = useState(true);
   const [workspaceLeadsError, setWorkspaceLeadsError] = useState("");
@@ -253,7 +258,7 @@ export function ResultsScreen({
     activeProfile && (isProfileAggregate || (!selectedDiscoveryRun && selectedProfileId)),
   );
   const isGlobalView = !selectedProfileId && !selectedDiscoveryRunId;
-  const workspaceLeadRequest = `${workflowView}\u0000${leadProductId ?? ""}\u0000${leadSearch}\u0000${listRequestId}\u0000${JSON.stringify(contactedFilters)}`;
+  const workspaceLeadRequest = `${workflowView}\u0000${leadProductId ?? ""}\u0000${newLeadsSince ?? ""}\u0000${leadSearch}\u0000${listRequestId}\u0000${JSON.stringify(contactedFilters)}`;
   const workspaceLeadsPending = isGlobalView
     && (workspaceLeadsLoading || loadedWorkspaceLeadRequest !== workspaceLeadRequest);
   const profileLeadsPending = Boolean(switchingProfileId);
@@ -897,6 +902,12 @@ export function ResultsScreen({
 
       <div className={detailContact ? "results-body has-detail" : "results-body"}>
         <section className="lead-feed-pane" aria-label="Lead list">
+          {isGlobalView && workflowView === "inbox" && newLeadsSince ? (
+            <div className="new-leads-banner">
+              <strong>New since your last visit</strong>
+              <button type="button" className="secondary" onClick={onShowAllLeads}>Show all leads</button>
+            </div>
+          ) : null}
           {leadListPending ? (
             <section
               className="lead-list-loading"

@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
@@ -64,6 +65,7 @@ def list_workspace_leads(
     sort_due: bool = False,
     include_evaluations: bool = False,
     product_id: str | None = Query(default=None, max_length=64),
+    created_after: datetime | None = None,
     sort: Annotated[
         WorkspaceLeadSort, Query(description="Inbox ordering. Opportunity sorts all eligible leads before pagination."),
     ] = "recent",
@@ -76,7 +78,7 @@ def list_workspace_leads(
         workspace_id=auth.workspace_id or "workspace_default",
     ).page(view=view, limit=limit, offset=offset, search=search, follow_up=follow_up,
            outreach_stage=outreach_stage, sort_due=sort_due, include_evaluations=include_evaluations,
-           sort=sort, website=website, product_id=product_id)
+           sort=sort, website=website, product_id=product_id, created_after=created_after)
 
 
 @router.post("/leads/evaluations/estimate")

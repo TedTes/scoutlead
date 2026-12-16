@@ -9,6 +9,8 @@ export function renderScreen(
   screen: Screen,
   resultsNavigation: {
     leadProductId?: string;
+    newLeadsSince?: string;
+    onShowAllLeads?: () => void;
     listRequestId?: number;
     view: LeadWorkflowView;
     onViewChange: (view: LeadWorkflowView) => void;
@@ -19,7 +21,7 @@ export function renderScreen(
     view: "this_week",
     onViewChange: () => undefined,
   },
-  audienceNavigation: { defaultFolderId?: string; overviewProductId?: string; onOpenLeads?: () => void; onOpenAudience: (id: string, productId: string) => void } = {
+  audienceNavigation: { defaultFolderId?: string; overviewProductId?: string; savedRunId?: string; onOpenLeads?: () => void; onOpenAudience: (id: string, productId: string) => void } = {
     onOpenAudience: () => undefined,
   },
 ) {
@@ -32,6 +34,8 @@ export function renderScreen(
       return (
         <ResultsScreen
           leadProductId={resultsNavigation.leadProductId}
+          newLeadsSince={resultsNavigation.newLeadsSince}
+          onShowAllLeads={resultsNavigation.onShowAllLeads}
           listRequestId={resultsNavigation.listRequestId}
           workflowView={resultsNavigation.view}
           onWorkflowViewChange={resultsNavigation.onViewChange}
@@ -40,6 +44,7 @@ export function renderScreen(
         />
       );
     default:
-      return <AudienceProfileScreen defaultFolderId={audienceNavigation.defaultFolderId} onOpenLeads={audienceNavigation.onOpenLeads} />;
+      return <AudienceProfileScreen defaultFolderId={audienceNavigation.defaultFolderId}
+        onOpenLeads={audienceNavigation.onOpenLeads} savedRunId={audienceNavigation.savedRunId} />;
   }
 }

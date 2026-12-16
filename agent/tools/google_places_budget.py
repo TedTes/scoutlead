@@ -44,9 +44,7 @@ class GooglePlacesRequestBudget:
         if self.limit == 0:
             raise GooglePlacesRequestLimitReached("monthly", self.limit, next_month)
         # Divide the monthly total exactly while spreading the remainder across days.
-        allocated_through_today = self.limit * today.day // days_in_month
-        allocated_before_today = self.limit * (today.day - 1) // days_in_month
-        daily_limit = allocated_through_today - allocated_before_today
+        daily_limit = self._daily_limit(today, days_in_month)
         tomorrow = today + timedelta(days=1)
         if daily_limit == 0:
             raise GooglePlacesRequestLimitReached("daily", daily_limit, tomorrow)
@@ -83,6 +81,21 @@ class GooglePlacesRequestBudget:
         if monthly_used is not None and monthly_used >= self.limit:
             raise GooglePlacesRequestLimitReached("monthly", self.limit, next_month)
         raise GooglePlacesRequestLimitReached("daily", daily_limit, tomorrow)
+
+    def _daily_limit(self, today: date, days_in_month: int) -> int:
+        return self.limit * today.day // days_in_month - self.limit * (today.day - 1) // days_in_month
+
+    def remaining(self) -> tuple[int, int]:
+        today = utcnow().astimezone(GOOGLE_BILLING_ZONE).date()
+        table = GooglePlacesMonthlyUsageModel.__table__
+        with self.engine.connect() as connection:
+            usage = connection.execute(select(
+                table.c.requests_used, table.c.request_day, table.c.requests_used_today,
+            ).where(table.c.month_start == today.replace(day=1))).first()
+        month_left = max(0, self.limit - (usage.requests_used if usage else 0))
+        used_today = usage.requests_used_today if usage and usage.request_day == today else 0
+        daily_limit = self._daily_limit(today, monthrange(today.year, today.month)[1])
+        return min(month_left, max(0, daily_limit - used_today)), month_left
 
     def post(
         self, endpoint: str, *, headers: dict[str, str], json: dict, timeout: float,

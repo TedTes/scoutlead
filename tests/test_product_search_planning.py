@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from business_index.refresh import BusinessIndexRefreshService
 from campaigns.service import CampaignService
-from db.models import BusinessIndexSegmentModel, CampaignModel, QueueJobModel, SourceItemModel
+from db.models import BusinessIndexSegmentModel, CampaignModel, LeadModel, QueueJobModel, SourceItemModel
 from db.session import create_database
 from job_queue import worker
 from job_queue.repository import QueueRepository
@@ -108,7 +108,11 @@ def test_product_research_runs_registered_queries_and_persists_lead_evidence(mon
         assert run_job.type == JobType.PRODUCT_SEARCH_RUN.value
         worker._execute_job(session, SimpleNamespace(), run_job)
         queue.complete(run_job.id)
-        assert read_prepared_search(session, product, registry).latest_run.status == "completed"
+        finished = read_prepared_search(session, product, registry).latest_run
+        assert finished.status == "completed"
+        assert finished.progress.model_dump() == {
+            "stage": "finished", "found": 1, "checked": 1, "matched": 1, "already_seen": 0, "unverified": 0,
+        }
         assert len(adapter.calls) == 1
         assert session.scalar(select(SourceItemModel).where(SourceItemModel.job_id == run_job.id)) is not None
         lead, = LeadRepository(session).list_by_campaign(run.id)
@@ -119,6 +123,9 @@ def test_product_research_runs_registered_queries_and_persists_lead_evidence(mon
             ("Currently operating", "verified"), ("Operates a fleet", "unknown"),
         ]
         assert [item.id for item in WorkspaceLeadService(session, workspace_id=workspace_id).page(product_id=product_id).items] == [lead.id]
+        assert not WorkspaceLeadService(session, workspace_id=workspace_id).page(
+            product_id=product_id, created_after=lead.created_at,
+        ).items
 
         adapter.calls.clear()
         repeat = start_prepared_search(session, product, request.model_copy(update={"request_id": "repeat"}), registry)
@@ -127,6 +134,7 @@ def test_product_research_runs_registered_queries_and_persists_lead_evidence(mon
         queue.complete(repeat_job.id)
         assert len(adapter.calls) == 1
         assert not refresh.campaigns.results(repeat.id)
+        assert read_prepared_search(session, product, registry).latest_run.progress.already_seen == 1
 
         other = products.create(BasicProductCreate(product_name="Contract Inventory"))
         with pytest.raises(ValidationError, match="unavailable"):
@@ -136,3 +144,65 @@ def test_product_research_runs_registered_queries_and_persists_lead_evidence(mon
         assert read_prepared_search(session, product, registry).status == "not_requested"
         with pytest.raises(ValidationError, match="unavailable"):
             start_prepared_search(session, product, request.model_copy(update={"request_id": "request-2"}), registry)
+
+
+def test_prompt_plan_validates_assumptions_and_persists_the_search():
+    engine = create_engine("sqlite:///:memory:")
+    create_database(engine)
+    registry = SourceProviderRegistry.configured(
+        google_places_configured=True, search_configured=False, openstreetmap_enabled=False,
+    )
+    with Session(engine, expire_on_commit=False) as session:
+        products = ProductService(session, workspace_id="workspace:prompt")
+        product = products.create(BasicProductCreate(product_name="Dispatch tools"))
+        queue = QueueRepository(session)
+        queue.complete(queue.claim_next().id)
+        prompt = "Find 8 installers in my region"
+        created = search_planning.enqueue_search_plan(session, product, prompt=prompt)
+        assert read_prepared_search(session, product, registry, version_id=created.id).prompt == prompt
+        job = queue.claim_next()
+        compiled = search_planning.BuyerSearchProposal.model_validate({
+            "target": "Installers",
+            "category": "Installers",
+            "queries": [{"provider_id": "google_places", "query": "installers in Toronto"}],
+            "geography": "Toronto",
+            "geography_assumed": True,
+            "result_limit": 8,
+        })
+        calls = []
+
+        def generate(*, task, context, **_):
+            calls.append(task)
+            assert context["search_prompt"] == prompt
+            assert context["product"]["name"] == "Dispatch tools"
+            return compiled
+
+        client = SimpleNamespace(generate_object=generate)
+        search_planning.generate_search_plan(session, SimpleNamespace(client=lambda *_, **__: client), job, registry)
+        queue.complete(job.id)
+        prepared = read_prepared_search(session, product, registry, version_id=created.id)
+        assert calls == ["product_search_compile"]
+        assert prepared.status == "ready" and prepared.geography_assumed and prepared.result_limit == 8
+        request = RunPreparedSearch(version_id=job.id, request_id="prompt-run", result_limit=8)
+        with pytest.raises(ValidationError, match="Confirm the suggested location"):
+            start_prepared_search(session, product, request, registry)
+        run = start_prepared_search(session, product, request.model_copy(update={"geography": "Ottawa"}), registry)
+        stored = session.get(CampaignModel, run.id)
+        assert stored.source_inputs["buyer_search_prompt"] == prompt
+        assert stored.source_inputs["discovery_tasks"][0]["query"] == "installers in Ottawa"
+        saved = read_prepared_search(session, product, registry, run_id=run.id)
+        assert saved.latest_run.geography == "Ottawa" and saved.latest_run.result_limit == 8
+
+        stored.source_inputs = {
+            **stored.source_inputs, "buyer_progress": {"stage": "finished", "matched": 3},
+        }
+        stored.status = "completed"
+        for index in range(3):
+            session.add(LeadModel(
+                id=f"lead_prompt_{index}", campaign_id=run.id, product_id=product.id,
+                company_name=f"Business {index}", status="discovered", source="google_places",
+                review_status="not_fit", review_note="Wrong business type", raw_sources=[],
+            ))
+            session.commit()
+            feedback = read_prepared_search(session, product, registry, run_id=run.id).latest_run.refinement
+            assert feedback == ("Narrow the search to a different business type." if index == 2 else None)

@@ -20410,3 +20410,24 @@ button:disabled { cursor: not-allowed; opacity: .5; }
   display: block;
   margin-top: 2px;
 }
+
+.audience-product-search .field { margin: 0; }
+.audience-plan-options { display: grid; gap: 10px; }
+.audience-plan-options summary { cursor: pointer; font-weight: 600; }
+.audience-plan-options > :not(summary) { margin-top: 10px; }
+.audience-product-search .audience-footer-source { display: grid; gap: 4px; }
+.audience-search-review-header,
+.audience-search-review > li { align-items: center; display: flex; flex-wrap: wrap; gap: 10px; justify-content: space-between; }
+.audience-search-review-header h2 { font-size: 14px; margin: 0; }
+.audience-search-review { list-style: none; margin: 0; padding: 0; }
+.audience-search-review > li { border-top: 1px solid var(--af-border); padding: 10px 0; }
+.audience-search-review p { color: var(--af-text-muted); margin: 3px 0 0; }
+
+.new-leads-banner {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: space-between;
+  padding: 10px 16px;
+}

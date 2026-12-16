@@ -198,9 +198,12 @@ class WorkspaceLeadService:
         sort: WorkspaceLeadSort = "recent",
         website: WorkspaceLeadWebsiteFilter = "all",
         product_id: str | None = None,
+        created_after: datetime | None = None,
     ) -> WorkspaceLeadPage:
         canonical = self._visible_candidates(product_id=product_id)
         filtered = self._filter(canonical, view, search)
+        if created_after is not None:
+            filtered = [item for item in filtered if _datetime_key(item.created_at) > _datetime_key(created_after)]
         today = utcnow().astimezone(OUTREACH_ZONE).date()
         def is_due(item: _Candidate) -> bool:
             return bool(item.due_at and _datetime_key(item.due_at).astimezone(OUTREACH_ZONE).date() <= today)
@@ -752,7 +755,7 @@ class WorkspaceLeadService:
                 LeadModel.created_at,
                 LeadModel.updated_at,
                 CampaignModel.source_inputs["buyer_plan_version"].as_string().is_not(None).label("buyer_search"),
-                (CampaignModel.status == "completed").label("completed_search"),
+                CampaignModel.status.in_(("expanding", "completed", "failed")).label("visible_search"),
             )
             .join(ProductModel, ProductModel.id == LeadModel.product_id)
             .outerjoin(CampaignModel, CampaignModel.id == LeadModel.campaign_id)
@@ -806,7 +809,7 @@ class WorkspaceLeadService:
                 due_at=lead.next_follow_up_at,
                 contact_email=lead.contact_email,
                 email_status=lead.verification_status,
-                qualifying_match=lead.buyer_search and lead.completed_search,
+                qualifying_match=lead.buyer_search and lead.visible_search,
                 attribute_search=lead.buyer_search,
                 searchable=" ".join(
                     value or "" for value in (lead.company_name, lead.geography, lead.description)

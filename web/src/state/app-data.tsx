@@ -63,8 +63,9 @@ type AppDataContextValue = {
   selectProfile: (profileId: string) => Promise<boolean>;
   setActiveSourceIds: (sourceIds: SourceRequestSource[]) => void;
   refreshAll: (options?: RefreshAllOptions) => Promise<void>;
+  refreshDiscoveryRuns: () => Promise<void>;
   refreshWorkspaceOverview: () => Promise<WorkspaceAudienceOverview>;
-  loadWorkspaceLeads: (view: string, offset?: number, search?: string, contacted?: import("../types/domain").ContactedFilters, productId?: string) => Promise<WorkspaceLeadPage>;
+  loadWorkspaceLeads: (view: string, offset?: number, search?: string, contacted?: import("../types/domain").ContactedFilters, productId?: string, createdAfter?: string) => Promise<WorkspaceLeadPage>;
   refreshSnapshot: (runId?: string) => Promise<void>;
   refreshProfileBatch: (profileId?: string) => Promise<ProfileBatch | null>;
   refreshGmailConnection: (productId?: string) => Promise<void>;
@@ -267,16 +268,21 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
     return overview;
   }, [api]);
 
+  const refreshDiscoveryRuns = useCallback(async () => {
+    setDiscoveryRuns(await api.getDiscoveryRuns());
+  }, [api]);
+
   const loadWorkspaceLeads = useCallback(async (
     view: string,
     offset = 0,
     search = "",
     contacted?: import("../types/domain").ContactedFilters,
     productId?: string,
+    createdAfter?: string,
   ) => {
     const request = ++leadPageRequest.current;
     const page = await api.getWorkspaceLeads({
-      view, limit: 25, offset, search, contacted, productId, includeEvaluations: view === "inbox",
+      view, limit: 25, offset, search, contacted, productId, createdAfter, includeEvaluations: view === "inbox",
     });
     if (request !== leadPageRequest.current) return page;
     latestLeadCounts.current.set(productId ?? "", page.counts);
@@ -601,6 +607,7 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
       selectProfile,
       setActiveSourceIds: persistActiveSourceIds,
       refreshAll,
+      refreshDiscoveryRuns,
       refreshWorkspaceOverview,
       loadWorkspaceLeads,
       refreshSnapshot,
@@ -1014,6 +1021,7 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
       audienceFolders,
       products,
       refreshAll,
+      refreshDiscoveryRuns,
       refreshWorkspaceOverview,
       loadWorkspaceLeads,
       refreshGmailConnection,

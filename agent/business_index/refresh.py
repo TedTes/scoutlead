@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from agents.embeddings import EmbeddingClient
@@ -20,7 +20,7 @@ from campaigns.schemas import CampaignRead, CampaignStage, CampaignStatus
 from campaigns.service import CampaignService
 from canonical.repository import CanonicalRepository
 from canonical.website_enrichment import SOURCE_NAME as WEBSITE_AUDIT_SOURCE
-from db.models import BusinessModel, CampaignModel, BusinessAttributeModel, LeadModel
+from db.models import BusinessModel, CampaignModel, BusinessAttributeModel, LeadModel, RunPipelineEventModel
 from products.schemas import ProductRead, QualificationCriterion
 from run_diagnostics.repository import RunPipelineEventRepository
 from shared.utils import new_id, utcnow
@@ -83,6 +83,8 @@ class BusinessIndexRefreshService:
         existing_business_ids = self.segments.business_ids(segment) if prepared_run is None else []
         provider_business_ids: list[list[str]] = []
         successful_sources = 0
+        if prepared_run is not None:
+            self._set_search_progress(prepared_run.id, stage="finding")
 
         for index, task_data in enumerate(tasks):
             task = SourceTask.model_validate(task_data)
@@ -240,6 +242,10 @@ class BusinessIndexRefreshService:
                 self.session.commit()
                 provider_business_ids.append(source_business_ids)
                 successful_sources += 1
+                if prepared_run is not None:
+                    self._set_search_progress(
+                        prepared_run.id, found=len(_round_robin_unique(provider_business_ids, [])),
+                    )
                 if prepared_run is None:
                     self.segments.record_source_result(
                         segment,
@@ -292,22 +298,14 @@ class BusinessIndexRefreshService:
             raise RuntimeError(f"all business index sources failed for segment {segment.id}")
 
         business_ids = _round_robin_unique(provider_business_ids, existing_business_ids)
-        if prepared_run is not None and business_ids:
-            seen = set(self.session.scalars(select(LeadModel.business_id).where(
-                LeadModel.product_id == prepared_run.product_id,
-                LeadModel.business_id.in_(business_ids),
-                LeadModel.campaign_id.is_distinct_from(prepared_run.id),
-            )))
-            business_ids = [business_id for business_id in business_ids if business_id not in seen]
+        if prepared_run is not None:
+            return self._match_prepared_run(
+                prepared_run, segment, business_ids, tasks, pipeline_events, job_id, successful_sources,
+            )
         # Existing audited matches should become visible while fresh candidates are
         # inspected. The final pass below re-scores the same leads idempotently.
-        if prepared_run is None:
-            self._fill_expanding_campaigns(segment.id, complete=False)
-        verify_website = prepared_run is None or any(
-            (criterion.get("predicate") or {}).get("key") == "website_status"
-            for criterion in prepared_inputs.get("buyer_criteria", [])
-        )
-        audit_business_ids = self._audit_batch(segment, business_ids) if verify_website else []
+        self._fill_expanding_campaigns(segment.id, complete=False)
+        audit_business_ids = self._audit_batch(segment, business_ids)
         if audit_business_ids:
             self.auditor.audit_businesses(
                 audit_business_ids,
@@ -334,8 +332,6 @@ class BusinessIndexRefreshService:
             complete=True,
             pipeline_events=pipeline_events,
             job_id=job_id,
-            prepared_run=prepared_run,
-            candidate_business_ids=frozenset(business_ids) if prepared_run is not None else None,
         )
         for campaign in campaigns:
             results = self.campaigns.results(campaign.id)
@@ -351,8 +347,7 @@ class BusinessIndexRefreshService:
                     "lead_ids": [result.id for result in results],
                 },
             )
-        if prepared_run is None:
-            self.segments.complete_refresh(segment, succeeded=successful_sources > 0)
+        self.segments.complete_refresh(segment, succeeded=successful_sources > 0)
         return {
             "segment_id": segment.id,
             "source_count": len(tasks),
@@ -360,6 +355,76 @@ class BusinessIndexRefreshService:
             "business_count": len(business_ids),
             "audited_business_count": len(audit_business_ids),
             "filled_campaign_count": filled,
+        }
+
+    def _set_search_progress(self, campaign_id: str, **changes: int | str) -> None:
+        campaign = self.campaigns.campaigns.get(campaign_id)
+        inputs = campaign.source_inputs or {}
+        campaign.source_inputs = {
+            **inputs, "buyer_progress": {**inputs.get("buyer_progress", {}), **changes},
+        }
+        self.session.commit()
+
+    def _match_prepared_run(
+        self, campaign, segment, business_ids, tasks, pipeline_events, job_id, successful_sources,
+    ) -> dict[str, Any]:
+        seen = set(self.session.scalars(select(LeadModel.business_id).where(
+            LeadModel.product_id == campaign.product_id,
+            LeadModel.business_id.in_(business_ids),
+            LeadModel.campaign_id.is_distinct_from(campaign.id),
+        ))) if business_ids else set()
+        candidates = [business_id for business_id in business_ids if business_id not in seen]
+        verify_website = any(
+            (criterion.get("predicate") or {}).get("key") == "website_status"
+            for criterion in (campaign.source_inputs or {}).get("buyer_criteria", [])
+        )
+        audit_ids = set(self._audit_batch(segment, candidates)) if verify_website else set()
+        checked = audited = 0
+        count_matches = select(func.count()).select_from(LeadModel).where(LeadModel.campaign_id == campaign.id)
+        matched = self.session.scalar(count_matches) or 0
+        self._set_search_progress(
+            campaign.id, stage="checking", found=len(business_ids), already_seen=len(seen), matched=matched,
+        )
+        for offset in range(0, len(candidates), 5):
+            remaining = campaign.max_leads - matched
+            if remaining <= 0:
+                break
+            batch = candidates[offset:offset + 5]
+            audit_batch = [business_id for business_id in batch if business_id in audit_ids]
+            if audit_batch:
+                self.auditor.audit_businesses(
+                    audit_batch,
+                    category=segment.niche.category if segment.niche else None,
+                    market=segment.market_label,
+                    opportunity_policy=_opportunity_policy(tasks),
+                )
+                audited += len(audit_batch)
+            self._fill_expanding_campaigns(
+                segment.id, complete=False, pipeline_events=pipeline_events, job_id=job_id,
+                prepared_run=campaign, candidate_business_ids=frozenset(batch), result_limit=remaining,
+            )
+            checked += len(batch)
+            matched = self.session.scalar(count_matches) or 0
+            self._set_search_progress(campaign.id, checked=checked, matched=matched)
+        unverified = self.session.scalar(select(func.count()).select_from(RunPipelineEventModel).where(
+            RunPipelineEventModel.campaign_id == campaign.id, RunPipelineEventModel.job_id == job_id,
+            RunPipelineEventModel.stage == "index_match", RunPipelineEventModel.status == "unknown",
+        )) or 0
+        self._set_search_progress(
+            campaign.id, stage="finished", checked=checked, matched=matched, unverified=unverified,
+        )
+        pipeline_events.create(
+            campaign_id=campaign.id, segment_id=segment.id, job_id=job_id,
+            stage="final_output", event_type="output_snapshot", status="completed",
+            response_payload={
+                "result_count": matched,
+                "lead_ids": list(self.session.scalars(select(LeadModel.id).where(LeadModel.campaign_id == campaign.id))),
+            },
+        )
+        self.campaigns.campaigns.update_status(campaign.id, CampaignStatus.COMPLETED)
+        return {
+            "segment_id": segment.id, "source_count": len(tasks), "successful_source_count": successful_sources,
+            "business_count": len(candidates), "audited_business_count": audited, "filled_campaign_count": 1,
         }
 
     @staticmethod
@@ -515,6 +580,7 @@ class BusinessIndexRefreshService:
         job_id: str | None = None,
         prepared_run: CampaignRead | None = None,
         candidate_business_ids: frozenset[str] | None = None,
+        result_limit: int | None = None,
     ) -> int:
         segment = self.segments.get(segment_id)
         if segment is None:
@@ -537,7 +603,7 @@ class BusinessIndexRefreshService:
                     market_key=segment.market_key,
                     opportunity_type=opportunity_type,
                     evidence_fresh_after=utcnow() - timedelta(days=max_age_days),
-                    result_count=campaign.max_leads,
+                    result_count=result_limit if result_limit is not None else campaign.max_leads,
                     contract=SearchContract.from_dict(contract.get("search_contract")),
                     contract_hash=str(
                         (campaign.source_inputs or {}).get("search_contract_hash") or ""
@@ -546,7 +612,7 @@ class BusinessIndexRefreshService:
                     buyer_criteria=tuple((campaign.source_inputs or {}).get("buyer_criteria", [])),
                 )
             )
-            if complete and pipeline_events is not None:
+            if pipeline_events is not None:
                 for decision in decisions:
                     pipeline_events.create(
                         campaign_id=campaign.id,

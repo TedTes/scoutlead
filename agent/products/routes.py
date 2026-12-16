@@ -1,12 +1,13 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Response, status
+from pydantic import BaseModel, HttpUrl
 
 from app.dependencies import AppServices, CurrentAuth, DbSession, get_services
 from app.service_factory import source_provider_registry
 from products.lead_workflow import LeadMatchAttribute, rule_catalog
 from products.prepared_search import (
-    PreparedRunRead, PreparedSearchRead, RunPreparedSearch, read_prepared_search, start_prepared_search,
+    PrepareSearchPrompt, PreparedRunRead, PreparedSearchRead, RunPreparedSearch, read_prepared_search, start_prepared_search,
 )
 from products.search_planning import enqueue_search_plan
 from products.schemas import (
@@ -24,10 +25,23 @@ from products.signal_suggestions import (
     ProductSignalSuggestionsRead,
     queue_product_search_draft,
     read_product_signal_suggestions,
+    product_website_preview,
 )
 from shared.errors import ValidationError
 
 router = APIRouter(prefix="/products", tags=["products"])
+
+
+class ProductWebsitePreviewRequest(BaseModel):
+    source_url: HttpUrl
+
+
+@router.post("/website-preview")
+def preview_product_website(request: ProductWebsitePreviewRequest, auth: CurrentAuth) -> dict[str, str]:
+    preview = product_website_preview(str(request.source_url))
+    if preview is None:
+        raise ValidationError("Couldn’t read the product website. You can enter the details yourself.")
+    return preview
 
 
 def _service(
@@ -116,20 +130,32 @@ def product_signal_suggestions(
 @router.get("/{product_id}/search-plan", response_model=PreparedSearchRead)
 def get_search_plan(
     product_id: str, session: DbSession, services: Annotated[AppServices, Depends(get_services)], auth: CurrentAuth,
+    version_id: str | None = None,
+    run_id: str | None = None,
 ):
     product = _service(session, services, auth).get(product_id)
-    return read_prepared_search(session, product, source_provider_registry(services))
+    return read_prepared_search(
+        session, product, source_provider_registry(services),
+        version_id=version_id, run_id=run_id, google_budget=services.google_places_budget,
+    )
 
 
 @router.post("/{product_id}/search-plan", response_model=PreparedSearchRead, status_code=status.HTTP_202_ACCEPTED)
 def prepare_search_plan(
     product_id: str, session: DbSession, services: Annotated[AppServices, Depends(get_services)], auth: CurrentAuth,
+    request: PrepareSearchPrompt | None = None,
 ):
     product = _service(session, services, auth).get(product_id)
     if product.archived_at:
         raise ValidationError("Archived products cannot prepare searches.")
-    enqueue_search_plan(session, product)
-    return read_prepared_search(session, product, source_provider_registry(services))
+    job = enqueue_search_plan(
+        session, product, prompt=request.prompt if request else None,
+        previous_version_id=request.previous_version_id if request else None,
+    )
+    return read_prepared_search(
+        session, product, source_provider_registry(services),
+        version_id=job.id, google_budget=services.google_places_budget,
+    )
 
 
 @router.post("/{product_id}/searches", response_model=PreparedRunRead, status_code=status.HTTP_202_ACCEPTED)

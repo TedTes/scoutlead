@@ -4,7 +4,7 @@ import re
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from business_index.contracts import compile_fact_predicate, search_contract_hash
@@ -12,7 +12,7 @@ from business_index.repository import BusinessIndexRepository
 from business_index.schemas import FactPredicate, OpportunityType, SearchContract
 from campaigns.repository import CampaignRepository
 from campaigns.schemas import CampaignCreate, CampaignStatus
-from db.models import CampaignModel, ProductModel, QueueJobModel
+from db.models import CampaignModel, LeadModel, ProductModel, QueueJobModel
 from job_queue.repository import QueueRepository
 from job_queue.schemas import JobStatus, JobType
 from products.discovery_policy import validate_google_places_query
@@ -23,6 +23,14 @@ from source_providers.catalog import GOOGLE_PLACES_PROVIDER_ID, OPENSTREETMAP_PR
 from source_providers.registry import SourceProviderRegistry
 from source_requests.compiler import SourceRequestCompiler
 from source_requests.schemas import SearchCriterionMode, SourceRequestCreate, SourceRequestIntent, SourceTask
+from tools.google_places_budget import GooglePlacesRequestBudget
+
+
+DISMISSAL_REFINEMENTS = {
+    "Wrong business type": "Narrow the search to a different business type.",
+    "Outside my market": "Narrow the geographic area.",
+    "Weak buying signal": "Require clearer evidence of a buying need.",
+}
 
 
 class PreparedCriterionRead(BaseModel):
@@ -33,22 +41,53 @@ class PreparedCriterionRead(BaseModel):
     verifiable: bool
 
 
+class PreparedSearchProgress(BaseModel):
+    stage: Literal["queued", "finding", "checking", "finished"]
+    found: int = 0
+    checked: int = 0
+    matched: int = 0
+    already_seen: int = 0
+    unverified: int = 0
+
+
 class PreparedRunRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
     status: CampaignStatus
+    version_id: str | None = None
+    geography: str | None = None
+    result_limit: int | None = None
+    enforced_criteria: list[str] = Field(default_factory=list)
+    progress: PreparedSearchProgress | None = None
+    resume_at: str | None = None
+    refinement: str | None = None
 
 
 class PreparedSearchRead(BaseModel):
     status: Literal["not_requested", "pending", "failed", "ready", "blocked"]
     version_id: str | None = None
+    prompt: str | None = None
     target: str | None = None
     geography: str | None = None
     requires_geography: bool = False
+    geography_assumed: bool = False
+    result_limit: int = 25
+    audience_options: list[str] = Field(default_factory=list)
     sources: list[str] = Field(default_factory=list)
+    google_requests_today: int | None = None
+    google_requests_month: int | None = None
+    provider_costs: list[str] = Field(default_factory=list)
+    unavailable_filters: list[str] = Field(default_factory=list)
     criteria: list[PreparedCriterionRead] = Field(default_factory=list)
     latest_run: PreparedRunRead | None = None
+
+
+class PrepareSearchPrompt(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    prompt: str = Field(min_length=3, max_length=1500)
+    previous_version_id: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 class RunPreparedSearch(BaseModel):
@@ -66,6 +105,13 @@ def _criteria(proposal: BuyerSearchProposal):
     # cause one checkbox to enforce a different criterion.
     for index, criterion in enumerate(proposal.criteria):
         yield str(index + 1), criterion, compile_fact_predicate(criterion)
+
+
+def _unavailable_filters(proposal: BuyerSearchProposal, prompt: str | None) -> list[str]:
+    if not prompt:
+        return []
+    return [criterion.description for _, criterion, predicate in _criteria(proposal)
+            if predicate is None and criterion.mode != SearchCriterionMode.ALTERNATIVE]
 
 
 def _queries(proposal: BuyerSearchProposal, registry: SourceProviderRegistry) -> list[ProposedQuery]:
@@ -100,37 +146,88 @@ def _usable_geography(value: str | None, queries: list[ProposedQuery]) -> str | 
 
 def read_prepared_search(
     session: Session, product: ProductModel, registry: SourceProviderRegistry,
+    *, version_id: str | None = None, run_id: str | None = None, google_budget: GooglePlacesRequestBudget | None = None,
 ) -> PreparedSearchRead:
-    jobs = search_plan_jobs(product)
-    latest = session.scalar(jobs.limit(1))
-    run = session.scalar(select(CampaignModel).where(
+    runs = select(CampaignModel).where(
         CampaignModel.product_id == product.id,
         CampaignModel.source_inputs["buyer_plan_version"].as_string().is_not(None),
-    ).order_by(CampaignModel.created_at.desc()).limit(1))
-    latest_run = PreparedRunRead.model_validate(run) if run is not None else None
+    )
+    if run_id:
+        runs = runs.where(CampaignModel.id == run_id)
+    run = session.scalar(runs.order_by(CampaignModel.created_at.desc()).limit(1))
+    latest_run = _read_run(session, run) if run is not None else None
+    if run_id and latest_run is not None:
+        version_id = latest_run.version_id
+    jobs = search_plan_jobs(product)
+    if version_id:
+        jobs = jobs.where(QueueJobModel.id == version_id)
+    latest = session.scalar(jobs.limit(1))
     if latest is None:
-        return PreparedSearchRead(status="not_requested", latest_run=latest_run)
-    ready = session.scalar(jobs.where(
-        QueueJobModel.status == JobStatus.COMPLETED.value,
-        QueueJobModel.payload["proposal"]["target"].as_string().is_not(None),
-    ).limit(1))
-    if ready is None or "proposal" not in ready.payload:
+        prompt = (run.source_inputs or {}).get("buyer_search_prompt") if run_id and run is not None else None
+        return PreparedSearchRead(status="not_requested", prompt=prompt, latest_run=latest_run)
+    prompt = latest.payload.get("search_prompt")
+    if latest.status != JobStatus.COMPLETED.value or "proposal" not in latest.payload:
         return PreparedSearchRead(
             status="pending" if latest.status in {JobStatus.QUEUED.value, JobStatus.RUNNING.value} else "failed",
-            latest_run=latest_run,
+            version_id=latest.id, prompt=prompt, latest_run=latest_run,
         )
-    proposal = BuyerSearchProposal.model_validate(ready.payload["proposal"])
+    proposal = BuyerSearchProposal.model_validate(latest.payload["proposal"])
     queries = _queries(proposal, registry)
+    unavailable = _unavailable_filters(proposal, prompt)
     geography = _usable_geography(proposal.geography, queries)
+    google_today, google_month = (None, None)
+    if (google_budget and (latest_run is None or latest_run.status != CampaignStatus.EXPANDING)
+            and any(query.provider_id == GOOGLE_PLACES_PROVIDER_ID for query in queries)):
+        google_today, google_month = google_budget.remaining()
+    costs = []
+    for query in queries:
+        provider = registry.provider(query.provider_id)
+        if provider and provider.adapter_kind == "apify_actor":
+            cap = registry.config(provider.id).get("max_charge_usd")
+            costs.append(f"{provider.label} · up to US${cap:g}" if isinstance(cap, (int, float))
+                         else f"{provider.label} · usage-based pricing")
     return PreparedSearchRead(
-        status="ready" if queries else "blocked", version_id=ready.id, target=proposal.target,
+        status="ready" if queries and not unavailable else "blocked", version_id=latest.id, target=proposal.target,
+        prompt=prompt or proposal.target,
         geography=geography, requires_geography=_needs_geography(queries, registry) and not geography,
+        geography_assumed=bool(geography and proposal.geography_assumed),
+        result_limit=proposal.result_limit, audience_options=proposal.audience_options,
         sources=[provider.label for query in queries if (provider := registry.provider(query.provider_id))],
+        google_requests_today=google_today, google_requests_month=google_month, provider_costs=costs,
+        unavailable_filters=unavailable,
         criteria=[PreparedCriterionRead(id=key, label=criterion.description, effect=criterion.mode,
                                       evidence_needed=criterion.evidence_requirement, verifiable=predicate is not None)
                   for key, criterion, predicate in _criteria(proposal)],
         latest_run=latest_run,
     )
+
+
+def _read_run(session: Session, run: CampaignModel) -> PreparedRunRead:
+    report = PreparedRunRead.model_validate(run)
+    inputs = run.source_inputs or {}
+    report.version_id = inputs.get("buyer_plan_version")
+    report.geography = (inputs.get("search_intent") or {}).get("location") or None
+    report.result_limit = run.max_leads
+    report.enforced_criteria = [item["id"] for item in inputs.get("buyer_criteria", []) if item.get("required")]
+    if progress := inputs.get("buyer_progress"):
+        report.progress = PreparedSearchProgress.model_validate(progress)
+    if run.status == CampaignStatus.EXPANDING.value:
+        job = session.scalar(select(QueueJobModel).where(
+            QueueJobModel.parent_run_id == run.id,
+            QueueJobModel.type == JobType.PRODUCT_SEARCH_RUN.value,
+            QueueJobModel.status == JobStatus.QUEUED.value,
+        ))
+        if job and job.last_error and job.last_error.startswith("Google Places"):
+            report.resume_at = job.run_after.isoformat()
+    if report.progress and report.progress.matched >= 3:
+        reason = session.scalar(select(LeadModel.review_note).where(
+            LeadModel.campaign_id == run.id,
+            LeadModel.review_status == "not_fit",
+            LeadModel.review_note.in_(DISMISSAL_REFINEMENTS),
+        ).group_by(LeadModel.review_note).having(func.count() >= 3)
+            .order_by(func.count().desc(), LeadModel.review_note).limit(1))
+        report.refinement = DISMISSAL_REFINEMENTS.get(reason)
+    return report
 
 
 def start_prepared_search(
@@ -144,7 +241,7 @@ def start_prepared_search(
         CampaignModel.source_inputs["buyer_search_request"].as_string() == request.request_id,
     ))
     if existing is not None:
-        return PreparedRunRead.model_validate(existing)
+        return _read_run(session, existing)
     active_run = session.scalar(select(CampaignModel.id).where(
         CampaignModel.product_id == product.id,
         CampaignModel.status == CampaignStatus.EXPANDING.value,
@@ -159,10 +256,14 @@ def start_prepared_search(
     if version is None or "proposal" not in version.payload:
         raise ValidationError("This search plan is unavailable.")
     proposal = BuyerSearchProposal.model_validate(version.payload["proposal"])
+    if _unavailable_filters(proposal, version.payload.get("search_prompt")):
+        raise ValidationError("Revise the search prompt to remove filters the connected sources cannot verify.")
     proposed_queries = _queries(proposal, registry)
     if not proposed_queries:
         raise ValidationError("The proposed sources are unavailable.")
-    geography = _usable_geography(proposal.geography, proposed_queries) or request.geography
+    if proposal.geography_assumed and not request.geography:
+        raise ValidationError("Confirm the suggested location before running.")
+    geography = request.geography or _usable_geography(proposal.geography, proposed_queries)
     geography = _usable_geography(geography, proposed_queries) or ""
     if not geography and _needs_geography(proposed_queries, registry):
         raise ValidationError("Choose a city or region for this search.")
@@ -192,6 +293,8 @@ def start_prepared_search(
         product_id=product.id, name=proposal.target[:230], source_input=intent.search_query,
         source_inputs={
             "buyer_plan_version": version.id, "buyer_search_request": request.request_id,
+            "buyer_search_prompt": version.payload.get("search_prompt") or proposal.target,
+            "buyer_progress": {"stage": "queued", "found": 0, "checked": 0, "matched": 0},
             "search_intent": intent.model_dump(mode="json"),
             "discovery_tasks": [task.model_dump(mode="json") for task in tasks],
             "search_contract_hash": search_contract_hash(intent, contract),
@@ -210,7 +313,7 @@ def start_prepared_search(
         max_attempts=1, commit=False,
     )
     session.commit()
-    return PreparedRunRead.model_validate(run)
+    return _read_run(session, run)
 
 
 def _compile_queries(
@@ -226,7 +329,10 @@ def _compile_queries(
     base_intent = None
     tasks: list[SourceTask] = []
     for proposed in queries:
-        query = proposed.query.replace("{geography}", geography)
+        query = proposed.query
+        if proposal.geography and proposal.geography.casefold() != geography.casefold():
+            query = re.sub(re.escape(proposal.geography), lambda _: geography, query, flags=re.I)
+        query = query.replace("{geography}", geography)
         if geography and geography.casefold() not in query.casefold():
             query = f"{query.strip()} {geography}"
         if "{" in query or "}" in query:

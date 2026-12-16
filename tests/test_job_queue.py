@@ -142,9 +142,11 @@ def test_interactive_jobs_are_claimed_before_background_discovery() -> None:
             {"audience_run_id": "audience_run_1"},
         )
         search_plan = queue.enqueue(JobType.PRODUCT_SEARCH_PLAN, {"product_id": "product_1"})
+        search_run = queue.enqueue(JobType.PRODUCT_SEARCH_RUN, {"campaign_id": "campaign_1"})
 
         assert queue.claim_next().id == audience.id
         assert queue.claim_next().id == search_plan.id
+        assert queue.claim_next().id == search_run.id
         assert queue.claim_next().id == source.id
 
 

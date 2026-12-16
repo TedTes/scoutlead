@@ -145,6 +145,27 @@ def generate_product_signal_suggestions(session: Session, ai: AIControl, job: Qu
 
 
 def _public_page_text(link: str) -> str | None:
+    soup = _public_page(link)
+    return (soup.get_text(" ", strip=True)[:4000] or None) if soup is not None else None
+
+
+def product_website_preview(link: str) -> dict[str, str] | None:
+    soup = _public_page(link)
+    if soup is None:
+        return None
+    name = soup.find("meta", attrs={"property": "og:site_name"})
+    description = (soup.find("meta", attrs={"name": "description"})
+                   or soup.find("meta", attrs={"property": "og:description"}))
+    title = str(name.get("content") or "").strip() if name else ""
+    if not title and soup.title:
+        title = soup.title.get_text(" ", strip=True)
+    if not title:
+        return None
+    text = str(description.get("content") or "").strip() if description else ""
+    return {"product_name": title[:255], "product_description": text[:4000]}
+
+
+def _public_page(link: str) -> BeautifulSoup | None:
     """Read a small HTML sample from a public address, including on redirects."""
     try:
         url = httpx.URL(link)
@@ -184,7 +205,7 @@ def _public_page_text(link: str) -> str | None:
                 soup = BeautifulSoup(bytes(content), "html.parser")
                 for element in soup(["script", "style", "noscript", "svg"]):
                     element.decompose()
-                return soup.get_text(" ", strip=True)[:4000] or None
+                return soup
     except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError):
         return None
     return None
