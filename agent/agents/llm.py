@@ -22,6 +22,10 @@ DEFAULT_MAX_ATTEMPTS = 3
 DEFAULT_RETRY_BACKOFF_SECONDS = 0.5
 
 
+class ModelBillingError(ConfigurationError):
+    pass
+
+
 class LLMClient(Protocol):
     provider: str
     model: str | None
@@ -214,6 +218,10 @@ class OpenAIStructuredLLMClient:
                 details.get("request_id"),
                 details.get("provider_message"),
             )
+            if _openai_billing_exhausted(exc):
+                raise ModelBillingError(
+                    "The OpenAI API account is out of credits or has reached its spending limit."
+                ) from exc
             raise ConfigurationError(
                 "OpenAI generation failed",
                 {
@@ -445,7 +453,7 @@ def _retryable_request_error(exc: Exception) -> bool:
     if isinstance(exc, httpx.TransportError):
         return True
     if isinstance(exc, httpx.HTTPStatusError):
-        if _openai_error_code(exc) in {"insufficient_quota", "billing_hard_limit_reached"}:
+        if _openai_billing_exhausted(exc):
             return False
         return exc.response.status_code == 429 or exc.response.status_code >= 500
     return False
@@ -472,6 +480,14 @@ def _openai_error_code(exc: httpx.HTTPStatusError) -> str:
     if not isinstance(error, dict):
         return ""
     return str(error.get("code") or error.get("type") or "")
+
+
+def _openai_billing_exhausted(exc: httpx.HTTPStatusError) -> bool:
+    if _openai_error_code(exc) in {"insufficient_quota", "billing_hard_limit_reached"}:
+        return True
+    return exc.response.status_code == 429 and str(
+        _provider_error_details(exc).get("provider_message", "")
+    ).casefold().startswith("you have no credits remaining")
 
 
 def _provider_error_details(exc: httpx.HTTPStatusError) -> dict[str, Any]:

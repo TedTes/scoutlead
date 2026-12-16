@@ -4,6 +4,7 @@ from time import monotonic, sleep
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from agents.llm import ModelBillingError
 from ai_controls.service import AIBudgetError
 from audience_runs.scheduler import enqueue_searches_with_new_attributes
 from audience_runs.service import AudienceRunService
@@ -112,14 +113,16 @@ def run_once() -> bool:
             session.rollback()
             if _deleted_product_suggestion(session, job_id, job_type):
                 return True
-            public_error = exc.message if isinstance(exc, DemoGenerationError) or (
-                job_type == JobType.LEAD_EVALUATION.value and isinstance(exc, AIBudgetError)
+            search_chat = job_type == JobType.PRODUCT_SEARCH_PLAN.value and bool(job_payload.get("search_chat_id"))
+            chat_billing_error = search_chat and isinstance(exc, ModelBillingError)
+            public_error = exc.message if isinstance(exc, DemoGenerationError) or chat_billing_error or (
+                (job_type == JobType.LEAD_EVALUATION.value or search_chat) and isinstance(exc, AIBudgetError)
             ) else None
             failed_job = queue.fail(
                 job_id,
                 str(exc),
                 retry_delay_seconds=None,
-                retry=not isinstance(exc, (AIBudgetError, DemoGenerationError)),
+                retry=not chat_billing_error and not isinstance(exc, (AIBudgetError, DemoGenerationError)),
                 public_error=public_error,
             )
             if failed_job.status in {

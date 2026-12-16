@@ -1,17 +1,19 @@
 import json
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
+from agents.llm import OpenAIStructuredLLMClient
 from business_index.refresh import BusinessIndexRefreshService
 from campaigns.service import CampaignService
 from db.models import BusinessIndexSegmentModel, CampaignModel, LeadModel, QueueJobModel, SourceItemModel
 from db.session import create_database
 from job_queue import worker
 from job_queue.repository import QueueRepository
-from job_queue.schemas import JobType
+from job_queue.schemas import JobStatus, JobType
 from leads.repository import LeadRepository
 from leads.schemas import LeadRead
 from leads.workspace import WorkspaceLeadService
@@ -29,6 +31,49 @@ from tests.test_source_requests import FakeEmbeddingClient
 from tests.test_smoke_campaign import FakeWorkflowLLM
 from tools.browser import DirectHttpBrowserTool
 from tools.search import SearchTool
+
+
+def test_search_chat_reports_openai_billing_failure_without_a_queue_retry(monkeypatch):
+    engine = create_engine("sqlite:///:memory:")
+    create_database(engine)
+    registry = SourceProviderRegistry.configured(
+        google_places_configured=True, search_configured=False, openstreetmap_enabled=False,
+    )
+
+    def session_for_worker():
+        with Session(engine, expire_on_commit=False) as session:
+            yield session
+
+    services = SimpleNamespace(db=SimpleNamespace(session=session_for_worker))
+    monkeypatch.setattr(worker, "get_settings", lambda: SimpleNamespace(log_level="INFO", auto_create_tables=False))
+    monkeypatch.setattr(worker, "create_app_services", lambda settings: services)
+    monkeypatch.setattr(worker, "source_provider_registry", lambda services: registry)
+    monkeypatch.setattr(worker, "_scheduler_tick", lambda session, services: None)
+    client = OpenAIStructuredLLMClient(api_key="test", model="gpt-4.1-mini", max_attempts=1)
+    monkeypatch.setattr(worker, "get_ai_control", lambda services: SimpleNamespace(client=lambda *_, **__: client))
+
+    def reject_request(url, **_):
+        return httpx.Response(
+            429, request=httpx.Request("POST", url),
+            json={"error": {"message": "You have no credits remaining. Private billing details."}},
+        )
+
+    monkeypatch.setattr("agents.llm.httpx.post", reject_request)
+    with Session(engine, expire_on_commit=False) as session:
+        product = ProductService(session, workspace_id="workspace:chat-billing").create(
+            BasicProductCreate(product_name="Dispatch tools"),
+        )
+        queue = QueueRepository(session)
+        queue.complete(queue.claim_next().id)
+        job = search_planning.enqueue_chat_message(session, product, "first", "opening", None)
+
+        assert worker.run_once() is True
+        session.refresh(job)
+        assert job.status == JobStatus.DEAD_LETTER.value
+        assert job.attempts == 1
+        turn, = read_search_chat(session, product, "first", registry).turns
+        assert turn.status == "failed"
+        assert turn.error == "The OpenAI API account is out of credits or has reached its spending limit."
 
 
 def test_product_research_runs_registered_queries_and_persists_lead_evidence(monkeypatch):

@@ -388,7 +388,8 @@ export function PreparedProductSearchScreen({
             {message ? <p className="search-chat-user">{message}</p> : null}
             {turn.reply ? <p className="search-chat-reply">{turn.reply}</p> : null}
             {turn.status === "failed" ? <p className="audience-row-error">
-              ScoutLead couldn’t reply. <button type="button" className="secondary" onClick={() => {
+              <span role="alert">{turn.error ?? "ScoutLead couldn’t reply."}</span>{" "}
+              <button type="button" className="secondary" onClick={() => {
                 if (message) {
                   setDraft(message);
                 } else {

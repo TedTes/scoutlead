@@ -39,6 +39,7 @@ class SearchChatTurn(BaseModel):
     message: str | None
     reply: str | None = None
     status: Literal["pending", "answered", "failed"]
+    error: str | None = None
 
 
 class SearchChatRun(BaseModel):
@@ -90,6 +91,7 @@ def read_search_chat(
         turns.append(SearchChatTurn(
             id=job.id, message=job.payload["search_prompt"], reply=reply,
             status="pending" if pending else "answered" if reply else "failed",
+            error=job.payload.get("public_error") if not pending and not reply else None,
         ))
     plan = read_prepared_search(
         session, product, registry, version_id=jobs[-1].id, chat_id=chat_id, google_budget=google_budget,
