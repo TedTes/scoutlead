@@ -543,3 +543,92 @@ def test_search_scope_choices_drive_discovery_and_reopen_as_product_defaults():
             {"key": "website_status", "operator": "equals", "value": "missing"},
             {"key": "website_status", "operator": "in", "value": ["unavailable", "parked"]},
         ]
+
+
+def test_partial_product_scope_keeps_audience_choices_and_source_limitations_in_the_form():
+    engine = create_engine("sqlite:///:memory:")
+    create_database(engine)
+    registry = SourceProviderRegistry.configured(
+        google_places_configured=True, search_configured=False, openstreetmap_enabled=False,
+    )
+    with Session(engine, expire_on_commit=False) as session:
+        product = ProductService(session, workspace_id="workspace:clarifications").create(
+            BasicProductCreate(product_name="Tender assistant", product_description="Helps suppliers prepare public bids"),
+        )
+        queue = QueueRepository(session)
+        queue.complete(queue.claim_next().id)
+        opening = search_planning.enqueue_chat_message(session, product, "starter", "start", None)
+
+        def generate(*, response_model, context, **_):
+            first_turn = context["selected_scope"] is None
+            return response_model.model_validate({
+                "message": "Which province and trades should we search?" if first_turn else "Scope updated.",
+                "proposal": {
+                    "target": "Suppliers that bid on public contracts",
+                    "country_code": "CA",
+                    "scope_market_kind": "region",
+                    "scope_questions": [
+                        {"field": "market", "question": "Which province should we search?"},
+                        {"field": "audience", "question": "Which suppliers should we look for?"},
+                    ] if first_turn else [],
+                    "scope_audiences": [
+                        {"label": "Training providers", "category": "Training providers"},
+                        {"label": "Snow removal", "category": "Snow removal"},
+                    ],
+                    "criteria": [{
+                        "id": "bids", "description": "Has bid on a public contract", "mode": "required",
+                        "evidence_requirement": "A public bid submission record",
+                    }],
+                },
+            })
+
+        ai = SimpleNamespace(client=lambda *_, **__: SimpleNamespace(generate_object=generate))
+        search_planning.generate_search_plan(session, ai, queue.claim_next(), registry)
+        queue.complete(opening.id)
+        plan = read_search_chat(session, product, "starter", registry).plan
+        assert plan.status == "clarifying"
+        assert plan.scope.selection.country_code == "CA" and plan.scope.market_kind == "region"
+        assert plan.scope.requires_market
+        assert [question.field for question in plan.scope.questions] == ["market", "audience"]
+        assert [choice.label for choice in plan.scope.audiences] == ["Training providers", "Snow removal"]
+        assert not any(choice.has_source for choice in plan.scope.audiences)
+        assert plan.unavailable_filters == ["Has bid on a public contract"]
+
+        selection = plan.scope.selection.model_copy(update={"audience_ids": [plan.scope.audiences[1].id]})
+        context = search_scope_context(session, product, opening.id, selection, registry, chat_id="starter")
+        assert context["audiences"] == ["Snow removal"]
+        reply = search_planning.enqueue_chat_message(
+            session, product, "starter", "refine", "Search market: Ontario, Canada",
+            selected_scope={**context, "markets": ["Ontario, Canada"]}, expected_version_id=opening.id,
+        )
+        search_planning.generate_search_plan(session, ai, queue.claim_next(), registry)
+        queue.complete(reply.id)
+        refined = read_search_chat(session, product, "starter", registry).plan
+        assert refined.status == "blocked" and refined.geography == "Ontario, Canada"
+        assert refined.scope.selection.audience_ids == selection.audience_ids
+        with pytest.raises(ValidationError, match="cannot verify"):
+            start_prepared_search(session, product, RunPreparedSearch(version_id=reply.id, request_id="run"), registry)
+
+
+def test_saved_question_only_opener_can_accept_details_from_the_scope_card():
+    engine = create_engine("sqlite:///:memory:")
+    create_database(engine)
+    registry = SourceProviderRegistry.configured(
+        google_places_configured=True, search_configured=False, openstreetmap_enabled=False,
+    )
+    with Session(engine, expire_on_commit=False) as session:
+        product = ProductService(session, workspace_id="workspace:legacy-clarification").create(
+            BasicProductCreate(product_name="Example product"),
+        )
+        queue = QueueRepository(session)
+        queue.complete(queue.claim_next().id)
+        opening = search_planning.enqueue_chat_message(session, product, "old", "start", None)
+        queue.claim_next()
+        opening.payload = {**opening.payload, "assistant_reply": "Which businesses should we look for?"}
+        queue.complete(opening.id)
+
+        plan = read_search_chat(session, product, "old", registry).plan
+        assert plan.status == "clarifying" and plan.scope.questions[0].field == "context"
+        assert plan.scope.questions[0].question == "Which businesses should we look for?"
+        scope = search_scope_context(session, product, opening.id, plan.scope.selection, registry, chat_id="old")
+        assert scope["audiences"] == [] and scope["markets"] == []

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useAppData } from "../state/app-data";
-import type { LocationCity, SearchScope, SearchScopeSelection } from "../types/domain";
+import type { LocationCity, LocationRegion, SearchScope, SearchScopeAnswers, SearchScopeSelection } from "../types/domain";
 
 export function suggestedSearchCountry(geography: string | null | undefined): "CA" | "US" | null {
   if (/\bcanada\b/i.test(geography ?? "")) return "CA";
@@ -9,31 +9,42 @@ export function suggestedSearchCountry(geography: string | null | undefined): "C
   return country === "CA" || country === "US" ? country : null;
 }
 
-export function SearchScopeFields({ scope, value, geography, disabled, onChange, onGeography }: {
+export function SearchScopeFields({ scope, value, geography, answers, disabled, onChange, onGeography, onAnswer }: {
   scope: SearchScope;
   value: SearchScopeSelection;
   geography: string;
+  answers: SearchScopeAnswers;
   disabled: boolean;
   onChange: (next: SearchScopeSelection) => void;
   onGeography: (next: string) => void;
+  onAnswer: (field: keyof SearchScopeAnswers, next: string) => void;
 }) {
   const { territoryApi } = useAppData();
   const [catalog, setCatalog] = useState<{ country: string; cities: LocationCity[] }>();
+  const [regions, setRegions] = useState<{ country: string; options: LocationRegion[] }>();
   const [cityQuery, setCityQuery] = useState("");
   const [cityError, setCityError] = useState("");
   const country = value.country_code;
+  const regionMarket = scope.market_kind === "region";
 
   useEffect(() => {
-    if (!scope.show_market || !country || catalog?.country === country) return;
+    if (!scope.show_market || !country || (regionMarket ? regions?.country : catalog?.country) === country) return;
     let active = true;
-    void territoryApi.listLocationCities(country).then(
-      (cities) => { if (active) setCatalog({ country, cities }); },
-      () => { if (active) setCityError("Couldn’t load city suggestions. You can enter a city or region below."); },
+    const request = regionMarket
+      ? territoryApi.listLocationRegions(country).then((options) => { if (active) setRegions({ country, options }); })
+      : territoryApi.listLocationCities(country).then((cities) => { if (active) setCatalog({ country, cities }); });
+    void request.catch(
+      () => { if (active) setCityError("Couldn’t load market suggestions. You can enter a city or region below."); },
     );
     return () => { active = false; };
-  }, [catalog?.country, country, scope.show_market, territoryApi]);
+  }, [catalog?.country, country, regionMarket, regions?.country, scope.show_market, territoryApi]);
 
-  const cities = catalog?.country === country ? catalog.cities : [];
+  const cities = !regionMarket && catalog?.country === country ? catalog.cities : [];
+  const regionOptions = regions?.country === country ? regions.options : [];
+  const countryName = country === "CA" ? "Canada" : "United States";
+  const question = scope.questions?.find(({ field }) => field === "market");
+  const audienceQuestion = scope.questions?.find(({ field }) => field === "audience");
+  const offerQuestion = scope.questions?.find(({ field }) => field === "offer");
   const chosen = cities.filter(({ id }) => value.city_ids.includes(id));
   const query = cityQuery.trim().toLowerCase();
   const suggested = cities.filter(({ id, label }) => !value.city_ids.includes(id) && label.toLowerCase().includes(query))
@@ -48,8 +59,15 @@ export function SearchScopeFields({ scope, value, geography, disabled, onChange,
   };
 
   return <div className="search-scope-fields">
+    {scope.questions?.map(({ field, question }) => field !== "market" &&
+      !(field === "offer" && scope.offers.length) && !(field === "audience" && scope.audiences.length) ? <label className="field" key={field}>
+      <span>{question}</span>
+      <input maxLength={300} value={answers[field] ?? ""} disabled={disabled}
+        onChange={(event) => onAnswer(field, event.target.value)} />
+    </label> : null)}
     {scope.offers.length ? <fieldset disabled={disabled}>
       <legend>What you offer</legend>
+      {offerQuestion ? <p>{offerQuestion.question}</p> : null}
       <div className="search-scope-options">
         {scope.offers.map(({ id, label, evidence }) => <label className="search-scope-offer" key={id}>
           <span className="search-scope-chip">
@@ -62,6 +80,7 @@ export function SearchScopeFields({ scope, value, geography, disabled, onChange,
     </fieldset> : null}
     {scope.audiences.length ? <fieldset disabled={disabled}>
       <legend>Who to look for</legend>
+      {audienceQuestion ? <p>{audienceQuestion.question}</p> : null}
       <div className="search-scope-options">
         {scope.audiences.map(({ id, label }) => <label className="search-scope-chip" key={id}>
           <input type="checkbox" checked={value.audience_ids.includes(id)} onChange={() => toggle("audience_ids", id)} />
@@ -71,6 +90,7 @@ export function SearchScopeFields({ scope, value, geography, disabled, onChange,
     </fieldset> : null}
     {scope.show_market ? <fieldset disabled={disabled}>
       <legend>Where to search</legend>
+      {question ? <p>{question.question}</p> : null}
       <div className="search-scope-market">
         <label className="field"><span>Country</span>
           <select value={country ?? ""} onChange={(event) => {
@@ -84,7 +104,18 @@ export function SearchScopeFields({ scope, value, geography, disabled, onChange,
             <option value="US">United States</option>
           </select>
         </label>
-        {country ? <label className="field"><span>Find a city</span>
+        {regionMarket && regionOptions.length ? <label className="field"><span>Province or state</span>
+          <select value={regionOptions.find(({ name }) => geography === name || geography === `${name}, ${countryName}`)?.code ?? ""}
+            onChange={(event) => {
+              const region = regionOptions.find(({ code }) => code === event.target.value);
+              onChange({ ...value, city_ids: [] });
+              onGeography(region ? `${region.name}, ${countryName}` : "");
+            }}>
+            <option value="">Choose a province or state</option>
+            {regionOptions.map(({ code, name }) => <option key={code} value={code}>{name}</option>)}
+          </select>
+        </label> : null}
+        {country && !regionMarket ? <label className="field"><span>Find a city</span>
           <input type="search" placeholder="Search cities" value={cityQuery}
             onChange={(event) => setCityQuery(event.target.value)} />
         </label> : null}
@@ -102,7 +133,7 @@ export function SearchScopeFields({ scope, value, geography, disabled, onChange,
       </div> : null}
       {query && !suggested.length && catalog?.country === country ? <small>No additional matching cities.</small> : null}
       {value.city_ids.length >= 5 ? <small>Choose up to 5 cities.</small> : null}
-      {!value.city_ids.length ? <label className="field"><span>City or region</span>
+      {!value.city_ids.length && (!regionMarket || !regionOptions.length) ? <label className="field"><span>City or region</span>
         <input maxLength={120} value={geography} placeholder="Enter a city or region"
           onChange={(event) => onGeography(event.target.value)} />
       </label> : null}

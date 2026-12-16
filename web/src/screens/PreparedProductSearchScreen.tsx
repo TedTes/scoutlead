@@ -1,7 +1,7 @@
 import { ArrowRight, ArrowUp, LoaderCircle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useAppData } from "../state/app-data";
-import type { DiscoveryResult, LeadUpdateInput, PreparedProductSearch, SearchChat, SearchScopeSelection } from "../types/domain";
+import type { DiscoveryResult, LeadUpdateInput, PreparedProductSearch, SearchChat, SearchScopeAnswers, SearchScopeSelection } from "../types/domain";
 import { SearchScopeFields, suggestedSearchCountry } from "./SearchScopeFields";
 
 const DISMISSAL_REASONS = ["Wrong business type", "Outside my market", "Weak buying signal"];
@@ -28,6 +28,7 @@ export function PreparedProductSearchScreen({
   const [pendingMessage, setPendingMessage] = useState("");
   const [locationInput, setGeography] = useState<string>();
   const [scopeInput, setScopeInput] = useState<SearchScopeSelection>();
+  const [scopeAnswers, setScopeAnswers] = useState<SearchScopeAnswers>({});
   const [criteria, setCriteria] = useState<string[]>();
   const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -87,8 +88,10 @@ export function PreparedProductSearchScreen({
 
   const lastTurn = chat?.turns[chat.turns.length - 1];
   useEffect(() => {
-    if (lastTurn?.id || pendingMessage) chatEnd.current?.scrollIntoView({ block: "nearest" });
-  }, [lastTurn?.id, lastTurn?.status, pendingMessage]);
+    if (!plan?.scope && (lastTurn?.id || pendingMessage)) {
+      chatEnd.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [lastTurn?.id, lastTurn?.status, pendingMessage, plan?.scope]);
 
   const runId = plan?.latest_run?.id;
   const runStatus = plan?.latest_run?.status;
@@ -134,21 +137,27 @@ export function PreparedProductSearchScreen({
   const ready = plan?.status === "ready";
   const waiting = lastTurn?.status === "pending" || plan?.status === "pending";
   const opening = !chatId && !reviewedRunId && !error;
-  const canSend = Boolean(draft.trim()) && !busy && !waiting && !opening;
+  const canSend = !busy && !waiting && !opening;
+  const questions = scope?.questions ?? [];
+  const answerFields = questions.filter(({ field }) => field !== "market" &&
+    !(field === "audience" && scope?.audiences.length) && !(field === "offer" && scope?.offers.length));
+  const hasMarket = Boolean(geography.trim() || scopeValue?.city_ids.length);
+  const hasAudienceSource = chosenAudiences.every(({ has_source }) => has_source !== false);
+  const collectingDetails = (plan?.status === "clarifying" || plan?.status === "blocked") && questions.length > 0;
   const validRating = scopeValue?.rating == null ||
     (Number.isFinite(scopeValue.rating) && scopeValue.rating >= 0 && scopeValue.rating <= 5);
   const validScope = !scope || Boolean(scopeValue &&
     (!scope.offers.length || scopeValue.offer_ids.length) && (!scope.audiences.length || scopeValue.audience_ids.length) &&
     validRating);
-  const canRun = ready && !busy && !running && validScope &&
-    (!needsLocation || Boolean(geography.trim() || scopeValue?.city_ids.length)) &&
+  const canRun = ready && !busy && !running && validScope && hasAudienceSource &&
+    (!needsLocation || hasMarket) &&
     Number.isInteger(numberOfLeads) && numberOfLeads >= 1 && numberOfLeads <= 100;
 
   const changedInput = () => { submitId.current = undefined; setDefaultSaved(false); };
 
-  const send = async () => {
-    if (!canSend || submitting.current) return;
-    const message = draft.trim();
+  const send = async (text = draft) => {
+    const message = text.trim();
+    if (!message || !canSend || submitting.current) return;
     submitting.current = true;
     setBusy(true);
     setError("");
@@ -185,6 +194,7 @@ export function PreparedProductSearchScreen({
   function setLocationAndFilters() {
     setGeography(undefined);
     setScopeInput(undefined);
+    setScopeAnswers({});
     setCriteria(undefined);
     changedInput();
   }
@@ -273,7 +283,7 @@ export function PreparedProductSearchScreen({
   const refinement = plan?.latest_run?.refinement;
 
   const confirmedLocation = geography || (plan?.geography_assumed ? "" : plan?.geography) || "";
-  const showPlan = ready || running || plan?.status === "blocked";
+  const showPlan = ready || running || plan?.status === "blocked" || collectingDetails;
   const showStarter = showPlan && lastTurn?.message === null && lastTurn.id === plan?.version_id;
   const filterChoices = decisions.length ? <fieldset className="audience-plan-criteria">
     <legend>Filters to apply</legend>
@@ -300,20 +310,25 @@ export function PreparedProductSearchScreen({
       </div> : null}
       {showPlan ? <div className="audience-compact-card">
         <div className="audience-compact-section audience-product-draft">
-          {scope?.audiences.length ? <h2 className="audience-plan-target">Search scope</h2> :
+          {scope ? <h2 className="audience-plan-target">Search scope</h2> :
             plan?.target ? <p className="audience-plan-target">{plan.target}</p> : null}
-          {plan?.status === "blocked" ? (
-            <p className="audience-row-status">{plan.unavailable_filters?.length
+          {plan?.status === "blocked" || plan?.unavailable_filters?.length ? (
+            <p className="audience-row-status">{plan?.unavailable_filters?.length
               ? `The connected sources can’t verify ${plan.unavailable_filters.slice(0, 2).join(" or ")}. Refine the search to continue.`
               : "The connected sources can’t run this search."}</p>
           ) : null}
+          {plan?.sources.length ? <p className="audience-row-status">
+            {[geography || plan.geography, ...plan.sources].filter(Boolean).join(" · ")}
+          </p> : null}
+          {scope && scopeValue ? <SearchScopeFields scope={scope} value={scopeValue} geography={geography}
+            answers={scopeAnswers} disabled={running || savingDefault || busy}
+            onChange={(next) => { changedInput(); setScopeInput(next); }}
+            onGeography={(next) => { changedInput(); setGeography(next); }}
+            onAnswer={(field, next) => setScopeAnswers((current) => ({ ...current, [field]: next }))} /> : null}
+          {ready && !hasAudienceSource ? <p className="audience-row-status">
+            Choose an audience with a connected source to run this search.
+          </p> : null}
           {ready ? <>
-            {plan.sources.length ? <p className="audience-row-status">
-              {[geography || plan.geography, ...plan.sources].filter(Boolean).join(" · ")}
-            </p> : null}
-            {scope && scopeValue ? <SearchScopeFields scope={scope} value={scopeValue} geography={geography}
-              disabled={running || savingDefault} onChange={(next) => { changedInput(); setScopeInput(next); }}
-              onGeography={(next) => { changedInput(); setGeography(next); }} /> : null}
             {!scope && needsLocation ? <label className="field">
               <span>{plan.geography_assumed ? "Confirm city or region" : "City or region"}</span>
               <input required maxLength={120} value={geography} placeholder={plan.geography ?? undefined}
@@ -362,6 +377,17 @@ export function PreparedProductSearchScreen({
           {runStatus === "failed" ? <span>The search couldn’t finish. You can try again.</span> : null}
         </div>
         <div className="audience-footer-submit"><div>
+          {collectingDetails ? <button type="button" className="runbtn audience-create-button"
+            disabled={!canSend || !validScope || answerFields.some(({ field }) =>
+              field !== "market" && !scopeAnswers[field]?.trim()) || (questions.some(({ field }) => field === "market") && !hasMarket)}
+            onClick={() => {
+              const answers = answerFields.flatMap(({ question, field }) => field === "market" ? [] :
+                [`${question} ${scopeAnswers[field]?.trim() ?? ""}`]);
+              if (hasMarket) answers.push(geography.trim() ? `Search market: ${geography.trim()}` : "Use the selected markets.");
+              void send(answers.join("\n") || "Use the selected search scope.");
+            }}>
+            Update search scope <ArrowRight size={15} />
+          </button> : null}
           {ready ? <>
             {scope ? <button type="button" className="secondary" disabled={!validScope || savingDefault || running || defaultSaved}
               onClick={() => void saveDefaultScope()}>{defaultSaved ? "Default saved" : "Save as product default"}</button> : null}
@@ -430,7 +456,8 @@ export function PreparedProductSearchScreen({
           if (!message && turn.status === "failed" && turn.id !== lastTurn?.id) return null;
           return <div className="search-chat-turn" key={turn.id}>
             {message ? <p className="search-chat-user">{message}</p> : null}
-            {turn.reply && !(showStarter && turn.id === lastTurn?.id) ? <p className="search-chat-reply">{turn.reply}</p> : null}
+            {turn.reply && !((showStarter || collectingDetails) && turn.id === lastTurn?.id)
+              ? <p className="search-chat-reply">{turn.reply}</p> : null}
             {turn.status === "failed" ? <p className="audience-row-error">
               <span role="alert">{turn.error ?? "ScoutLead couldn’t reply."}</span>{" "}
               <button type="button" className="secondary" onClick={() => {
@@ -465,7 +492,7 @@ export function PreparedProductSearchScreen({
             event.preventDefault();
             void send();
           }} />
-        <button type="submit" className="runbtn" disabled={!canSend} aria-label="Send message"><ArrowUp size={17} /></button>
+        <button type="submit" className="runbtn" disabled={!canSend || !draft.trim()} aria-label="Send message"><ArrowUp size={17} /></button>
       </form>
     </div>
   </section>;

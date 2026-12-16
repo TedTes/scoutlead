@@ -114,12 +114,18 @@ export type SearchScopeSelection = {
 
 export type SearchScope = {
   offers: Array<{ id: string; label: string; evidence?: string | null }>;
-  audiences: Array<{ id: string; label: string; requires_market?: boolean; offers_google_rating?: boolean }>;
+  audiences: Array<{
+    id: string; label: string; requires_market?: boolean; offers_google_rating?: boolean; has_source?: boolean;
+  }>;
   show_market: boolean;
   requires_market: boolean;
   rating?: { question: string; direction: "minimum" | "maximum" } | null;
+  questions?: Array<{ field: "audience" | "offer" | "market" | "context"; question: string }>;
+  market_kind?: "city" | "region";
   selection: SearchScopeSelection;
 };
+
+export type SearchScopeAnswers = Partial<Record<"audience" | "offer" | "context", string>>;
 
 export type PreparedProductSearch = {
   status: "not_requested" | "pending" | "failed" | "ready" | "blocked" | "clarifying";

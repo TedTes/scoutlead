@@ -45,7 +45,12 @@ class SearchScopeOffer(BaseModel):
 class SearchScopeAudience(BaseModel):
     label: str = Field(min_length=1, max_length=72)
     category: str = Field(min_length=1, max_length=120)
-    queries: list[ProposedQuery] = Field(min_length=1, max_length=4)
+    queries: list[ProposedQuery] = Field(default_factory=list, max_length=4)
+
+
+class SearchScopeQuestion(BaseModel):
+    field: Literal["audience", "offer", "market", "context"]
+    question: str = Field(min_length=1, max_length=180)
 
 
 class SearchScopeRating(BaseModel):
@@ -86,6 +91,8 @@ class BuyerSearchProposal(BaseModel):
     scope_offers: list[SearchScopeOffer] = Field(default_factory=list, max_length=4)
     scope_audiences: list[SearchScopeAudience] = Field(default_factory=list, max_length=4)
     scope_rating: SearchScopeRating | None = None
+    scope_questions: list[SearchScopeQuestion] = Field(default_factory=list, max_length=3)
+    scope_market_kind: Literal["city", "region"] | None = None
 
 
 class SearchChatReply(BaseModel):
@@ -159,10 +166,13 @@ def scope_offers(proposal: BuyerSearchProposal) -> dict[str, SearchScopeOffer]:
             if offer.condition.mode != SearchCriterionMode.EXCLUDED and compile_fact_predicate(offer.condition) is not None}
 
 
-def scope_audiences(proposal: BuyerSearchProposal, registry: SourceProviderRegistry) -> dict[str, SearchScopeAudience]:
+def scope_audiences(
+    proposal: BuyerSearchProposal, registry: SourceProviderRegistry, *, include_unavailable: bool = False,
+) -> dict[str, SearchScopeAudience]:
     choices = {}
     for audience in proposal.scope_audiences:
-        if queries := _available_queries(audience.queries, registry):
+        queries = _available_queries(audience.queries, registry)
+        if queries or include_unavailable:
             choices[_scope_choice_id(audience.label)] = audience.model_copy(update={"queries": queries})
     return choices
 
@@ -183,7 +193,7 @@ def _refined_scope(
         if all(key in available for key in requested):
             selection.offer_ids = requested
     if edit.audience_labels is not None:
-        available = scope_audiences(proposal, registry)
+        available = scope_audiences(proposal, registry, include_unavailable=True)
         requested = [_scope_choice_id(label) for label in edit.audience_labels]
         if all(key in available for key in requested):
             selection.audience_ids = requested
@@ -281,7 +291,7 @@ def enqueue_chat_message(
         preferences = (product.source_evidence or {}).get("search_chat_preferences", {})
         payload["starter_location"] = preferences.get("location")
         payload["starter_scope"] = preferences.get("scope")
-        key = _fingerprint({"version": 2, "product": inputs})
+        key = _fingerprint({"version": 3, "product": inputs})
         source = session.scalar(search_chat_jobs(product.id).where(
             QueueJobModel.payload["starter_key"].as_string() == key,
             QueueJobModel.status.in_([JobStatus.QUEUED.value, JobStatus.RUNNING.value]) |
@@ -437,18 +447,21 @@ def _generate_chat_reply(
     prompt = message if message is not None else (
         "Open the conversation with a reusable search proposal based on the product's name, description and link. "
         "Pick one narrow buyer category with the strongest support in the product details. If it is useful to choose "
-        "who to search, return up to four scope_audiences ordered by fit, each with a query for its best available source. "
+        "who to search, return up to four scope_audiences ordered by fit. Attach a query only when a suitable "
+        "source is available. Keep relevant buyer choices with empty queries if discovery is unavailable. "
         "When the product has distinct offers that imply different observable buying signals, return scope_offers "
         "with the product's own offer labels and one positive verifiable condition per label (mode=alternative). "
         "Keep those offer conditions in scope_offers without repeating them in criteria. "
-        "For example a new website offer could require verified absence, and a website upgrade offer could "
-        "look for an existing URL with a verified issue such as a parked or unavailable site. "
         "Only propose scope_rating when Google rating directly affects buyer fit and Google listing data is available. "
         "Use a short question and a direction, leaving the threshold to the user. Never infer a rating threshold. "
         "Omit irrelevant control groups. Keep target a short audience label and "
-        "leave geography unspecified. Include the proposal even when "
-        "the location is missing, so the user can edit the search before running it. If the product details "
-        "are too thin to propose any audience, ask one short question in message and return proposal=null. "
+        "leave geography unspecified, with country_code only as a product-supported suggestion. Always return a "
+        "proposal, even if some information is missing or no source can verify a requirement. Use scope_questions "
+        "for all important missing inputs together. Use audience or offer for a short text field if choices cannot "
+        "be inferred, and market for a location picker, with scope_market_kind=region for provinces or states "
+        "or city for cities. Use context when the product description itself is too sparse to infer buyers. "
+        "Prefer structured audience options to asking the user to type a trade. Keep required evidence whose source "
+        "is missing in criteria with attribute_key=null, so that limitation is visible. "
         "Use one plain sentence for message. Skip greetings, headings, Markdown, and recaps of the product."
     )
     session.rollback()
@@ -468,8 +481,9 @@ def _generate_chat_reply(
             "When a local source needs a location and the user has supplied none, ask for one. Product "
             "materials may describe a market, but that alone does not confirm where to run this search. "
             "Respect a newer change in the conversation over the saved settings of a previous run. "
-            "On user turns, when asking a question or discussing recommendations without an agreed scope, "
-            "return proposal=null. An opening suggestion may use an incomplete scope for review. "
+            "For search decisions, return a partial proposal with scope_questions rather than a chat-only question. "
+            "Keep confirmed choices and remove questions once the user supplies the answer. "
+            "Return proposal=null for general conversation unrelated to changing the search. "
             "If you have enough information, give a short summary and a structured proposal for review. "
             "Use {geography} in any location-specific provider query. Use only available providers and "
             "supported fact keys. On user turns only mark conditions required or excluded when the user asked for them. "
@@ -498,18 +512,22 @@ def _generate_chat_reply(
         },
     )
     values = {"assistant_reply": reply.message, "inputs": inputs, "input_fingerprint": _fingerprint(inputs)}
-    if opening and reply.proposal is not None:
-        proposal = reply.proposal
+    if opening:
+        proposal = reply.proposal or BuyerSearchProposal(
+            target=inputs["name"], scope_questions=[
+                SearchScopeQuestion(field="context", question=reply.message[:180]),
+            ],
+        )
         proposal.geography = None
         proposal.geography_assumed = False
-        proposal.country_code = None
         proposal.result_limit = 25
-        values["assistant_reply"] = f"Suggested audience: {proposal.target}"
+        if not proposal.scope_questions:
+            values["assistant_reply"] = f"Suggested audience: {proposal.target}"
         values["proposal"] = proposal.model_dump(mode="json")
     elif reply.proposal is not None:
         queries = discovery_queries(reply.proposal, registry)
         geography = usable_geography(reply.proposal.geography, queries)
-        if selected_scope is None and not reply.proposal.scope_audiences and not reply.proposal.scope_offers and (
+        if selected_scope is None and not reply.proposal.scope_questions and not reply.proposal.scope_audiences and not reply.proposal.scope_offers and (
             needs_geography(queries, registry) and (not geography or reply.proposal.geography_assumed)
         ):
             values["assistant_reply"] = "What city or region should I search?"

@@ -19,7 +19,7 @@ from job_queue.schemas import JobStatus, JobType
 from products.discovery_policy import validate_google_places_query
 from products.schemas import ProductRead
 from products.search_planning import (
-    BuyerSearchProposal, ProposedQuery, SearchScopeRating, SearchScopeSelection, discovery_queries,
+    BuyerSearchProposal, ProposedQuery, SearchScopeQuestion, SearchScopeRating, SearchScopeSelection, discovery_queries,
     needs_geography, scope_audiences, scope_offers, search_chat_jobs, search_plan_content,
     search_plan_jobs, usable_geography,
 )
@@ -53,6 +53,7 @@ class SearchScopeChoiceRead(BaseModel):
     evidence: str | None = None
     requires_market: bool = False
     offers_google_rating: bool = False
+    has_source: bool = True
 
 
 class SearchScopeRead(BaseModel):
@@ -61,6 +62,8 @@ class SearchScopeRead(BaseModel):
     show_market: bool
     requires_market: bool
     rating: SearchScopeRating | None = None
+    questions: list[SearchScopeQuestion] = Field(default_factory=list)
+    market_kind: Literal["city", "region"] = "city"
     selection: SearchScopeSelection
 
 
@@ -147,14 +150,40 @@ def _search_proposal(version: QueueJobModel, content: QueueJobModel) -> BuyerSea
     return proposal
 
 
+def _clarification_proposal(product: ProductModel, content: QueueJobModel) -> BuyerSearchProposal:
+    if draft := content.payload.get("draft_proposal"):
+        proposal = BuyerSearchProposal.model_validate(draft)
+        if proposal.geography_assumed:
+            proposal.geography = None
+            proposal.geography_assumed = False
+        if not proposal.scope_questions:
+            proposal.scope_questions = [SearchScopeQuestion(field="market", question="Which market should we search?")]
+        return proposal
+    return BuyerSearchProposal(
+        target=product.product_name, scope_questions=[
+            SearchScopeQuestion(field="context", question=content.payload["assistant_reply"][:180]),
+        ],
+    )
+
+
 def _is_scoped(version: QueueJobModel, proposal: BuyerSearchProposal) -> bool:
     return (
-        "starter_scope" in version.payload or bool(proposal.scope_offers or proposal.scope_audiences or proposal.scope_rating)
+        "starter_scope" in version.payload or bool(
+            proposal.scope_offers or proposal.scope_audiences or proposal.scope_rating or proposal.scope_questions
+        )
     )
 
 
 def _scope_rating(proposal: BuyerSearchProposal, queries: list[ProposedQuery]) -> SearchScopeRating | None:
     return proposal.scope_rating if any(query.provider_id == GOOGLE_PLACES_PROVIDER_ID for query in queries) else None
+
+
+def _needs_text_answer(question: SearchScopeQuestion, proposal: BuyerSearchProposal, registry: SourceProviderRegistry) -> bool:
+    return (
+        question.field == "context"
+        or (question.field == "audience" and not scope_audiences(proposal, registry, include_unavailable=True))
+        or (question.field == "offer" and not scope_offers(proposal))
+    )
 
 
 def _scope_read(
@@ -163,25 +192,33 @@ def _scope_read(
     if not _is_scoped(version, proposal):
         return None
     offers = scope_offers(proposal)
-    audiences = scope_audiences(proposal, registry)
+    audiences = scope_audiences(proposal, registry, include_unavailable=True)
+    sourced_audiences = [key for key, audience in audiences.items() if audience.queries]
     saved = SearchScopeSelection.model_validate(version.payload.get("starter_scope") or {})
+    questions = list({question.field: question for question in proposal.scope_questions}.values())
+    asks_market = any(question.field == "market" for question in questions)
     rating = _scope_rating(proposal, queries)
     if rating is None or saved.rating_direction != rating.direction:
         saved.rating = None
         saved.rating_direction = None
     selection = saved.model_copy(update={
         "offer_ids": [key for key in saved.offer_ids if key in offers] or list(offers)[:1],
-        "audience_ids": [key for key in saved.audience_ids if key in audiences] or list(audiences)[:1],
+        "audience_ids": [key for key in saved.audience_ids if key in audiences]
+        or (sourced_audiences or list(audiences))[:1],
+        "country_code": saved.country_code or proposal.country_code,
+        "city_ids": [] if proposal.scope_market_kind == "region" else saved.city_ids,
     })
     return SearchScopeRead(
         offers=[SearchScopeChoiceRead(id=key, label=offer.label, evidence=offer.condition.description)
                 for key, offer in offers.items()],
         audiences=[SearchScopeChoiceRead(
-            id=key, label=audience.label, requires_market=needs_geography(audience.queries, registry),
+            id=key, label=audience.label, requires_market=asks_market or needs_geography(audience.queries, registry),
             offers_google_rating=_scope_rating(proposal, audience.queries) is not None,
+            has_source=bool(audience.queries),
         ) for key, audience in audiences.items()],
-        show_market=bool(proposal.geography or needs_geography(queries, registry)),
-        requires_market=needs_geography(queries, registry), rating=rating, selection=selection,
+        show_market=bool(proposal.geography or asks_market or needs_geography(queries, registry)),
+        requires_market=asks_market or needs_geography(queries, registry), rating=rating, selection=selection,
+        questions=questions, market_kind=proposal.scope_market_kind or "city",
     )
 
 
@@ -198,7 +235,7 @@ def _validate_scope(
     proposal: BuyerSearchProposal, scope: SearchScopeSelection, registry: SourceProviderRegistry, *, running: bool,
 ) -> dict:
     offers = scope_offers(proposal)
-    audiences = scope_audiences(proposal, registry)
+    audiences = scope_audiences(proposal, registry, include_unavailable=not running)
     if set(scope.offer_ids) - offers.keys() or set(scope.audience_ids) - audiences.keys():
         raise ValidationError("A selected search option is unavailable. Review the current search scope.")
     if running and ((offers and not scope.offer_ids) or (audiences and not scope.audience_ids)):
@@ -227,9 +264,15 @@ def search_scope_context(
         jobs = jobs.where(QueueJobModel.payload["search_chat_id"].as_string() == chat_id)
     version = session.scalar(jobs)
     content = search_plan_content(session, version) if version is not None else None
-    if content is None or content.status != JobStatus.COMPLETED.value or "proposal" not in content.payload:
+    if content is None or content.status != JobStatus.COMPLETED.value:
         raise ValidationError("This search scope is unavailable.")
-    return _validate_scope(_search_proposal(version, content), scope, registry, running=False)
+    if "proposal" in content.payload:
+        proposal = _search_proposal(version, content)
+    elif chat_id and content.payload.get("assistant_reply"):
+        proposal = _clarification_proposal(product, content)
+    else:
+        raise ValidationError("This search scope is unavailable.")
+    return _validate_scope(proposal, scope, registry, running=False)
 
 
 def read_prepared_search(
@@ -262,23 +305,26 @@ def read_prepared_search(
         return PreparedSearchRead(status="not_requested", prompt=prompt, latest_run=latest_run)
     content = search_plan_content(session, latest)
     prompt = latest.payload.get("search_prompt")
-    if content.status == JobStatus.COMPLETED.value and "proposal" not in content.payload and content.payload.get("assistant_reply"):
+    clarification = content.status == JobStatus.COMPLETED.value and (
+        "proposal" not in content.payload and bool(content.payload.get("assistant_reply"))
+    )
+    if clarification and prompt and not content.payload.get("draft_proposal") and "?" not in content.payload["assistant_reply"]:
         return PreparedSearchRead(status="clarifying", version_id=latest.id, prompt=prompt, latest_run=latest_run)
-    if content.status != JobStatus.COMPLETED.value or "proposal" not in content.payload:
+    if not clarification and (content.status != JobStatus.COMPLETED.value or "proposal" not in content.payload):
         return PreparedSearchRead(
             status="pending" if content.status in {JobStatus.QUEUED.value, JobStatus.RUNNING.value} else "failed",
             version_id=latest.id, prompt=prompt, latest_run=latest_run,
         )
-    proposal = _search_proposal(latest, content)
+    proposal = _clarification_proposal(product, content) if clarification else _search_proposal(latest, content)
     audiences = scope_audiences(proposal, registry)
-    queries = [query for audience in audiences.values() for query in audience.queries] or discovery_queries(proposal, registry)
+    queries = [query for audience in audiences.values() for query in audience.queries] if proposal.scope_audiences else (
+        discovery_queries(proposal, registry)
+    )
     queries = list({query.provider_id: query for query in queries}.values())
     scope = _scope_read(latest, proposal, queries, registry)
     unavailable = _unavailable_filters(proposal, prompt, scoped=scope is not None)
     if proposal.scope_offers and not scope_offers(proposal):
         unavailable.extend(offer.condition.description for offer in proposal.scope_offers)
-    if proposal.scope_audiences and not audiences:
-        unavailable.extend(audience.label for audience in proposal.scope_audiences)
     geography = usable_geography(proposal.geography, queries)
     google_today, google_month = (None, None)
     if (google_budget and (latest_run is None or latest_run.status != CampaignStatus.EXPANDING)
@@ -291,8 +337,12 @@ def read_prepared_search(
             cap = registry.config(provider.id).get("max_charge_usd")
             costs.append(f"{provider.label} · up to US${cap:g}" if isinstance(cap, (int, float))
                          else f"{provider.label} · usage-based pricing")
+    needs_details = bool(scope and scope.questions and (
+        not queries or any(_needs_text_answer(question, proposal, registry) for question in scope.questions)
+    ))
     return PreparedSearchRead(
-        status="ready" if queries and not unavailable else "blocked", version_id=latest.id, target=proposal.target,
+        status="clarifying" if clarification or needs_details else "ready" if queries and not unavailable else "blocked",
+        version_id=latest.id, target=proposal.target,
         prompt=prompt or proposal.target,
         geography=geography, requires_geography=needs_geography(queries, registry) and not geography,
         geography_assumed=bool(geography and proposal.geography_assumed),
@@ -373,6 +423,8 @@ def start_prepared_search(
             raise ValidationError("Review the latest chat reply before running this search.")
     proposal = _search_proposal(version, content)
     scoped = _is_scoped(version, proposal)
+    if any(_needs_text_answer(question, proposal, registry) for question in proposal.scope_questions):
+        raise ValidationError("Complete the missing search details before running.")
     if _unavailable_filters(proposal, version.payload.get("search_prompt"), scoped=scoped):
         raise ValidationError("Revise the search prompt to remove filters the connected sources cannot verify.")
     proposed_queries = discovery_queries(proposal, registry)
@@ -399,7 +451,9 @@ def start_prepared_search(
     if proposal.geography_assumed and not request.geography and not markets:
         raise ValidationError("Confirm the suggested location before running.")
     geography = usable_geography(request.geography or proposal.geography, selected_queries) or ""
-    if not markets and not geography and needs_geography(selected_queries, registry):
+    if not markets and not geography and (
+        needs_geography(selected_queries, registry) or any(question.field == "market" for question in proposal.scope_questions)
+    ):
         raise ValidationError("Choose a city or region for this search.")
 
     criteria = list(_criteria(proposal))
