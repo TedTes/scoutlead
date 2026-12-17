@@ -1,0 +1,148 @@
+"""A product's lead search, owned by code.
+
+The AI suggests audiences and signals; this spec is what the user confirms and
+what ScoutLead checks, compiles into source requests and runs.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+# How a buyer type can be found with the connected sources.
+#   local: businesses listed on maps (Google Places, OpenStreetMap, local actors)
+#   web:   companies found through public web search
+#   other: needs a source ScoutLead doesn't have (company database, job board…)
+Channel = Literal["local", "web", "other"]
+SignalMode = Literal["required", "preferred", "excluded"]
+Reach = Literal["good", "weak", "none"]
+
+
+class SpecModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class SpecAudience(SpecModel):
+    id: str = Field(min_length=1, max_length=64)
+    label: str = Field(min_length=1, max_length=120)
+    keywords: str = Field(default="", max_length=180)
+    channel: Channel = "local"
+    selected: bool = True
+
+
+class SpecPlace(SpecModel):
+    kind: Literal["city", "region"]
+    id: str = Field(min_length=1, max_length=64)
+    label: str = Field(min_length=1, max_length=160)
+
+
+class SpecSignal(SpecModel):
+    id: str = Field(min_length=1, max_length=64)
+    label: str = Field(min_length=1, max_length=240)
+    mode: SignalMode = "preferred"
+    # A supported fact makes the signal checkable; without one it is shown as a
+    # note the user verifies by hand.
+    attribute_key: str | None = Field(default=None, max_length=120)
+    operator: str | None = Field(default=None, max_length=40)
+    value: str | float | bool | list[str] | None = None
+    evidence_needed: str = Field(default="Public business evidence", max_length=240)
+    enabled: bool = True
+
+
+class SearchSpec(SpecModel):
+    audiences: list[SpecAudience] = Field(default_factory=list, max_length=8)
+    country_code: Literal["CA", "US"] | None = None
+    places: list[SpecPlace] = Field(default_factory=list, max_length=5)
+    signals: list[SpecSignal] = Field(default_factory=list, max_length=12)
+    limit: int = Field(default=25, ge=1, le=100)
+
+
+class SpecIssue(BaseModel):
+    field: Literal["audiences", "country", "places", "signals", "limit", "sources"]
+    code: str
+    message: str
+    target_id: str | None = None
+
+
+class PlannedSearch(BaseModel):
+    source_id: str
+    source_label: str
+    audience_id: str
+    query: str
+    place: str | None = None
+
+
+class SignalCheck(BaseModel):
+    id: str
+    verifiable: bool
+
+
+class SpecCheck(BaseModel):
+    runnable: bool
+    issues: list[SpecIssue] = Field(default_factory=list)
+    searches: list[PlannedSearch] = Field(default_factory=list)
+    signals: list[SignalCheck] = Field(default_factory=list)
+
+
+class BuyerType(BaseModel):
+    label: str
+    keywords: str
+    channel: Channel
+    why: str = ""
+    reach: Reach = "none"
+    sources: list[str] = Field(default_factory=list)
+
+
+class MissingSource(BaseModel):
+    label: str
+    why: str
+
+
+class BuyerSuggestions(BaseModel):
+    summary: str = ""
+    buyer_types: list[BuyerType] = Field(default_factory=list)
+    signals: list[SpecSignal] = Field(default_factory=list)
+    missing_sources: list[MissingSource] = Field(default_factory=list)
+    country_code: Literal["CA", "US"] | None = None
+
+
+class SpecRunRead(BaseModel):
+    id: str
+    name: str
+    status: Literal["running", "completed", "no_matches", "failed", "stopped"]
+    created_at: datetime
+    found: int = 0
+    checked: int = 0
+    matched: int = 0
+    places: list[str] = Field(default_factory=list)
+
+
+class SearchSpecRead(BaseModel):
+    product_id: str
+    version: int
+    spec: SearchSpec
+    check: SpecCheck
+    suggestions_status: Literal["none", "pending", "ready", "failed"]
+    suggestions: BuyerSuggestions | None = None
+    suggestions_error: str | None = None
+    refine_reply: str | None = None
+    refine_pending: bool = False
+    refine_error: str | None = None
+    runs: list[SpecRunRead] = Field(default_factory=list)
+
+
+class SearchSpecSave(SpecModel):
+    base_version: int = Field(ge=0)
+    spec: SearchSpec
+
+
+class SearchSpecRefine(SpecModel):
+    base_version: int = Field(ge=0)
+    message: str = Field(min_length=1, max_length=1500)
+
+
+class SearchSpecRun(SpecModel):
+    base_version: int = Field(ge=0)
+    request_id: str = Field(min_length=8, max_length=64)

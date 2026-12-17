@@ -44,6 +44,7 @@ from signal_collection.scheduler import enqueue_due_signal_collections
 from products.repository import ProductRepository
 from products.search_planning import generate_search_plan, plan_sources
 from products.signal_suggestions import generate_product_signal_suggestions
+from search_specs.assistant import generate_refine, generate_suggestions, mark_assistant_failed
 from source_requests.service import SourceRequestService
 from outcomes.follow_ups import OUTREACH_ZONE
 from outcomes.maintenance import run_outcome_maintenance
@@ -113,7 +114,9 @@ def run_once() -> bool:
             session.rollback()
             if _deleted_product_suggestion(session, job_id, job_type):
                 return True
-            search_chat = job_type == JobType.PRODUCT_SEARCH_PLAN.value and bool(job_payload.get("search_chat_id"))
+            search_chat = (job_type == JobType.PRODUCT_SEARCH_PLAN.value and bool(job_payload.get("search_chat_id"))) or (
+                job_type in {JobType.PRODUCT_SEARCH_SUGGEST.value, JobType.PRODUCT_SEARCH_REFINE.value}
+            )
             chat_billing_error = search_chat and isinstance(exc, ModelBillingError)
             public_error = exc.message if isinstance(exc, DemoGenerationError) or chat_billing_error or (
                 (job_type == JobType.LEAD_EVALUATION.value or search_chat) and isinstance(exc, AIBudgetError)
@@ -155,6 +158,10 @@ def run_once() -> bool:
                 )
             if failed_job.status in {JobStatus.FAILED.value, JobStatus.DEAD_LETTER.value} and job_type == JobType.PRODUCT_SEARCH_RUN.value:
                 _fail_product_search(session, str(job_payload["campaign_id"]))
+            if failed_job.status in {JobStatus.FAILED.value, JobStatus.DEAD_LETTER.value} and job_type in {
+                JobType.PRODUCT_SEARCH_SUGGEST.value, JobType.PRODUCT_SEARCH_REFINE.value,
+            }:
+                mark_assistant_failed(session, str(job_type), dict(job_payload), job_id, public_error)
             return True
         if _deleted_product_suggestion(session, job_id, job_type):
             return True
@@ -178,6 +185,10 @@ def _execute_job(
         generate_product_signal_suggestions(session, get_ai_control(services), job)
     elif job.type == JobType.PRODUCT_SEARCH_PLAN.value:
         generate_search_plan(session, get_ai_control(services), job, source_provider_registry(services))
+    elif job.type == JobType.PRODUCT_SEARCH_SUGGEST.value:
+        generate_suggestions(session, get_ai_control(services), job, source_provider_registry(services))
+    elif job.type == JobType.PRODUCT_SEARCH_REFINE.value:
+        generate_refine(session, get_ai_control(services), job, source_provider_registry(services))
     elif job.type == JobType.PRODUCT_SEARCH_RUN.value:
         run = session.get(CampaignModel, str(job.payload["campaign_id"]))
         if run is None or run.status != CampaignStatus.EXPANDING.value:
@@ -291,7 +302,8 @@ def _execute_job(
 
 def _deleted_product_suggestion(session: Session, job_id: str, job_type: str) -> bool:
     return job_type in {JobType.PRODUCT_SIGNAL_SUGGESTIONS.value, JobType.PRODUCT_SEARCH_PLAN.value,
-                        JobType.PRODUCT_SEARCH_RUN.value} and session.scalar(
+                        JobType.PRODUCT_SEARCH_RUN.value, JobType.PRODUCT_SEARCH_SUGGEST.value,
+                        JobType.PRODUCT_SEARCH_REFINE.value} and session.scalar(
         select(QueueJobModel.id).where(QueueJobModel.id == job_id).with_for_update()
     ) is None
 
@@ -469,6 +481,7 @@ def _scheduler_tick(session: Session, services: AppServices) -> None:
             JobType.AUDIENCE_RUN, JobType.LEAD_EVALUATION, JobType.GMAIL_SYNC, JobType.DEMO_VISIT_SYNC,
             JobType.DEMO_GENERATE, JobType.LEGACY_DEMO_BUILD, JobType.DEMO_VET,
             JobType.PRODUCT_SIGNAL_SUGGESTIONS, JobType.PRODUCT_SEARCH_PLAN, JobType.PRODUCT_SEARCH_RUN,
+            JobType.PRODUCT_SEARCH_SUGGEST, JobType.PRODUCT_SEARCH_REFINE,
         )
         recovered = QueueRepository(session).recover_stale_running(
             stale_after_seconds=900, job_types=job_types,

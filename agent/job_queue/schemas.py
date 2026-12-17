@@ -9,6 +9,8 @@ class JobType(StrEnum):
     PRODUCT_SIGNAL_SUGGESTIONS = "product.signal_suggestions"
     PRODUCT_SEARCH_PLAN = "product.search_plan"
     PRODUCT_SEARCH_RUN = "product.search_run"
+    PRODUCT_SEARCH_SUGGEST = "product.search_suggest"
+    PRODUCT_SEARCH_REFINE = "product.search_refine"
     AUDIENCE_RUN = "audience.run"
     BUSINESS_INDEX_REFRESH = "business_index.refresh"
     SOURCE_FETCH = "source.fetch"

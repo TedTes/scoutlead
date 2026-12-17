@@ -107,6 +107,8 @@ class QueueRepository:
                     JobType.DEMO_GENERATE.value,
                     JobType.PRODUCT_SEARCH_PLAN.value,
                     JobType.PRODUCT_SEARCH_RUN.value,
+                    JobType.PRODUCT_SEARCH_SUGGEST.value,
+                    JobType.PRODUCT_SEARCH_REFINE.value,
                 ]),
                 0,
             ),

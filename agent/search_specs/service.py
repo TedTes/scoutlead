@@ -1,0 +1,366 @@
+"""Read, save, suggest, refine and run a product's search spec."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from urllib.parse import urlsplit
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from business_index.contracts import search_contract_hash
+from business_index.repository import BusinessIndexRepository
+from business_index.schemas import OpportunityType, SearchContract
+from campaigns.repository import CampaignRepository
+from campaigns.schemas import CampaignCreate, CampaignStatus
+from db.models import CampaignModel, ProductModel, ProductSearchSpecModel
+from job_queue.repository import QueueRepository
+from job_queue.schemas import JobType
+from products.discovery_policy import validate_google_places_query
+from products.schemas import ProductRead
+from search_specs.check import COUNTRY_NAMES, check_spec, place_query_label, signal_predicate
+from search_specs.schemas import (
+    BuyerSuggestions, PlannedSearch, SearchSpec, SearchSpecRead, SearchSpecRun, SearchSpecSave, SpecAudience,
+    SpecRunRead,
+)
+from shared.errors import ConflictError, ValidationError
+from source_providers.catalog import CONFIGURED_SEARCH_PROVIDER_ID, GOOGLE_PLACES_PROVIDER_ID, OPENSTREETMAP_PROVIDER_ID
+from source_providers.registry import SourceProviderRegistry
+from source_requests.compiler import SourceRequestCompiler
+from source_requests.schemas import SourceRequestCreate, SourceRequestIntent, SourceTask
+
+RUN_MARKER = "search_spec_version"
+
+
+def product_inputs(product: ProductModel) -> dict:
+    try:
+        link = urlsplit(product.source_url or "")
+    except ValueError:
+        link = urlsplit("")
+    url = (link._replace(query="", fragment="").geturl()
+           if link.scheme in {"http", "https"} and link.hostname and link.username is None else None)
+    return {"name": product.product_name, "description": product.product_description, "link": url}
+
+
+def inputs_fingerprint(product: ProductModel) -> str:
+    return hashlib.sha256(json.dumps(product_inputs(product), sort_keys=True).encode()).hexdigest()[:32]
+
+
+def stable_id(text: str) -> str:
+    return hashlib.sha256(" ".join(text.casefold().split()).encode()).hexdigest()[:12]
+
+
+def get_spec_row(session: Session, product: ProductModel, *, lock: bool = False) -> ProductSearchSpecModel:
+    query = select(ProductSearchSpecModel).where(ProductSearchSpecModel.product_id == product.id)
+    if lock:
+        query = query.with_for_update()
+    row = session.scalar(query)
+    if row is None:
+        row = ProductSearchSpecModel(
+            product_id=product.id, workspace_id=product.workspace_id, version=0,
+            spec=SearchSpec().model_dump(mode="json"), suggestions_status="none", refine_status="none",
+        )
+        session.add(row)
+        session.flush()
+    return row
+
+
+def ensure_suggestions(session: Session, product: ProductModel, row: ProductSearchSpecModel, *, force: bool = False) -> None:
+    """Queue buyer suggestions when there are none for the product's current details."""
+    fingerprint = inputs_fingerprint(product)
+    if not force and row.suggestions_status in {"pending", "ready"} and row.suggestions_fingerprint == fingerprint:
+        return
+    if row.suggestions_status == "pending" and row.suggestions_fingerprint == fingerprint:
+        return
+    job = QueueRepository(session).enqueue(
+        JobType.PRODUCT_SEARCH_SUGGEST, {"product_id": product.id, "input_fingerprint": fingerprint},
+        parent_run_id=product.id, max_attempts=2, commit=False,
+    )
+    row.suggestions_status = "pending"
+    row.suggestions_error = None
+    row.suggestions_job_id = job.id
+    row.suggestions_fingerprint = fingerprint
+
+
+def read_spec(
+    session: Session, product: ProductModel, registry: SourceProviderRegistry, *, start_suggestions: bool = True,
+) -> SearchSpecRead:
+    row = get_spec_row(session, product)
+    if start_suggestions and not product.archived_at:
+        ensure_suggestions(session, product, row)
+    session.commit()
+    spec = SearchSpec.model_validate(row.spec)
+    suggestions = BuyerSuggestions.model_validate(row.suggestions) if row.suggestions else None
+    status = row.suggestions_status if row.suggestions_status in {"none", "pending", "ready", "failed"} else "none"
+    return SearchSpecRead(
+        product_id=product.id, version=row.version, spec=spec, check=check_spec(spec, registry),
+        suggestions_status=status, suggestions=suggestions, suggestions_error=row.suggestions_error,
+        refine_reply=row.refine_reply,
+        refine_pending=row.refine_status == "pending",
+        refine_error=row.refine_reply if row.refine_status == "failed" else None,
+        runs=list_runs(session, product),
+    )
+
+
+def save_spec(
+    session: Session, product: ProductModel, request: SearchSpecSave, registry: SourceProviderRegistry,
+) -> SearchSpecRead:
+    session.refresh(product, with_for_update=True)
+    if product.archived_at:
+        raise ValidationError("Archived products cannot change their search.")
+    row = get_spec_row(session, product, lock=True)
+    if row.version != request.base_version:
+        raise ConflictError("This search changed in another window. Reload it before saving.")
+    if row.refine_status == "pending":
+        raise ConflictError("Wait for ScoutLead to finish the requested change.")
+    row.spec = _normalized(request.spec).model_dump(mode="json")
+    row.version += 1
+    row.refine_reply = None
+    session.commit()
+    return read_spec(session, product, registry, start_suggestions=False)
+
+
+def _normalized(spec: SearchSpec) -> SearchSpec:
+    seen: set[str] = set()
+    audiences = []
+    for audience in spec.audiences:
+        key = audience.label.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        audiences.append(audience.model_copy(update={"keywords": " ".join(audience.keywords.split())}))
+    places = list({place.id: place for place in spec.places}.values())
+    return spec.model_copy(update={"audiences": audiences, "places": places})
+
+
+def request_suggestions(session: Session, product: ProductModel, registry: SourceProviderRegistry) -> SearchSpecRead:
+    session.refresh(product, with_for_update=True)
+    if product.archived_at:
+        raise ValidationError("Archived products cannot suggest buyers.")
+    row = get_spec_row(session, product, lock=True)
+    if row.suggestions_status != "pending":
+        ensure_suggestions(session, product, row, force=True)
+    session.commit()
+    return read_spec(session, product, registry, start_suggestions=False)
+
+
+def request_refine(
+    session: Session, product: ProductModel, base_version: int, message: str, registry: SourceProviderRegistry,
+) -> SearchSpecRead:
+    session.refresh(product, with_for_update=True)
+    if product.archived_at:
+        raise ValidationError("Archived products cannot change their search.")
+    row = get_spec_row(session, product, lock=True)
+    if row.version != base_version:
+        raise ConflictError("This search changed in another window. Reload it first.")
+    if row.refine_status == "pending":
+        raise ConflictError("Wait for ScoutLead to finish the previous change.")
+    job = QueueRepository(session).enqueue(
+        JobType.PRODUCT_SEARCH_REFINE,
+        {"product_id": product.id, "base_version": row.version, "message": message},
+        parent_run_id=product.id, max_attempts=1, commit=False,
+    )
+    row.refine_status = "pending"
+    row.refine_job_id = job.id
+    row.refine_reply = None
+    session.commit()
+    return read_spec(session, product, registry, start_suggestions=False)
+
+
+def seed_from_suggestions(spec: SearchSpec, suggestions: BuyerSuggestions) -> SearchSpec:
+    """First draft: the suggested audiences, with the first reachable one selected."""
+    audiences: list[SpecAudience] = []
+    chosen = False
+    for buyer in suggestions.buyer_types[:5]:
+        select_it = not chosen and buyer.reach != "none"
+        chosen = chosen or select_it
+        audiences.append(SpecAudience(
+            id=stable_id(buyer.label), label=buyer.label, keywords=buyer.keywords, channel=buyer.channel,
+            selected=select_it,
+        ))
+    signals = [signal.model_copy(update={"mode": "preferred"}) for signal in suggestions.signals]
+    return spec.model_copy(update={
+        "audiences": audiences, "signals": signals,
+        "country_code": spec.country_code or suggestions.country_code,
+    })
+
+
+# --- Runs -----------------------------------------------------------------------------------------
+
+
+def _run_status(run: CampaignModel) -> str:
+    progress = (run.source_inputs or {}).get("buyer_progress") or {}
+    if run.status == CampaignStatus.COMPLETED.value:
+        return "completed" if progress.get("matched") else "no_matches"
+    if run.status == CampaignStatus.FAILED.value:
+        return "failed"
+    if run.status == CampaignStatus.PAUSED.value:
+        return "stopped"
+    return "running"
+
+
+def list_runs(session: Session, product: ProductModel, limit: int = 10) -> list[SpecRunRead]:
+    runs = session.scalars(select(CampaignModel).where(
+        CampaignModel.product_id == product.id,
+        CampaignModel.source_inputs[RUN_MARKER].as_string().is_not(None),
+    ).order_by(CampaignModel.created_at.desc(), CampaignModel.id.desc()).limit(limit))
+    rows = []
+    for run in runs:
+        inputs = run.source_inputs or {}
+        progress = inputs.get("buyer_progress") or {}
+        rows.append(SpecRunRead(
+            id=run.id, name=run.name, status=_run_status(run), created_at=run.created_at,
+            found=int(progress.get("found") or 0), checked=int(progress.get("checked") or 0),
+            matched=int(progress.get("matched") or 0), places=inputs.get("search_places") or [],
+        ))
+    return rows
+
+
+def _compile_search(
+    product: ProductModel, planned: PlannedSearch, audience: SpecAudience, spec: SearchSpec,
+    registry: SourceProviderRegistry,
+) -> list[SourceTask]:
+    provider = registry.provider(planned.source_id)
+    if provider is None:
+        return []
+    country = spec.country_code or ""
+    keywords = " ".join(audience.keywords.split())
+    intent = SourceRequestIntent(
+        business_category=keywords[:120], location=planned.place or COUNTRY_NAMES.get(country, ""),
+        country=country, search_query=planned.query, rationale=audience.label,
+    )
+    limit = spec.limit
+    if planned.source_id == GOOGLE_PLACES_PROVIDER_ID:
+        validate_google_places_query(planned.query)
+        compiler = SourceRequestCompiler(registry)
+        product_data = ProductRead.model_validate(product).model_copy(update={"target_geography": ""})
+        request = SourceRequestCreate(product_id=product.id, prompt=planned.query, source=planned.source_id,
+                                      max_results=limit, apply_product_defaults=False)
+        return compiler.compile_google_places(
+            request=request, product=product_data, intent=intent, use_search_query=True,
+        ).tasks
+    if planned.source_id == OPENSTREETMAP_PROVIDER_ID:
+        return [SourceTask(
+            provider_id=provider.id, query=planned.query, max_results=min(limit, 25),
+            stage=provider.stage, priority=provider.priority,
+            reason=f"Find {audience.label} on the map.",
+            input={"business_category": keywords, "location": planned.place or ""},
+        )]
+    if planned.source_id == CONFIGURED_SEARCH_PROVIDER_ID or provider.adapter_kind == "configured_search":
+        return [SourceTask(
+            provider_id=provider.id, query=planned.query, max_results=min(limit, 20),
+            stage=provider.stage, priority=provider.priority,
+            reason=f"Find {audience.label} on the public web.",
+            input={"business_category": keywords, "location": planned.place or "", "country": country,
+                   "filters": {}, "verified_businesses": True},
+        )]
+    if provider.adapter_kind == "apify_actor":
+        compiler = SourceRequestCompiler(registry)
+        product_data = ProductRead.model_validate(product).model_copy(update={"target_geography": ""})
+        request = SourceRequestCreate(product_id=product.id, prompt=planned.query, source=planned.source_id,
+                                      max_results=limit, apply_product_defaults=False)
+        return compiler.compile_apify_source(
+            request=request, product=product_data, source_config=registry.config(provider.id), intent=intent,
+        ).tasks
+    return []
+
+
+def start_spec_search(
+    session: Session, product: ProductModel, request: SearchSpecRun, registry: SourceProviderRegistry,
+) -> SearchSpecRead:
+    session.refresh(product, with_for_update=True)
+    if product.archived_at:
+        raise ValidationError("Archived products cannot run searches.")
+    existing = session.scalar(select(CampaignModel.id).where(
+        CampaignModel.product_id == product.id,
+        CampaignModel.source_inputs["spec_request_id"].as_string() == request.request_id,
+    ))
+    if existing is not None:
+        return read_spec(session, product, registry, start_suggestions=False)
+    active = session.scalar(select(CampaignModel.id).where(
+        CampaignModel.product_id == product.id,
+        CampaignModel.status == CampaignStatus.EXPANDING.value,
+        CampaignModel.source_inputs["buyer_plan_version"].as_string().is_not(None),
+    ).limit(1))
+    if active is not None:
+        raise ValidationError("A search is already running for this product. Wait for it to finish or stop it.")
+    row = get_spec_row(session, product, lock=True)
+    if row.version != request.base_version:
+        raise ConflictError("This search changed in another window. Review it before running.")
+    spec = SearchSpec.model_validate(row.spec)
+    check = check_spec(spec, registry)
+    if not check.runnable:
+        raise ValidationError(check.issues[0].message)
+
+    audiences = {audience.id: audience for audience in spec.audiences}
+    tasks: list[SourceTask] = []
+    for planned in check.searches:
+        tasks.extend(_compile_search(product, planned, audiences[planned.audience_id], spec, registry))
+    if not tasks:
+        raise ValidationError("The connected sources couldn’t prepare this search.")
+
+    all_of, none_of, criteria = [], [], []
+    for signal in spec.signals:
+        if not signal.enabled:
+            continue
+        predicate = signal_predicate(signal, registry)
+        enforced = predicate is not None and signal.mode in {"required", "excluded"}
+        if enforced:
+            (none_of if signal.mode == "excluded" else all_of).append(predicate)
+        criteria.append({
+            "id": signal.id, "label": signal.label, "evidence_needed": signal.evidence_needed,
+            "effect": "excluded" if signal.mode == "excluded" else "required" if signal.mode == "required" else "alternative",
+            "required": enforced, "predicate": predicate.as_dict() if predicate is not None else None,
+        })
+    contract = SearchContract(all_of=tuple(all_of), none_of=tuple(none_of), any_of=(), prefer_website_gaps=False)
+
+    selected = [audience for audience in spec.audiences if audience.selected]
+    country = spec.country_code or ""
+    places = [label for place in spec.places if (label := place_query_label(place, country))]
+    market_label = " · ".join(places) or COUNTRY_NAMES.get(country, "")
+    category_label = " · ".join(audience.label for audience in selected)
+    intent = SourceRequestIntent(
+        business_category=category_label[:120], location=market_label, country=country,
+        included_subcategories=[audience.label for audience in selected],
+        search_query=check.searches[0].query, rationale=category_label or product.product_name,
+    )
+    segment = BusinessIndexRepository(session).resolve_or_create_segment(
+        business_category=category_label[:120], market_label=market_label[:240],
+        source_plan=[], target_business_count=spec.limit,
+        record_demand=False, schedule_refresh=False, commit=False,
+    )
+    contract_key = search_contract_hash(intent, contract)
+    marker = f"spec:{product.id}:{row.version}"
+    repository = CampaignRepository(session, workspace_id=product.workspace_id)
+    run = repository.create(CampaignCreate(
+        product_id=product.id, name=category_label[:230] or product.product_name,
+        source_input=intent.search_query,
+        source_inputs={
+            RUN_MARKER: row.version, "spec_request_id": request.request_id,
+            # Existing buyer-search handling (progress, leads, failure recovery) keys on this marker.
+            "buyer_plan_version": marker, "buyer_search_request": request.request_id,
+            "buyer_search_prompt": category_label,
+            "buyer_progress": {"stage": "queued", "found": 0, "checked": 0, "matched": 0},
+            "search_intent": intent.model_dump(mode="json"),
+            "search_spec": spec.model_dump(mode="json"),
+            "search_places": places,
+            "discovery_tasks": [task.model_dump(mode="json") for task in tasks],
+            "search_contract_hash": contract_key,
+            "business_index_segment_id": segment.id,
+            "business_index_contract": {"opportunity_type": OpportunityType.ANY.value, "search_contract": contract.as_dict()},
+            "buyer_criteria": criteria,
+        },
+        max_leads=spec.limit, channels=["manual"],
+    ), commit=False)
+    repository.update_status(run.id, CampaignStatus.EXPANDING, commit=False)
+    QueueRepository(session).enqueue(
+        JobType.PRODUCT_SEARCH_RUN, {"campaign_id": run.id}, parent_run_id=run.id, max_attempts=1, commit=False,
+    )
+    session.commit()
+    return read_spec(session, product, registry, start_suggestions=False)
+
+
+def clean_keywords(value: str) -> str:
+    return re.sub(r"https?://\S+|[{}\"]", " ", value).strip()[:180]

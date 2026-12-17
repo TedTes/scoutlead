@@ -1,0 +1,309 @@
+"""Search specs: code checks and runs the search; the AI only suggests.
+
+Three deliberately different products keep the design honest:
+  - a website agency, whose buyers are local businesses on maps;
+  - BidDesk, bid software for contractors searched in Toronto;
+  - a payroll SaaS, whose buyers are not local listings at all.
+"""
+
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
+
+from db.models import CampaignModel, ProductSearchSpecModel, QueueJobModel
+from db.session import create_database
+from job_queue.schemas import JobType
+from products.schemas import BasicProductCreate
+from products.service import ProductService
+from search_specs.assistant import (
+    AIBuyerType, AIRefine, AISignal, AISuggestions, apply_refine, generate_refine, generate_suggestions,
+    validate_suggestions,
+)
+from search_specs.check import check_spec, resolve_place
+from search_specs.schemas import SearchSpec, SearchSpecRun, SearchSpecSave, SpecAudience, SpecSignal
+from search_specs.service import read_spec, request_refine, save_spec, start_spec_search
+from shared.errors import ConflictError, ValidationError
+from source_providers.registry import SourceProviderRegistry
+
+
+def registry(*, places=True, web=False):
+    return SourceProviderRegistry.configured(
+        google_places_configured=places, search_configured=web, openstreetmap_enabled=False,
+    )
+
+
+def toronto():
+    place = resolve_place("Toronto", "CA")
+    assert place is not None and place.kind == "city"
+    return place
+
+
+def codes(check):
+    return {(issue.field, issue.code) for issue in check.issues}
+
+
+# --- check_spec ---------------------------------------------------------------------------------------
+
+
+def test_web_agency_local_audience_needs_a_place_then_runs():
+    spec = SearchSpec(country_code="CA", audiences=[
+        SpecAudience(id="a", label="Roofing contractors", keywords="roofing contractor", channel="local"),
+    ])
+    check = check_spec(spec, registry())
+    assert not check.runnable and ("places", "needs_place") in codes(check)
+    assert "Google Places" in next(issue.message for issue in check.issues if issue.code == "needs_place")
+
+    check = check_spec(spec.model_copy(update={"places": [toronto()]}), registry())
+    assert check.runnable and check.issues == []
+    assert [(search.source_id, search.query) for search in check.searches] == [
+        ("google_places", "roofing contractor in Toronto, Ontario"),
+    ]
+
+
+def test_biddesk_toronto_scope_always_produces_a_query_or_a_named_gap():
+    """The saved BidDesk case: Toronto was accepted but no discovery query existed."""
+    base = SearchSpec(country_code="CA", places=[toronto()], audiences=[
+        SpecAudience(id="gc", label="General contractors", keywords="general contractor", channel="local"),
+    ])
+    check = check_spec(base, registry())
+    assert check.runnable
+    assert check.searches[0].query == "general contractor in Toronto, Ontario"
+
+    # Same scope with no search words: blocked, and the issue names the audience.
+    blank = base.model_copy(update={"audiences": [base.audiences[0].model_copy(update={"keywords": ""})]})
+    check = check_spec(blank, registry())
+    assert not check.runnable
+    issue = check.issues[0]
+    assert (issue.field, issue.code, issue.target_id) == ("audiences", "missing_keywords", "gc")
+    assert "General contractors" in issue.message
+
+    # Without local listings connected the gap is named instead of silently dropped.
+    check = check_spec(base, registry(places=False))
+    assert ("audiences", "no_source_for_channel") in codes(check)
+
+
+def test_payroll_saas_buyers_outside_local_listings_are_explained():
+    spec = SearchSpec(country_code="US", audiences=[
+        SpecAudience(id="smb", label="Companies hiring their first HR lead", keywords="hiring HR manager",
+                     channel="other"),
+        SpecAudience(id="web", label="Software startups", keywords="seed stage software startup", channel="web"),
+    ])
+    check = check_spec(spec, registry())
+    assert not check.runnable
+    assert ("audiences", "no_source_for_channel") in codes(check)
+    messages = " ".join(issue.message for issue in check.issues)
+    assert "Companies hiring their first HR lead" in messages and "public web search" in messages
+
+    # With web search connected the web audience runs nationwide; the other stays explained.
+    spec = spec.model_copy(update={"audiences": [spec.audiences[0].model_copy(update={"selected": False}),
+                                                 spec.audiences[1]]})
+    check = check_spec(spec, registry(web=True))
+    assert check.runnable
+    assert check.searches[0].source_id == "configured_search"
+    assert check.searches[0].query == "seed stage software startup United States"
+
+
+def test_required_signal_must_be_checkable():
+    spec = SearchSpec(country_code="CA", places=[toronto()], audiences=[
+        SpecAudience(id="a", label="Dentists", keywords="dentist"),
+    ], signals=[
+        SpecSignal(id="s1", label="Unhappy with current booking tool", mode="required"),
+        SpecSignal(id="s2", label="Has a website", mode="required", attribute_key="website_status",
+                   operator="equals", value="present"),
+    ])
+    check = check_spec(spec, registry())
+    assert [issue.target_id for issue in check.issues if issue.code == "unverifiable_required"] == ["s1"]
+    assert {signal.id: signal.verifiable for signal in check.signals} == {"s1": False, "s2": True}
+
+    relaxed = spec.model_copy(update={"signals": [spec.signals[0].model_copy(update={"mode": "preferred"}),
+                                                  spec.signals[1]]})
+    assert check_spec(relaxed, registry()).runnable
+
+
+def test_unknown_place_and_missing_country_are_field_issues():
+    spec = SearchSpec(audiences=[SpecAudience(id="a", label="Dentists", keywords="dentist")])
+    assert ("country", "missing_country") in codes(check_spec(spec, registry()))
+    bad = SearchSpec(country_code="CA", audiences=spec.audiences,
+                     places=[toronto().model_copy(update={"id": "geonames:0"})])
+    assert ("places", "unknown_place") in codes(check_spec(bad, registry()))
+
+
+def test_resolve_place_handles_regions_and_qualified_cities():
+    ontario = resolve_place("Ontario", "CA")
+    assert ontario is not None and ontario.kind == "region"
+    london = resolve_place("London, Ontario", "CA")
+    assert london is not None and london.kind == "city" and "Ontario" in london.label
+    assert resolve_place("Atlantis", "CA") is None
+
+
+# --- Suggestions --------------------------------------------------------------------------------------
+
+
+def test_suggestions_report_reach_from_connected_sources_and_drop_unknown_facts():
+    raw = AISuggestions(
+        summary="Growing companies that run payroll.",
+        buyer_types=[
+            AIBuyerType(label="Restaurants with several locations", keywords="restaurant group", channel="local"),
+            AIBuyerType(label="Software startups", keywords="software startup", channel="web"),
+            AIBuyerType(label="Companies hiring fast", keywords="hiring", channel="other"),
+        ],
+        signals=[
+            AISignal(label="Lists open job postings", evidence_needed="Careers page"),
+            AISignal(label="Made-up fact", attribute_key="employee_count_magic", operator="equals", value="5"),
+        ],
+    )
+    result = validate_suggestions(raw, registry())
+    assert [(buyer.label, buyer.reach) for buyer in result.buyer_types] == [
+        ("Restaurants with several locations", "good"), ("Software startups", "none"), ("Companies hiring fast", "none"),
+    ]
+    assert all(signal.attribute_key is None and signal.mode == "preferred" for signal in result.signals)
+
+
+def _product(session, name="BidDesk", description="Bid management software for general contractors"):
+    return ProductService(session, workspace_id="workspace:specs").create(
+        BasicProductCreate(product_name=name, product_description=description),
+    )
+
+
+class FakeAI:
+    def __init__(self, result):
+        self.result = result
+        self.tasks = []
+
+    def client(self, *_, **__):
+        return SimpleNamespace(generate_object=self.generate_object)
+
+    def generate_object(self, *, task, response_model, **_):
+        self.tasks.append(task)
+        assert isinstance(self.result, response_model)
+        return self.result
+
+
+@pytest.fixture
+def engine():
+    engine = create_engine("sqlite:///:memory:")
+    create_database(engine)
+    return engine
+
+
+def test_first_read_queues_suggestions_and_seeds_the_draft(engine):
+    reg = registry()
+    with Session(engine, expire_on_commit=False) as session:
+        product = _product(session)
+        view = read_spec(session, product, reg)
+        assert view.suggestions_status == "pending" and view.version == 0
+        assert not view.check.runnable
+        job = session.scalar(select(QueueJobModel).where(QueueJobModel.type == JobType.PRODUCT_SEARCH_SUGGEST.value))
+        assert job is not None
+        # A second read doesn't queue another job.
+        read_spec(session, product, reg)
+        assert len(session.scalars(select(QueueJobModel).where(
+            QueueJobModel.type == JobType.PRODUCT_SEARCH_SUGGEST.value)).all()) == 1
+
+        ai = FakeAI(AISuggestions(country_code="CA", buyer_types=[
+            AIBuyerType(label="General contractors", keywords="general contractor", channel="local"),
+            AIBuyerType(label="Electrical subcontractors", keywords="electrical contractor", channel="local"),
+        ]))
+        generate_suggestions(session, ai, job, reg)
+        view = read_spec(session, product, reg)
+        assert ai.tasks == ["product_buyer_suggestions"]
+        assert view.suggestions_status == "ready" and view.version == 1
+        assert [(a.label, a.selected) for a in view.spec.audiences] == [
+            ("General contractors", True), ("Electrical subcontractors", False),
+        ]
+        assert view.spec.country_code == "CA"
+        # Only the place is missing, and the issue says so.
+        assert [issue.code for issue in view.check.issues] == ["needs_place"]
+
+
+# --- Saving, refining and running ---------------------------------------------------------------------
+
+
+def test_save_rejects_stale_versions(engine):
+    reg = registry()
+    with Session(engine, expire_on_commit=False) as session:
+        product = _product(session)
+        read_spec(session, product, reg)
+        spec = SearchSpec(country_code="CA", places=[toronto()],
+                          audiences=[SpecAudience(id="gc", label="General contractors", keywords="general contractor")])
+        view = save_spec(session, product, SearchSpecSave(base_version=0, spec=spec), reg)
+        assert view.version == 1 and view.check.runnable
+        with pytest.raises(ConflictError):
+            save_spec(session, product, SearchSpecSave(base_version=0, spec=spec), reg)
+
+
+def test_refine_applies_structured_edits_and_resolves_places():
+    reg = registry()
+    spec = SearchSpec(country_code="CA", audiences=[
+        SpecAudience(id="gc", label="General contractors", keywords="general contractor"),
+    ], signals=[SpecSignal(id="w", label="Has a website", attribute_key="website_status", operator="equals",
+                           value="present")])
+    edit = AIRefine(
+        reply="Added Ottawa and Narnia, and electricians.",
+        add_audiences=[AIBuyerType(label="Electricians", keywords="electrician", channel="local")],
+        places=["Ottawa", "Narnia"], required_signals=["Has a website"], limit=40,
+    )
+    updated, notes = apply_refine(spec, edit, reg)
+    assert [a.label for a in updated.audiences] == ["General contractors", "Electricians"]
+    assert [p.label.split(",")[0] for p in updated.places] == ["Ottawa"]
+    assert updated.signals[0].mode == "required" and updated.limit == 40
+    assert notes == ["I couldn't find Narnia. Choose it from the places list."]
+
+
+def test_refine_job_updates_the_spec_or_reports_a_conflict(engine):
+    reg = registry()
+    with Session(engine, expire_on_commit=False) as session:
+        product = _product(session)
+        read_spec(session, product, reg)
+        save_spec(session, product, SearchSpecSave(base_version=0, spec=SearchSpec(country_code="CA", audiences=[
+            SpecAudience(id="gc", label="General contractors", keywords="general contractor")])), reg)
+        view = request_refine(session, product, 1, "Search Toronto", reg)
+        assert view.refine_pending
+        with pytest.raises(ConflictError):
+            save_spec(session, product, SearchSpecSave(base_version=1, spec=view.spec), reg)
+        job = session.scalar(select(QueueJobModel).where(QueueJobModel.type == JobType.PRODUCT_SEARCH_REFINE.value))
+        generate_refine(session, FakeAI(AIRefine(reply="Searching Toronto now.", places=["Toronto"])), job, reg)
+        view = read_spec(session, product, reg, start_suggestions=False)
+        assert not view.refine_pending and view.version == 2
+        assert view.refine_reply == "Searching Toronto now."
+        assert view.check.runnable
+
+
+def test_run_requires_a_runnable_spec_and_keeps_choices(engine):
+    reg = registry()
+    with Session(engine, expire_on_commit=False) as session:
+        product = _product(session)
+        read_spec(session, product, reg)
+        incomplete = SearchSpec(country_code="CA", audiences=[
+            SpecAudience(id="gc", label="General contractors", keywords="general contractor")])
+        save_spec(session, product, SearchSpecSave(base_version=0, spec=incomplete), reg)
+        with pytest.raises(ValidationError, match="Choose at least one city or province"):
+            start_spec_search(session, product, SearchSpecRun(base_version=1, request_id="request-0001"), reg)
+        row = session.get(ProductSearchSpecModel, product.id)
+        assert row.spec["audiences"][0]["label"] == "General contractors"  # Blocked runs keep the choices.
+
+        save_spec(session, product, SearchSpecSave(base_version=1, spec=incomplete.model_copy(update={
+            "places": [toronto()],
+            "signals": [SpecSignal(id="w", label="Has a website", mode="required", attribute_key="website_status",
+                                   operator="equals", value="present"),
+                        SpecSignal(id="n", label="Bids on public tenders")],
+        })), reg)
+        view = start_spec_search(session, product, SearchSpecRun(base_version=2, request_id="request-0002"), reg)
+        assert [run.status for run in view.runs] == ["running"]
+        run = session.scalar(select(CampaignModel).where(CampaignModel.product_id == product.id))
+        inputs = run.source_inputs
+        assert inputs["search_spec_version"] == 2 and inputs["buyer_plan_version"] == f"spec:{product.id}:2"
+        assert [task["provider_id"] for task in inputs["discovery_tasks"]] == ["google_places"]
+        assert inputs["discovery_tasks"][0]["query"] == "general contractor in Toronto, Ontario"
+        assert [(c["label"], c["required"]) for c in inputs["buyer_criteria"]] == [
+            ("Has a website", True), ("Bids on public tenders", False),
+        ]
+        assert inputs["business_index_contract"]["search_contract"]["all_of"]
+        assert session.scalar(select(QueueJobModel).where(QueueJobModel.type == JobType.PRODUCT_SEARCH_RUN.value))
+
+        # Same request id is idempotent; a new one is refused while the first runs.
+        start_spec_search(session, product, SearchSpecRun(base_version=2, request_id="request-0002"), reg)
+        with pytest.raises(ValidationError, match="already running"):
+            start_spec_search(session, product, SearchSpecRun(base_version=2, request_id="request-0003"), reg)

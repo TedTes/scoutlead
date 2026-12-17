@@ -391,6 +391,29 @@ class BusinessAttributeModel(TimestampMixin, Base):
         # Provenance now lives directly on the attribute row.
         pass
 
+class ProductSearchSpecModel(TimestampMixin, Base):
+    """The confirmed lead search for a product, plus the AI's buyer suggestions."""
+
+    __tablename__ = "product_search_specs"
+
+    product_id: Mapped[str] = mapped_column(
+        ForeignKey("products.id", ondelete="CASCADE"), primary_key=True
+    )
+    workspace_id: Mapped[str] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    spec: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    suggestions: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
+    suggestions_status: Mapped[str] = mapped_column(String(16), nullable=False, default="none")
+    suggestions_error: Mapped[str | None] = mapped_column(Text)
+    suggestions_job_id: Mapped[str | None] = mapped_column(String(64))
+    suggestions_fingerprint: Mapped[str | None] = mapped_column(String(64))
+    refine_reply: Mapped[str | None] = mapped_column(Text)
+    refine_status: Mapped[str] = mapped_column(String(16), nullable=False, default="none")
+    refine_job_id: Mapped[str | None] = mapped_column(String(64))
+
+
 class LeadEvaluationModel(TimestampMixin, Base):
     __tablename__ = "lead_evaluations"
     __table_args__ = (Index("ix_lead_evaluations_workspace_updated", "workspace_id", "updated_at"),)
