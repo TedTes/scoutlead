@@ -206,9 +206,9 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
       {view.suggestions_error}</p> : null}
 
     <section className="find-leads-card find-leads-section">
-      <StepMark done={whoDone} step={1} />
       <div>
         <header className="find-leads-section-head">
+          <StepMark done={whoDone} step={1} />
           <h2>Who</h2>
           <span>{spec.audiences.length ? `${selectedAudiences.length} of ${spec.audiences.length} in this search` : "Add the businesses that buy"}</span>
         </header>
@@ -299,9 +299,9 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
     </section>
 
     <section className="find-leads-card find-leads-section">
-      <StepMark done={whereDone} step={2} />
       <div>
         <header className="find-leads-section-head">
+          <StepMark done={whereDone} step={2} />
           <h2>Where</h2>
           <span>{spec.places.length ? `${spec.places.length} of ${MAX_PLACES} places` : "Up to 5 cities or provinces/states"}</span>
         </header>
@@ -346,9 +346,9 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
     </section>
 
     <section className="find-leads-card find-leads-section">
-      <StepMark done={checked.some(({ enabled }) => enabled)} optional step={3} />
       <div>
         <header className="find-leads-section-head">
+          <StepMark done={checked.some(({ enabled }) => enabled)} optional step={3} />
           <h2>Filters</h2>
           <span>Optional</span>
         </header>

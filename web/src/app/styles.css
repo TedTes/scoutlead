@@ -21985,3 +21985,137 @@ details.find-leads-notes ul {
 .desktop-find-leads-context {
   flex: 1 1 auto;
 }
+
+/* ── Find leads, v4: quiet step marks, pinned composer, small screens ── */
+.find-leads-section {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.find-leads-section-head {
+  align-items: center;
+  justify-content: flex-start;
+}
+
+.find-leads-section-head h2 {
+  flex: 1 1 auto;
+}
+
+/* Everything under a section's title lines up with the title, not the step mark. */
+.find-leads-section > div > :not(.find-leads-section-head) {
+  margin-left: 34px;
+}
+
+.find-leads-section > div > ul.find-leads-audiences {
+  margin-left: 28px;
+}
+
+.find-leads-step {
+  flex: 0 0 auto;
+  font-size: 10px;
+  height: 22px;
+  margin-right: 2px;
+  width: 22px;
+}
+
+/* Ready is a quiet confirmation, not a finish line: the search hasn't run yet. */
+.find-leads-step.is-done {
+  animation: none;
+  background: var(--green-bg);
+  border-color: var(--green-line);
+  color: var(--green);
+}
+
+/* The composer stays in reach at the bottom of the panel while you scroll. */
+.find-leads-composer {
+  background: linear-gradient(to bottom, rgba(244, 245, 246, 0), var(--bg) 22px);
+  bottom: 0;
+  margin: 0 -8px;
+  padding: 22px 8px 14px;
+  position: sticky;
+  z-index: 5;
+}
+
+.find-leads {
+  padding-bottom: 0;
+}
+
+@media (max-width: 720px) {
+  .find-leads {
+    padding: 12px 10px 0;
+  }
+
+  .find-leads-section {
+    padding: 14px 12px;
+  }
+
+  .find-leads-section > div > :not(.find-leads-section-head),
+  .find-leads-section > div > ul.find-leads-audiences {
+    margin-left: 0;
+  }
+
+  .find-leads-section-head span {
+    font-size: 11px;
+    text-align: right;
+  }
+
+  /* Audience: switch, name and remove on one line; its terms and source below. */
+  .find-leads-audiences li {
+    gap: 6px 10px;
+    grid-template-columns: 34px minmax(0, 1fr) 28px;
+    margin: 0;
+    padding: 6px 0;
+  }
+
+  .find-leads-audiences li + li {
+    border-top: 1px solid var(--line);
+  }
+
+  .find-leads-audiences li > strong {
+    grid-column: 2;
+    grid-row: 1;
+    white-space: normal;
+  }
+
+  .find-leads-audiences li > .find-leads-icon {
+    grid-column: 3;
+    grid-row: 1;
+  }
+
+  .find-leads-audiences li > input,
+  .find-leads-audiences li > select {
+    grid-column: 1 / -1;
+  }
+
+  /* An audience left out of the search only needs its name and switch. */
+  .find-leads-audiences li.is-off > input,
+  .find-leads-audiences li.is-off > select {
+    display: none;
+  }
+
+  .find-leads-where {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .find-leads-signals li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .find-leads-composer {
+    margin: 0 -10px;
+    padding: 18px 10px 10px;
+  }
+
+  .find-leads-composer-bar {
+    gap: 6px;
+    padding: 6px 6px 6px 10px;
+  }
+
+  .find-leads-composer-bar .find-leads-go {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+
+  .find-leads-status {
+    padding: 0 4px;
+  }
+}
