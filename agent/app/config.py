@@ -8,9 +8,6 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from source_providers.catalog import source_provider_is_retired
-
-
 class ApifySourceSettings(BaseModel):
     id: str = Field(min_length=1)
     label: str | None = None
@@ -184,7 +181,7 @@ class Settings(BaseSettings):
             return [
                 source
                 for source in (self._normalize_apify_source(source) for source in parsed_sources)
-                if source["enabled"] and not source_provider_is_retired(source["id"])
+                if source["enabled"]
             ]
 
         if not self.apify_source_provider_id:
@@ -203,7 +200,7 @@ class Settings(BaseSettings):
                 "detail": f"{self.apify_source_label} listings",
             }
         )
-        return [] if source_provider_is_retired(source["id"]) else [source]
+        return [source]
 
     @property
     def source_template_configs(self) -> list[dict[str, Any]]:

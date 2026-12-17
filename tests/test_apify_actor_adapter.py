@@ -196,13 +196,11 @@ def test_source_registry_registers_multiple_apify_sources() -> None:
         search_tool=SearchTool(),
         apify_api_token="global-token",
         apify_sources=[
-            {"id": "kijiji", "actor_id": "owner/kijiji"},
             {"id": "local_directory", "actor_id": "owner/local-directory"},
             {"id": "homestars", "actor_id": None},
         ],
     )
 
-    assert "kijiji" not in registry.adapters
     assert "local_directory" in registry.adapters
     assert "homestars" in registry.adapters
     assert registry.missing_configuration(["local_directory", "homestars"]) == ["homestars"]

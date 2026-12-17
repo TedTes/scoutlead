@@ -56,15 +56,8 @@ def test_settings_accepts_s3_capture_storage(monkeypatch) -> None:
     assert settings.website_capture_s3_bucket == "capture-bucket"
 
 
-def test_settings_ignores_retired_kijiji_and_accepts_active_apify_sources(monkeypatch) -> None:
+def test_settings_accepts_active_apify_sources(monkeypatch) -> None:
     monkeypatch.setenv("APIFY_API_TOKEN", "global-token")
-    monkeypatch.setenv(
-        "APIFY_SOURCE_KIJIJI",
-        (
-            '{"id":"kijiji","label":"Kijiji","actor_id":"owner/kijiji",'
-            '"input_template":{"search":"{{query}}","maxResults":"{{limit}}"}}'
-        ),
-    )
     monkeypatch.setenv(
         "APIFY_SOURCE_HOMESTARS",
         (
@@ -79,7 +72,6 @@ def test_settings_ignores_retired_kijiji_and_accepts_active_apify_sources(monkey
     sources_by_id = {source["id"]: source for source in sources}
 
     assert sorted(source["id"] for source in sources) == ["homestars"]
-    assert "kijiji" not in sources_by_id
     assert sources_by_id["homestars"]["label"] == "HomeStars"
     assert sources_by_id["homestars"]["input_kind"] == "text_query"
     assert (
@@ -107,24 +99,24 @@ def test_settings_derives_apify_source_id_from_env_name(monkeypatch) -> None:
 
 
 def test_settings_rejects_apify_source_id_that_does_not_match_env_name(monkeypatch) -> None:
-    monkeypatch.setenv("APIFY_SOURCE_KIJIJI", '{"id":"homestars","actor_id":"owner/source"}')
+    monkeypatch.setenv("APIFY_SOURCE_LOCAL_DIRECTORY", '{"id":"homestars","actor_id":"owner/source"}')
 
-    with pytest.raises(ValueError, match="does not match source 'kijiji'"):
+    with pytest.raises(ValueError, match="does not match source 'local_directory'"):
         Settings().apify_source_configs
 
 
 def test_settings_skips_disabled_apify_source_env(monkeypatch) -> None:
-    monkeypatch.setenv("APIFY_SOURCE_KIJIJI", '{"id":"kijiji","enabled":false}')
+    monkeypatch.setenv("APIFY_SOURCE_LOCAL_DIRECTORY", '{"id":"local_directory","enabled":false}')
 
     assert Settings().apify_source_configs == []
 
 
-def test_settings_removes_kijiji_from_legacy_apify_sources(monkeypatch) -> None:
+def test_settings_skips_disabled_legacy_apify_sources(monkeypatch) -> None:
     monkeypatch.setenv("APIFY_API_TOKEN", "global-token")
     monkeypatch.setenv(
         "APIFY_SOURCES",
         (
-            '[{"id":"kijiji","label":"Kijiji","actor_id":"owner/kijiji",'
+            '[{"id":"local_directory","actor_id":"owner/local-directory","enabled":false,'
             '"input_template":{"search":"{{query}}","maxResults":"{{limit}}"}}]'
         ),
     )

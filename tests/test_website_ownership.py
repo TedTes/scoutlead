@@ -67,12 +67,12 @@ def test_matching_structured_listing_passes_website_ownership() -> None:
     assert assessment.confidence >= 90
 
 
-def test_kijiji_url_is_rejected_as_official_website_evidence() -> None:
+def test_marketplace_url_is_rejected_as_official_website_evidence() -> None:
     assessment = assess_website_ownership(
         source="google_places",
         payload={
             "displayName": {"text": "North Star Painting"},
-            "websiteUri": "https://www.kijiji.ca/v-services/north-star-painting/123",
+            "websiteUri": "https://www.homestars.com/pro/north-star-painting",
         },
         business_name="North Star Painting",
         business_phone=None,

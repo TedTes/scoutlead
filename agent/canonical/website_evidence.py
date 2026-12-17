@@ -41,7 +41,6 @@ BLOCKED_WEBSITE_HOSTS = {
     "homestars.com",
     "houzz.com",
     "instagram.com",
-    "kijiji.ca",
     "linkedin.com",
     "mapquest.com",
     "reddit.com",
