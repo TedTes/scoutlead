@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAppData } from "../state/app-data";
 import type {
   DiscoveryResult, LeadUpdateInput, LocationCity, LocationRegion, SearchSpec, SearchSpecView, SpecAudience,
-  SpecChannel, SpecIssue, SpecPlace, SpecRun, SpecSignalMode,
+  SpecChannel, SpecIssue, SpecPlace, SpecRun, SpecSignal, SpecSignalMode,
 } from "../types/domain";
 
 const COUNTRIES = [{ code: "CA", name: "Canada" }, { code: "US", name: "United States" }] as const;
@@ -32,6 +32,12 @@ function IssueList({ issues }: { issues: SpecIssue[] }) {
   if (!issues.length) return null;
   return <ul className="find-leads-issues">{issues.map((issue) =>
     <li key={`${issue.code}-${issue.target_id ?? ""}`}>{issue.message}</li>)}</ul>;
+}
+
+function shortPlace(geography?: string | null) {
+  const parts = (geography ?? "").split(",").map((part) => part.trim()).filter(Boolean);
+  const street = /^\d/.test(parts[0] ?? "") ? parts.slice(1) : parts;
+  return street.filter((part) => !/\d/.test(part)).slice(0, 2).join(", ");
 }
 
 function slug(text: string) {
@@ -186,6 +192,11 @@ export function FindLeadsScreen({ onOpenLeads }: { onOpenLeads?: () => void }) {
   const busy = saving || view.refine_pending;
   const searching = latestRun?.status === "running";
   const verifiable = new Map(check.signals.map(({ id, verifiable: value }) => [id, value]));
+  const checked = spec.signals.filter(({ id }) => verifiable.get(id));
+  const notes = spec.signals.filter(({ id }) => !verifiable.get(id));
+  const updateSignal = (id: string, change: Partial<SpecSignal>) => update({
+    signals: spec.signals.map((item) => item.id === id ? { ...item, ...change } : item),
+  });
   const sourceLabels = [...new Set(check.searches.map(({ source_label }) => source_label))];
 
   return <section className="find-leads" aria-label="Find leads">
@@ -214,22 +225,24 @@ export function FindLeadsScreen({ onOpenLeads }: { onOpenLeads?: () => void }) {
           return <li key={buyer.label}>
             <div>
               <strong>{buyer.label}</strong>
-              <span className={`find-leads-reach is-${buyer.reach}`}>{REACH_LABEL[buyer.reach]}</span>
-              {buyer.why ? <p>{buyer.why}</p> : null}
-              {buyer.sources.length ? <small>{buyer.sources.join(", ")}</small> : null}
+              <span className={`find-leads-reach is-${buyer.reach}`}
+                title={buyer.sources.length ? `Found through ${buyer.sources.join(", ")}` : "No connected source lists these"}>
+                {REACH_LABEL[buyer.reach]}</span>
+              {buyer.why ? <p title={buyer.why}>{buyer.why}</p> : null}
             </div>
-            {added ? <span className="find-leads-muted">In search</span> : <button type="button" className="secondary"
+            {added ? <span className="find-leads-muted">In search</span> : <button type="button" className="secondary find-leads-small"
               disabled={busy || spec.audiences.length >= 8} onClick={() => update({ audiences: [...spec.audiences, {
                 id: slug(buyer.label), label: buyer.label, keywords: buyer.keywords, channel: buyer.channel, selected: true,
               }] })}><Plus size={14} /> Add</button>}
           </li>;
         })}
       </ul>
-      {suggestions.missing_sources.length ? <div className="find-leads-note">
-        <strong>Sources that would help</strong>
-        <ul>{suggestions.missing_sources.map((source) => <li key={source.label}>{source.label}
-          {source.why ? ` — ${source.why}` : ""}</li>)}</ul>
-      </div> : null}
+      {suggestions.missing_sources.length ? <details className="find-leads-note">
+        <summary>{suggestions.missing_sources.length === 1 ? "1 source" : `${suggestions.missing_sources.length} sources`}
+          {" "}would find more buyers</summary>
+        <ul>{suggestions.missing_sources.map((source) => <li key={source.label}><strong>{source.label}</strong>
+          {source.why ? <span> — {source.why}</span> : null}</li>)}</ul>
+      </details> : null}
     </section> : null}
 
     <section className="find-leads-card">
@@ -243,7 +256,8 @@ export function FindLeadsScreen({ onOpenLeads }: { onOpenLeads?: () => void }) {
             <strong>{audience.label}</strong>
           </label>
           <input aria-label={`Search words for ${audience.label}`} defaultValue={audience.keywords} disabled={busy}
-            key={`${audience.id}:${view.version}`} placeholder="Words to search for"
+            key={`${audience.id}:${view.version}`} placeholder="Search terms, separated by commas"
+            title="Each comma-separated term runs as its own search"
             onBlur={(event) => event.target.value.trim() !== audience.keywords
               && updateAudience(audience.id, { keywords: event.target.value.trim() })} />
           <select aria-label={`How to find ${audience.label}`} value={audience.channel} disabled={busy}
@@ -269,7 +283,7 @@ export function FindLeadsScreen({ onOpenLeads }: { onOpenLeads?: () => void }) {
       }}>
         <input autoFocus aria-label="Audience name" placeholder="Audience, e.g. Property managers" value={newAudience.label}
           onChange={(event) => setNewAudience({ ...newAudience, label: event.target.value })} />
-        <input aria-label="Search words" placeholder="Search words, e.g. property management company"
+        <input aria-label="Search terms" placeholder="Search terms, e.g. property manager, condo management"
           value={newAudience.keywords} onChange={(event) => setNewAudience({ ...newAudience, keywords: event.target.value })} />
         <select aria-label="How to find them" value={newAudience.channel}
           onChange={(event) => setNewAudience({ ...newAudience, channel: event.target.value as SpecChannel })}>
@@ -318,45 +332,52 @@ export function FindLeadsScreen({ onOpenLeads }: { onOpenLeads?: () => void }) {
 
     <section className="find-leads-card">
       <h2>Buying signals</h2>
-      {spec.signals.length ? <ul className="find-leads-signals">{spec.signals.map((signal) => {
-        const checkable = verifiable.get(signal.id) ?? false;
-        return <li key={signal.id} className={signal.enabled ? "" : "is-off"}>
+      {checked.length ? <ul className="find-leads-signals">{checked.map((signal) =>
+        <li key={signal.id} className={signal.enabled ? "" : "is-off"}>
           <label className="find-leads-check">
-            <input type="checkbox" checked={signal.enabled} disabled={busy} onChange={(event) => update({
-              signals: spec.signals.map((item) => item.id === signal.id ? { ...item, enabled: event.target.checked } : item),
-            })} />
+            <input type="checkbox" checked={signal.enabled} disabled={busy}
+              onChange={(event) => updateSignal(signal.id, { enabled: event.target.checked })} />
             <span>{signal.label}</span>
           </label>
-          <span className={checkable ? "find-leads-reach is-good" : "find-leads-reach is-none"}
-            title={checkable ? "ScoutLead checks this on each business." : `Shown as a note. Evidence: ${signal.evidence_needed}`}>
-            {checkable ? "Checked" : "Note only"}
-          </span>
           <select aria-label={`How to use ${signal.label}`} value={signal.mode} disabled={busy || !signal.enabled}
-            onChange={(event) => update({ signals: spec.signals.map((item) =>
-              item.id === signal.id ? { ...item, mode: event.target.value as SpecSignalMode } : item) })}>
+            onChange={(event) => updateSignal(signal.id, { mode: event.target.value as SpecSignalMode })}>
             <option value="preferred">Nice to have</option>
-            <option value="required" disabled={!checkable}>Must have</option>
-            <option value="excluded" disabled={!checkable}>Exclude</option>
+            <option value="required">Must have</option>
+            <option value="excluded">Exclude</option>
           </select>
           <IssueList issues={issuesFor(check.issues, "signals", signal.id)} />
-        </li>;
-      })}</ul> : <p className="find-leads-muted">No signals yet. Use the box below to add one, e.g. “only businesses without a website”.</p>}
-      <label className="field find-leads-limit">
-        <span>Leads to find</span>
-        <input type="number" min={1} max={100} defaultValue={spec.limit} key={`limit:${view.version}`} disabled={busy}
-          onBlur={(event) => {
-            const value = Math.max(1, Math.min(100, Number(event.target.value) || 25));
-            if (value !== spec.limit) update({ limit: value });
-          }} />
-      </label>
-      <IssueList issues={issuesFor(check.issues, "limit")} />
+        </li>)}</ul> : null}
+      {notes.length ? <div className="find-leads-notes">
+        <p className="find-leads-muted">{checked.length ? "Also noted for review" : "Noted for review"} · the connected
+          sources can’t check these, so they don’t filter the search</p>
+        <ul>{notes.map((signal) => <li key={signal.id} className={signal.enabled ? "" : "is-off"}>
+          <label className="find-leads-check" title={signal.evidence_needed}>
+            <input type="checkbox" checked={signal.enabled} disabled={busy}
+              onChange={(event) => updateSignal(signal.id, { enabled: event.target.checked })} />
+            <span>{signal.label}</span>
+          </label>
+          <IssueList issues={issuesFor(check.issues, "signals", signal.id)} />
+        </li>)}</ul>
+      </div> : null}
+      {!spec.signals.length ? <p className="find-leads-muted">No signals yet. Use the box below to add one, e.g. “only businesses without a website”.</p> : null}
     </section>
 
     <footer className="find-leads-run">
       <div>
-        {check.runnable ? <p>{check.searches.length} source {check.searches.length === 1 ? "search" : "searches"} via {sourceLabels.join(", ")}</p>
+        <label className="find-leads-limit">
+          Find
+          <input type="number" min={1} max={100} defaultValue={spec.limit} key={`limit:${view.version}`} disabled={busy}
+            aria-label="Leads to find" onBlur={(event) => {
+              const value = Math.max(1, Math.min(100, Number(event.target.value) || 25));
+              if (value !== spec.limit) update({ limit: value });
+            }} />
+          leads
+        </label>
+        {check.runnable ? <p className="find-leads-muted">{check.searches.length} {check.searches.length === 1 ? "search" : "searches"} via {sourceLabels.join(", ")}</p>
           : <p className="find-leads-muted">Complete the items marked above to run this search.</p>}
-        <IssueList issues={issuesFor(check.issues, "sources")} />
+        <IssueList issues={[...issuesFor(check.issues, "limit"), ...issuesFor(check.issues, "sources")]} />
+        {view.source_notices?.length ? <ul className="find-leads-issues">
+          {view.source_notices.map((notice) => <li key={notice}>{notice}</li>)}</ul> : null}
       </div>
       {searching && latestRun ? <button type="button" className="secondary" disabled={stopping} onClick={() => {
         setStopping(true);
@@ -389,30 +410,32 @@ export function FindLeadsScreen({ onOpenLeads }: { onOpenLeads?: () => void }) {
 
     {latestRun ? <section className="find-leads-card" aria-live="polite">
       <header className="find-leads-run-header">
-        <h2>{RUN_LABEL[latestRun.status]}</h2>
-        {onOpenLeads && latestRun.matched ? <button type="button" className="secondary" onClick={onOpenLeads}>View leads</button> : null}
+        <div>
+          <h2>{RUN_LABEL[latestRun.status]}</h2>
+          <p className="find-leads-muted" title={[latestRun.name, ...latestRun.places].join(" · ")}>
+            {latestRun.matched} matched of {latestRun.found} found
+            {latestRun.places.length ? ` · ${latestRun.places.map((place) => place.split(",")[0]).join(", ")}` : ""}</p>
+        </div>
+        {onOpenLeads && latestRun.matched ? <button type="button" className="secondary find-leads-small" onClick={onOpenLeads}>View leads</button> : null}
       </header>
-      <p className="find-leads-muted">{latestRun.name}{latestRun.places.length ? ` · ${latestRun.places.join(" · ")}` : ""}
-        {" · "}{latestRun.found} found · {latestRun.checked} checked · {latestRun.matched} matched</p>
-      {latestRun.status === "no_matches" ? <p>No businesses matched. Try more places, another audience, or fewer “Must have” signals.</p> : null}
-      {latestRun.status === "failed" ? <p>The sources couldn’t finish this search. Your choices are kept; run it again or change the places.</p> : null}
-      {results.length ? <ul className="audience-search-review">
+      {latestRun.status === "no_matches" ? <p className="find-leads-muted">No businesses matched. Try more places, another audience, or fewer “Must have” signals.</p> : null}
+      {latestRun.status === "failed" ? <p className="find-leads-muted">The sources couldn’t finish this search. Your choices are kept; run it again or change the places.</p> : null}
+      {results.length ? <ul className="find-leads-results">
         {results.map((lead) => {
           const supported = lead.buyer_match?.filter(({ status }) => status === "verified") ?? [];
+          const detail = supported.length ? supported.slice(0, 2).map(({ label }) => label).join(" · ")
+            : shortPlace(lead.geography) || lead.source.replace(/_/g, " ");
           return <li key={lead.id}>
-            <div><strong>{lead.company_name}</strong>
-              <p>{supported.length ? supported.slice(0, 2).map(({ label }) => label).join(" · ")
-                : lead.geography || lead.source.replace(/_/g, " ")}</p>
-            </div>
-            <div className="audience-trade-chips">
+            <div><strong>{lead.company_name}</strong><span>{detail}</span></div>
+            <div className="find-leads-result-actions">
               {lead.review_status === "not_fit" ? (
-                lead.review_note ? <span>{lead.review_note}</span> : DISMISSAL_REASONS.map((reason) =>
-                  <button type="button" className="secondary" key={reason} disabled={Boolean(reviewing)}
+                lead.review_note ? <span className="find-leads-muted">{lead.review_note}</span> : DISMISSAL_REASONS.map((reason) =>
+                  <button type="button" className="find-leads-link" key={reason} disabled={Boolean(reviewing)}
                     onClick={() => void review(lead.id, { review_note: reason })}>{reason}</button>)
-              ) : lead.shortlisted_at ? <span>Shortlisted</span> : <>
-                <button type="button" className="secondary" disabled={Boolean(reviewing)}
+              ) : lead.shortlisted_at ? <span className="find-leads-reach is-good">Shortlisted</span> : <>
+                <button type="button" className="find-leads-link" disabled={Boolean(reviewing)}
                   onClick={() => void review(lead.id, { review_status: "not_fit", shortlisted: false })}>Dismiss</button>
-                <button type="button" className="secondary" disabled={Boolean(reviewing)}
+                <button type="button" className="secondary find-leads-small" disabled={Boolean(reviewing)}
                   onClick={() => void review(lead.id, { review_status: "good_fit", shortlisted: true })}>Shortlist</button>
               </>}
             </div>

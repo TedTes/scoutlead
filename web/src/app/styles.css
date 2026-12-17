@@ -20603,7 +20603,7 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 }
 
 .find-leads-buyers li {
-  align-items: flex-start;
+  align-items: center;
   border-top: 1px solid var(--line);
   display: flex;
   gap: 12px;
@@ -20624,12 +20624,14 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .find-leads-buyers p {
   color: var(--muted);
   font-size: 12px;
-  margin: 3px 0 0;
+  margin: 2px 0 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.find-leads-buyers small {
-  color: var(--faint);
-  font-size: 11px;
+.find-leads-buyers li > div {
+  min-width: 0;
 }
 
 .find-leads-buyers button {
@@ -20653,15 +20655,50 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .find-leads-reach.is-none { background: var(--panel-muted); color: var(--muted); }
 
 .find-leads-note {
-  background: var(--panel-soft, #f7f8fa);
-  border-radius: 8px;
+  color: var(--muted);
   font-size: 12px;
-  padding: 10px 12px;
+}
+
+.find-leads-note summary {
+  cursor: pointer;
+  width: fit-content;
 }
 
 .find-leads-note ul {
-  margin: 4px 0 0;
+  margin: 6px 0 0;
   padding-left: 18px;
+}
+
+.find-leads-note li + li {
+  margin-top: 4px;
+}
+
+.find-leads-note strong {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.find-leads-small {
+  align-items: center;
+  display: inline-flex;
+  font-size: 12px;
+  gap: 4px;
+  min-height: 0;
+  padding: 4px 10px;
+}
+
+.find-leads-link {
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 4px 6px;
+}
+
+.find-leads-link:hover:not(:disabled) {
+  color: var(--text);
+  text-decoration: underline;
 }
 
 .find-leads-audiences li {
@@ -20778,11 +20815,54 @@ button:disabled { cursor: not-allowed; opacity: .5; }
   align-items: center;
   display: grid;
   gap: 8px;
-  grid-template-columns: 1fr auto 140px;
+  grid-template-columns: 1fr 140px;
+}
+
+.find-leads-notes {
+  display: grid;
+  gap: 6px;
+}
+
+.find-leads-notes p {
+  font-size: 12px;
+}
+
+.find-leads-notes ul {
+  display: grid;
+  gap: 4px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.find-leads-notes .find-leads-check {
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .find-leads-limit {
-  max-width: 160px;
+  align-items: center;
+  display: inline-flex;
+  font-size: 13px;
+  font-weight: 600;
+  gap: 6px;
+  margin-right: 10px;
+}
+
+.find-leads-limit input {
+  padding: 4px 6px;
+  width: 56px;
+}
+
+.find-leads-run > div {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 0;
+}
+
+.find-leads-run .find-leads-issues {
+  flex-basis: 100%;
 }
 
 .find-leads-issues {
@@ -20843,13 +20923,63 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 }
 
 .find-leads-reply {
-  color: var(--text);
+  background: var(--panel-muted);
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 12px !important;
+  padding: 8px 10px;
 }
 
 .find-leads-run-header {
   align-items: center;
   display: flex;
+  gap: 12px;
   justify-content: space-between;
+}
+
+.find-leads-results {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.find-leads-results li {
+  align-items: center;
+  border-top: 1px solid var(--line);
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  padding: 7px 0;
+}
+
+.find-leads-results li > div:first-child {
+  align-items: baseline;
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+.find-leads-results strong {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.find-leads-results span {
+  color: var(--muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.find-leads-result-actions {
+  align-items: center;
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  gap: 4px;
+  justify-content: flex-end;
 }
 
 @media (max-width: 720px) {
@@ -20862,5 +20992,11 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 
   .find-leads-header {
     flex-direction: column;
+  }
+
+  .find-leads-results li {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 4px;
   }
 }

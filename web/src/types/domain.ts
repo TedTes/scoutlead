@@ -1852,7 +1852,7 @@ export type SpecIssue = {
 export type SpecCheck = {
   runnable: boolean;
   issues: SpecIssue[];
-  searches: { source_id: string; source_label: string; audience_id: string; query: string; place?: string | null }[];
+  searches: { source_id: string; source_label: string; audience_id: string; query: string; place?: string | null; term?: string }[];
   signals: { id: string; verifiable: boolean }[];
 };
 export type BuyerSuggestions = {
@@ -1884,4 +1884,5 @@ export type SearchSpecView = {
   refine_pending: boolean;
   refine_error: string | null;
   runs: SpecRun[];
+  source_notices?: string[];
 };
