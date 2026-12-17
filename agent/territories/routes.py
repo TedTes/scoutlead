@@ -12,6 +12,7 @@ from territories.metrics import (
     TerritoryMetricsRead,
     TerritoryMetricsService,
     WorkspaceOverviewRead,
+    run_performance,
     territory_metrics_csv,
 )
 from leads.workspace import WorkspaceLeadService
@@ -258,6 +259,7 @@ def workspace_audience_overview(session: DbSession, auth: CurrentAuth):
             session,
             workspace_id=workspace_id,
         ).audience_performance(),
+        runs=run_performance(session, workspace_id=workspace_id),
     )
 
 

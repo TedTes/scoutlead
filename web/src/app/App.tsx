@@ -216,11 +216,14 @@ function AppShell({
   const leadCounts = hasLeadScope ? overviewLeadCounts
     ?? (workspaceLeadPageProductId === leadProductId ? workspaceLeadPage?.counts : undefined)
     ?? (fallbackLeadCounts?.productId === leadProductId ? fallbackLeadCounts.counts : undefined) : undefined;
-  const savedSearchCount = loading ? workspaceOverview?.audiences.filter((row) =>
-    allProductsSelected || row.product_id === leadProductId).length
-    : allProductsSelected ? territories.length : productProfiles.length;
+  // Older saved searches plus Find leads runs, the same rows the Overview page lists.
+  const overviewRunCount = (workspaceOverview?.runs ?? []).filter((row) =>
+    allProductsSelected || row.product_id === leadProductId).length;
+  const savedSearchCount = loading ? (workspaceOverview ? workspaceOverview.audiences.filter((row) =>
+    allProductsSelected || row.product_id === leadProductId).length + overviewRunCount : undefined)
+    : (allProductsSelected ? territories.length : productProfiles.length) + overviewRunCount;
   const savedSearchLabel = savedSearchCount === undefined ? undefined
-    : `${savedSearchCount} saved ${savedSearchCount === 1 ? "search" : "searches"}`;
+    : `${savedSearchCount} ${savedSearchCount === 1 ? "search" : "searches"}`;
   const needsLeadCountFallback = Boolean(hasLeadScope && activeProducts.length && (workspaceOverview || error) &&
     !leadCounts && !isGlobalResultsView && !isTraceRoute);
   const leadWorkflowItems: Array<{ id: LeadWorkflowView; label: string; count?: number; icon: ReactNode }> = [
@@ -796,6 +799,10 @@ function AppShell({
                 searchViewKey,
                 overviewProductId: leadProductId || undefined,
                 onOpenLeads: () => openWorkflowView("inbox"),
+                onOpenRun: (runId, productId) => {
+                  changeActiveProduct(productId);
+                  startNewAudience("", runId);
+                },
                 onOpenAudience: (audienceId, productId) => {
                   changeActiveProduct(productId);
                   setLeadWorkflowView("inbox");

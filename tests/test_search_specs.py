@@ -419,3 +419,23 @@ def test_a_past_run_settings_can_be_reused(engine):
         assert view.version == 3
         assert [place.label for place in view.spec.places] == [toronto().label]
         assert view.check.runnable
+
+
+def test_overview_reports_find_leads_runs(engine):
+    from territories.metrics import run_performance
+
+    reg = registry()
+    with Session(engine, expire_on_commit=False) as session:
+        product = _product(session)
+        read_spec(session, product, reg)
+        save_spec(session, product, SearchSpecSave(base_version=0, spec=SearchSpec(
+            country_code="CA", places=[toronto()],
+            audiences=[SpecAudience(id="gc", label="General contractors", keywords="general contractor")],
+        )), reg)
+        start_spec_search(session, product, SearchSpecRun(base_version=1, request_id="request-0004"), reg)
+        rows = run_performance(session, workspace_id=product.workspace_id)
+        assert [(row.group_label, row.state, row.lead_count) for row in rows] == [
+            ("General contractors", "running", 0),
+        ]
+        assert rows[0].places == ["Toronto, Ontario"]
+        assert run_performance(session, workspace_id="another-workspace") == []

@@ -723,10 +723,26 @@ export type WorkspaceLeadCounts = {
   all: number;
 };
 
+export type RunPerformance = {
+  run_id: string;
+  product_id: string;
+  label: string;
+  group_label: string;
+  places: string[];
+  state: "running" | "completed" | "no_matches" | "failed" | "stopped";
+  lead_count: number;
+  shortlisted_count: number;
+  contacted_count: number;
+  shortlist_rate: number;
+  contact_rate: number;
+  latest_run_at?: string | null;
+};
+
 export type WorkspaceAudienceOverview = {
   counts: WorkspaceLeadCounts;
   counts_by_product?: Record<string, WorkspaceLeadCounts>;
   audiences: AudiencePerformance[];
+  runs?: RunPerformance[];
 };
 
 export type WorkspaceLeadPage = {

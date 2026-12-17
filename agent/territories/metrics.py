@@ -9,9 +9,11 @@ from sqlalchemy.orm import Session
 
 from db.models import (
     AudienceResultModel,
+    CampaignModel,
     LeadModel,
     LeadOutcomeModel,
     NicheModel,
+    ProductModel,
     TerritoryModel,
 )
 from outcomes.schemas import LeadOutcome
@@ -57,10 +59,28 @@ class AudiencePerformanceRead(BaseModel):
     latest_run_at: datetime | None = None
 
 
+class RunPerformanceRead(BaseModel):
+    """A Find leads run, reported alongside saved searches on the overview."""
+
+    run_id: str
+    product_id: str
+    label: str
+    group_label: str
+    places: list[str]
+    state: str
+    lead_count: int
+    shortlisted_count: int
+    contacted_count: int
+    shortlist_rate: float
+    contact_rate: float
+    latest_run_at: datetime | None = None
+
+
 class WorkspaceOverviewRead(BaseModel):
     counts: WorkspaceLeadCounts
     counts_by_product: dict[str, WorkspaceLeadCounts]
     audiences: list[AudiencePerformanceRead]
+    runs: list[RunPerformanceRead] = []
 
 
 class TerritoryMetricsService:
@@ -192,6 +212,46 @@ class TerritoryMetricsService:
                 )
             )
         return rows
+
+
+def run_performance(session: Session, *, workspace_id: str) -> list[RunPerformanceRead]:
+    """Find leads runs with their lead, shortlist and contact counts."""
+    from search_specs.service import RUN_MARKER, _run_status
+
+    runs = list(session.scalars(
+        select(CampaignModel)
+        .join(ProductModel, ProductModel.id == CampaignModel.product_id)
+        .where(
+            ProductModel.workspace_id == workspace_id,
+            ProductModel.archived_at.is_(None),
+            CampaignModel.source_inputs[RUN_MARKER].as_string().is_not(None),
+        ).order_by(CampaignModel.created_at.desc())
+    ))
+    if not runs:
+        return []
+    leads_by_run: dict[str, list[LeadModel]] = defaultdict(list)
+    for lead in session.scalars(select(LeadModel).where(LeadModel.campaign_id.in_([run.id for run in runs]))):
+        leads_by_run[lead.campaign_id].append(lead)
+    rows = []
+    for run in runs:
+        inputs = run.source_inputs or {}
+        audiences = (inputs.get("search_spec") or {}).get("audiences") or []
+        group = " + ".join(
+            str(audience.get("label")) for audience in audiences
+            if audience.get("selected", True) and audience.get("label")
+        ) or run.name or "Search"
+        leads = leads_by_run.get(run.id, [])
+        shortlisted = sum(bool(lead.shortlisted_at) for lead in leads)
+        contacted = sum(bool(lead.last_contacted_at) for lead in leads)
+        rows.append(RunPerformanceRead(
+            run_id=run.id, product_id=run.product_id, label=run.name or group, group_label=group,
+            places=[str(place) for place in inputs.get("search_places") or []],
+            state=_run_status(run), lead_count=len(leads),
+            shortlisted_count=shortlisted, contacted_count=contacted,
+            shortlist_rate=_rate(shortlisted, len(leads)), contact_rate=_rate(contacted, len(leads)),
+            latest_run_at=run.completed_at or run.created_at,
+        ))
+    return rows
 
 
 def _metrics_row(

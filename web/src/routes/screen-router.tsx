@@ -30,13 +30,14 @@ export function renderScreen(
     onSearchChatChange?: () => void;
     onOpenLeads?: () => void;
     onOpenAudience: (id: string, productId: string) => void;
+    onOpenRun?: (runId: string, productId: string) => void;
   } = {
     onOpenAudience: () => undefined,
   },
 ) {
   switch (screen) {
     case "audiences":
-      return <AudiencesOverviewScreen productId={audienceNavigation.overviewProductId} onOpenAudience={audienceNavigation.onOpenAudience} />;
+      return <AudiencesOverviewScreen productId={audienceNavigation.overviewProductId} onOpenAudience={audienceNavigation.onOpenAudience} onOpenRun={audienceNavigation.onOpenRun} />;
     case "integrations":
       return <IntegrationsScreen />;
     case "results":

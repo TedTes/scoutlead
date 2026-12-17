@@ -972,6 +972,7 @@
 .audiences-overview-state.state-partial { background: #e9f8f0; color: #087a4d; }
 .audiences-overview-state.state-waiting_validation { background: #fff4df; color: #95620d; }
 .audiences-overview-state.state-failed { background: #fff0f0; color: #b62b2b; }
+.audiences-overview-state.state-no_matches { background: var(--panel-muted); color: var(--muted); }
 
 .audiences-overview-empty {
   display: flex;
