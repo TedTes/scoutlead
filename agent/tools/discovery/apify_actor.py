@@ -136,7 +136,6 @@ class ApifyActorDiscoveryAdapter:
         actor_input = self._actor_input(source=source, query=query, limit=limit)
         mapping = self._result_mapping(source)
         params: dict[str, Any] = {
-            "token": self.api_token,
             "format": "json",
             "clean": "true",
             "limit": limit,
@@ -154,7 +153,11 @@ class ApifyActorDiscoveryAdapter:
                     endpoint,
                     params=params,
                     timeout=max(self.timeout_seconds, 60.0),
-                    headers={"Content-Type": "application/json", "Accept": "application/json"},
+                    headers={
+                        "Authorization": f"Bearer {self.api_token}",
+                        "Content-Type": "application/json",
+                        "Accept": "application/json",
+                    },
                     json=actor_input,
                 )
                 response.raise_for_status()
@@ -213,7 +216,7 @@ class ApifyActorDiscoveryAdapter:
                 "config": source.config,
                 "apify_actor_id": actor_id,
                 "request": actor_input,
-                "params": {key: value for key, value in params.items() if key != "token"},
+                "params": params,
             },
             action=action,
         )

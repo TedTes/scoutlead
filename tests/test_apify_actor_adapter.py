@@ -104,7 +104,8 @@ def test_apify_actor_adapter_uses_configured_provider_and_template(monkeypatch) 
     )
 
     assert calls[0]["url"].endswith("/actors/owner~source-actor/run-sync-get-dataset-items")
-    assert calls[0]["params"]["token"] == "secret-token"
+    assert calls[0]["headers"]["Authorization"] == "Bearer secret-token"
+    assert "token" not in calls[0]["params"]
     assert calls[0]["params"]["maxItems"] == 5
     assert calls[0]["json"] == {
         "searchQueries": ["painting service Toronto ON"],
