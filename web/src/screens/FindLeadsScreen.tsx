@@ -208,8 +208,10 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
     <section className="find-leads-card find-leads-section">
       <div>
         <header className="find-leads-section-head">
-          <StepMark done={whoDone} step={1} />
-          <h2>Who</h2>
+          <span className="find-leads-legend">
+            <StepMark done={whoDone} step={1} />
+            <h2>Who</h2>
+          </span>
           <span>{spec.audiences.length ? `${selectedAudiences.length} of ${spec.audiences.length} in this search` : "Add the businesses that buy"}</span>
         </header>
         <IssueList issues={issuesFor(check.issues, "audiences")} />
@@ -301,8 +303,10 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
     <section className="find-leads-card find-leads-section">
       <div>
         <header className="find-leads-section-head">
-          <StepMark done={whereDone} step={2} />
-          <h2>Where</h2>
+          <span className="find-leads-legend">
+            <StepMark done={whereDone} step={2} />
+            <h2>Where</h2>
+          </span>
           <span>{spec.places.length ? `${spec.places.length} of ${MAX_PLACES} places` : "Up to 5 cities or provinces/states"}</span>
         </header>
         <div className="find-leads-where">
@@ -348,8 +352,10 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
     <section className="find-leads-card find-leads-section">
       <div>
         <header className="find-leads-section-head">
-          <StepMark done={checked.some(({ enabled }) => enabled)} optional step={3} />
-          <h2>Filters</h2>
+          <span className="find-leads-legend">
+            <StepMark done={checked.some(({ enabled }) => enabled)} optional step={3} />
+            <h2>Filters</h2>
+          </span>
           <span>Optional</span>
         </header>
         {checked.length ? <ul className="find-leads-signals">{checked.map((signal) =>
@@ -444,6 +450,6 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
 
 function StepMark({ done, optional = false, step }: { done: boolean; optional?: boolean; step: number }) {
   return <span className={`find-leads-step ${done ? "is-done" : optional ? "is-optional" : ""}`} aria-hidden="true">
-    {done ? <Check size={13} strokeWidth={3} /> : step}
+    {done ? <Check size={10} strokeWidth={3} /> : step}
   </span>;
 }

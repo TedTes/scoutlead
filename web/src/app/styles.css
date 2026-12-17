@@ -22119,3 +22119,117 @@ details.find-leads-notes ul {
     padding: 0 4px;
   }
 }
+
+/* ── Find leads, v5: section labels sit on each card's top border ── */
+.find-leads {
+  gap: 20px;
+  padding-top: 22px;
+}
+
+.find-leads-section {
+  padding: 18px 18px 14px;
+  position: relative;
+}
+
+.find-leads-section-head {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+  left: 14px;
+  min-height: 0;
+  pointer-events: none;
+  position: absolute;
+  right: 14px;
+  top: -8px;
+}
+
+/* Half page, half card behind each label, so the border line stops at its edges. */
+.find-leads-legend,
+.find-leads-section-head > span:last-child {
+  background: linear-gradient(to bottom, var(--bg) 50%, var(--panel) 50%);
+  line-height: 16px;
+  padding: 0 6px;
+}
+
+.find-leads-legend {
+  align-items: center;
+  display: inline-flex;
+  gap: 6px;
+}
+
+.find-leads-section-head h2 {
+  color: var(--muted);
+  flex: 0 0 auto;
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  line-height: 16px;
+  text-transform: uppercase;
+}
+
+.find-leads-section-head > span:last-child {
+  color: var(--faint);
+  font-size: 10.5px;
+}
+
+.find-leads-step {
+  font-size: 9px;
+  height: 16px;
+  margin-right: 0;
+  width: 16px;
+}
+
+.find-leads-section > div > :not(.find-leads-section-head),
+.find-leads-section > div > ul.find-leads-audiences {
+  margin-left: 0;
+}
+
+.find-leads-section > div > ul.find-leads-audiences {
+  margin-left: -6px;
+  margin-right: -6px;
+}
+
+@media (max-width: 720px) {
+  .find-leads-section {
+    padding: 18px 12px 12px;
+  }
+
+  .find-leads-section-head {
+    left: 8px;
+    right: 8px;
+  }
+
+  .find-leads-section > div > ul.find-leads-audiences {
+    margin-left: 0;
+    margin-right: 0;
+  }
+}
+
+/* Wider cards: the form uses more of the panel, and the term boxes get the room. */
+.find-leads {
+  max-width: 1120px;
+}
+
+.find-leads-audiences li {
+  grid-template-columns: 34px minmax(160px, 0.9fr) minmax(220px, 1.8fr) 160px 28px;
+}
+
+.find-leads input:not([type="checkbox"]),
+.find-leads select {
+  min-height: 36px;
+}
+
+.find-leads-where {
+  grid-template-columns: 200px minmax(0, 1fr);
+}
+
+@media (max-width: 720px) {
+  .find-leads-audiences li {
+    grid-template-columns: 34px minmax(0, 1fr) 28px;
+  }
+
+  .find-leads-where {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
