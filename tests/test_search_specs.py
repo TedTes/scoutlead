@@ -517,3 +517,16 @@ def test_migration_files_existing_runs_into_folders(engine, monkeypatch):
         assert run.source_inputs["folder_id"] == existing.id
         assert run.source_inputs["folder_group"] == "general contractors"
         assert session.scalar(select(func.count()).select_from(AudienceFolderModel)) == 1
+
+
+def test_spec_limit_is_capped_at_forty():
+    from search_specs.schemas import MAX_LEADS_PER_RUN, SearchSpec
+
+    assert MAX_LEADS_PER_RUN == 40
+    assert SearchSpec(limit=100).limit == 40
+    assert SearchSpec(limit=12).limit == 12
+
+
+def test_refine_cannot_raise_limit_past_the_cap():
+    updated, _ = apply_refine(SearchSpec(), AIRefine(reply="More leads.", limit=90), registry())
+    assert updated.limit == 40

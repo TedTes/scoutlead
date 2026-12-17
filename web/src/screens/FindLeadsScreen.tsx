@@ -1,4 +1,4 @@
-import { ArrowRight, ArrowUp, LoaderCircle, Plus, RefreshCw, X } from "lucide-react";
+import { ArrowRight, ArrowUp, Check, ChevronDown, ChevronRight, LoaderCircle, MapPin, Plus, RefreshCw, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAppData } from "../state/app-data";
 import type {
@@ -14,6 +14,9 @@ const CHANNEL_LABEL: Record<SpecChannel, string> = {
 };
 const REACH_LABEL = { good: "Findable", weak: "Partly findable", none: "No connected source" } as const;
 const MAX_PLACES = 5;
+// Matches the server cap on leads per run (MAX_LEADS_PER_RUN).
+const MAX_LEADS = 40;
+const LIMIT_PRESETS = [10, 25, 40];
 
 function issuesFor(issues: SpecIssue[], field: SpecIssue["field"], targetId?: string) {
   return issues.filter((issue) => issue.field === field && (targetId === undefined
@@ -51,6 +54,7 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
   const [cities, setCities] = useState<LocationCity[]>([]);
   const [regions, setRegions] = useState<LocationRegion[]>([]);
   const runRequest = useRef<string>();
+  const limitMenu = useRef<HTMLDetailsElement>(null);
   const productId = selectedProductId;
 
   const load = useCallback(async () => {
@@ -81,6 +85,16 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
       .catch(() => { if (active) setError("Couldn’t load places for this country."); });
     return () => { active = false; };
   }, [country, territoryApi]);
+
+  useEffect(() => {
+    // The leads picker is a <details>: close it when the click lands elsewhere.
+    const close = (event: MouseEvent) => {
+      const menu = limitMenu.current;
+      if (menu?.open && !menu.contains(event.target as Node)) menu.open = false;
+    };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, []);
 
   const save = async (next: SearchSpec) => {
     if (!productId || !view) return;
@@ -170,6 +184,20 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
   const canRun = check.runnable && activeSearches.length > 0;
   const inSearch = new Set(spec.audiences.map(({ label }) => label.toLowerCase()));
   const openSuggestions = suggestions?.buyer_types.filter(({ label }) => !inSearch.has(label.toLowerCase())) ?? [];
+  const selectedAudiences = spec.audiences.filter(({ selected }) => selected);
+  const longLists = selectedAudiences.filter(({ keywords }) => longKeywordList(keywords));
+  const whoDone = selectedAudiences.length > 0 && !check.issues.some(({ field }) => field === "audiences");
+  const whereDone = Boolean(spec.country_code && spec.places.length)
+    && !check.issues.some(({ field }) => field === "country" || field === "places");
+  const blocker = check.issues.find(({ field }) => field !== "signals")?.message
+    ?? (check.runnable ? "No connected source can run this search right now." : "");
+  const enabledNotes = notes.filter(({ enabled }) => enabled).length;
+  const typing = Boolean(refineText.trim());
+  const setLimit = (value: number) => {
+    const next = Math.max(1, Math.min(MAX_LEADS, Math.round(value) || 25));
+    if (limitMenu.current) limitMenu.current.open = false;
+    if (next !== spec.limit) update({ limit: next });
+  };
 
   return <section className="find-leads" aria-label="Find leads">
     {view.suggestions_status === "pending" ? <p role="status" className="find-leads-wait">
@@ -178,19 +206,26 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
       {view.suggestions_error}</p> : null}
 
     <section className="find-leads-card find-leads-section">
-      <h2>Who</h2>
+      <StepMark done={whoDone} step={1} />
       <div>
+        <header className="find-leads-section-head">
+          <h2>Who</h2>
+          <span>{spec.audiences.length ? `${selectedAudiences.length} of ${spec.audiences.length} in this search` : "Add the businesses that buy"}</span>
+        </header>
         <IssueList issues={issuesFor(check.issues, "audiences")} />
         <ul className="find-leads-audiences">
           {spec.audiences.map((audience) => <li key={audience.id} className={audience.selected ? "" : "is-off"}>
-            <label className="find-leads-check">
+            <label className="find-leads-switch" title={audience.selected ? "In this search" : "Left out of this search"}>
               <input type="checkbox" checked={audience.selected} disabled={busy}
+                aria-label={`Include ${audience.label}`}
                 onChange={(event) => updateAudience(audience.id, { selected: event.target.checked })} />
-              <strong>{audience.label}</strong>
+              <span aria-hidden="true" />
             </label>
+            <strong title={audience.label}>{audience.label}</strong>
             <input aria-label={`Search words for ${audience.label}`} defaultValue={audience.keywords} disabled={busy}
+              className={audience.selected && longKeywordList(audience.keywords) ? "is-warning" : ""}
               key={`${audience.id}:${view.version}`} placeholder="Search terms, separated by commas"
-              title="Each comma-separated term runs as its own search"
+              title={audience.keywords || "Each comma-separated term runs as its own search"}
               onBlur={(event) => event.target.value.trim() !== audience.keywords
                 && updateAudience(audience.id, { keywords: event.target.value.trim() })} />
             <select aria-label={`How to find ${audience.label}`} value={audience.channel} disabled={busy}
@@ -202,11 +237,13 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
               onClick={() => update({ audiences: spec.audiences.filter(({ id }) => id !== audience.id) })}>
               <X size={14} />
             </button>
-            {longKeywordList(audience.keywords) ? <p className="find-leads-hint">One long list of words finds poor
-              matches. Separate business types with commas, e.g. “plumber, electrician”.</p> : null}
-            <IssueList issues={issuesFor(check.issues, "audiences", audience.id)} />
+            {audience.selected ? <IssueList issues={issuesFor(check.issues, "audiences", audience.id)} /> : null}
           </li>)}
         </ul>
+        {longLists.length ? <p className="find-leads-hint">
+          {longLists.length === 1 ? `“${longLists[0].label}” uses` : `${longLists.length} audiences use`} one long
+          list of words, which finds poor matches. Separate business types with commas, e.g. “plumber, electrician”.
+        </p> : null}
         {newAudience ? <form className="find-leads-add" onSubmit={(event) => {
           event.preventDefault();
           if (!newAudience.label.trim()) return;
@@ -235,33 +272,39 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
               setError("Couldn’t refresh the suggestions."))}><RefreshCw size={13} /> Suggest again</button>
         </div>}
         {openSuggestions.length ? <details className="find-leads-suggestions">
-          <summary>Suggested buyers ({openSuggestions.length})</summary>
-          {suggestions?.summary ? <p className="find-leads-summary">{suggestions.summary}</p> : null}
-          <ul className="find-leads-buyers">
-            {openSuggestions.map((buyer) => <li key={buyer.label}>
-              <div>
-                <strong>{buyer.label}</strong>
-                <span className={`find-leads-reach is-${buyer.reach}`}
-                  title={buyer.sources.length ? `Found through ${buyer.sources.join(", ")}` : "No connected source lists these"}>
-                  {REACH_LABEL[buyer.reach]}</span>
-                {buyer.why ? <p title={buyer.why}>{buyer.why}</p> : null}
-              </div>
-              <button type="button" className="secondary find-leads-small"
-                disabled={busy || spec.audiences.length >= 8} onClick={() => update({ audiences: [...spec.audiences, {
-                  id: slug(buyer.label), label: buyer.label, keywords: buyer.keywords, channel: buyer.channel, selected: true,
-                }] })}><Plus size={14} /> Add</button>
-            </li>)}
-          </ul>
-          {suggestions?.missing_sources.length ? <p className="find-leads-muted">
-            {suggestions.missing_sources.length === 1 ? "1 more source" : `${suggestions.missing_sources.length} more sources`}
-            {" "}would find more buyers: {suggestions.missing_sources.map(({ label }) => label).join(", ")}</p> : null}
+          <summary><ChevronRight size={13} aria-hidden="true" />Suggested buyers <em>{openSuggestions.length}</em></summary>
+          <div className="find-leads-reveal">
+            {suggestions?.summary ? <p className="find-leads-summary">{suggestions.summary}</p> : null}
+            <ul className="find-leads-buyers">
+              {openSuggestions.map((buyer) => <li key={buyer.label}>
+                <div>
+                  <strong>{buyer.label}</strong>
+                  <span className={`find-leads-reach is-${buyer.reach}`}
+                    title={buyer.sources.length ? `Found through ${buyer.sources.join(", ")}` : "No connected source lists these"}>
+                    {REACH_LABEL[buyer.reach]}</span>
+                  {buyer.why ? <p title={buyer.why}>{buyer.why}</p> : null}
+                </div>
+                <button type="button" className="secondary find-leads-small"
+                  disabled={busy || spec.audiences.length >= 8} onClick={() => update({ audiences: [...spec.audiences, {
+                    id: slug(buyer.label), label: buyer.label, keywords: buyer.keywords, channel: buyer.channel, selected: true,
+                  }] })}><Plus size={14} /> Add</button>
+              </li>)}
+            </ul>
+            {suggestions?.missing_sources.length ? <p className="find-leads-muted">
+              {suggestions.missing_sources.length === 1 ? "1 more source" : `${suggestions.missing_sources.length} more sources`}
+              {" "}would find more buyers: {suggestions.missing_sources.map(({ label }) => label).join(", ")}</p> : null}
+          </div>
         </details> : null}
       </div>
     </section>
 
     <section className="find-leads-card find-leads-section">
-      <h2>Where</h2>
+      <StepMark done={whereDone} step={2} />
       <div>
+        <header className="find-leads-section-head">
+          <h2>Where</h2>
+          <span>{spec.places.length ? `${spec.places.length} of ${MAX_PLACES} places` : "Up to 5 cities or provinces/states"}</span>
+        </header>
         <div className="find-leads-where">
           <select aria-label="Country" value={spec.country_code ?? ""} disabled={busy} onChange={(event) => update({
             country_code: (event.target.value || null) as SearchSpec["country_code"], places: [],
@@ -270,22 +313,31 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
             {COUNTRIES.map(({ code, name }) => <option key={code} value={code}>{name}</option>)}
           </select>
           <div className="find-leads-place-picker">
+            <MapPin size={14} aria-hidden="true" />
             <input aria-label="Add a city or province/state" value={placeQuery}
               disabled={busy || !spec.country_code || spec.places.length >= MAX_PLACES}
               placeholder={!spec.country_code ? "Choose a country first"
                 : spec.places.length >= MAX_PLACES ? `Up to ${MAX_PLACES} places`
                 : spec.country_code === "US" ? "Add a city or state" : "Add a city or province"}
-              onChange={(event) => setPlaceQuery(event.target.value)} />
+              onChange={(event) => setPlaceQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && placeOptions[0]) {
+                  event.preventDefault();
+                  update({ places: [...spec.places, placeOptions[0]] });
+                  setPlaceQuery("");
+                }
+                if (event.key === "Escape") setPlaceQuery("");
+              }} />
             {placeOptions.length ? <ul role="listbox" className="find-leads-place-options">
               {placeOptions.map((place) => <li key={place.id}><button type="button" onClick={() => {
                 update({ places: [...spec.places, place] });
                 setPlaceQuery("");
-              }}>{place.label}{place.kind === "region" ? " (whole province/state)" : ""}</button></li>)}
+              }}>{place.label}{place.kind === "region" ? <small> whole province/state</small> : null}</button></li>)}
             </ul> : null}
           </div>
         </div>
         {spec.places.length ? <ul className="find-leads-chips">{spec.places.map((place) => <li key={place.id}>
-          {place.label}
+          {place.label.split(",")[0]}
           <button type="button" aria-label={`Remove ${place.label}`} disabled={busy}
             onClick={() => update({ places: spec.places.filter(({ id }) => id !== place.id) })}><X size={12} /></button>
         </li>)}</ul> : null}
@@ -294,8 +346,12 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
     </section>
 
     <section className="find-leads-card find-leads-section">
-      <h2>Filters</h2>
+      <StepMark done={checked.some(({ enabled }) => enabled)} optional step={3} />
       <div>
+        <header className="find-leads-section-head">
+          <h2>Filters</h2>
+          <span>Optional</span>
+        </header>
         {checked.length ? <ul className="find-leads-signals">{checked.map((signal) =>
           <li key={signal.id} className={signal.enabled ? "" : "is-off"}>
             <label className="find-leads-check">
@@ -311,27 +367,38 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
             </select>
             <IssueList issues={issuesFor(check.issues, "signals", signal.id)} />
           </li>)}</ul>
-          : <p className="find-leads-muted">No filters. Describe one in the box below, e.g. “only businesses without a website”.</p>}
+          : <p className="find-leads-muted">No filters yet. Describe one below, e.g. “only businesses without a website”.</p>}
         {notes.length ? <details className="find-leads-notes">
-          <summary>{notes.length === 1 ? "1 note" : `${notes.length} notes`} for review</summary>
-          <p className="find-leads-muted">The connected sources can’t check these, so they don’t filter the search.</p>
-          <ul>{notes.map((signal) => <li key={signal.id} className={signal.enabled ? "" : "is-off"}>
-            <label className="find-leads-check" title={signal.evidence_needed}>
-              <input type="checkbox" checked={signal.enabled} disabled={busy}
-                onChange={(event) => updateSignal(signal.id, { enabled: event.target.checked })} />
-              <span>{signal.label}</span>
-            </label>
-            <IssueList issues={issuesFor(check.issues, "signals", signal.id)} />
-          </li>)}</ul>
+          <summary><ChevronRight size={13} aria-hidden="true" />Notes for review <em>{enabledNotes}/{notes.length}</em></summary>
+          <div className="find-leads-reveal">
+            <p className="find-leads-muted">The connected sources can’t check these, so they don’t filter the search.
+              They’re kept as reminders when you review leads.</p>
+            <ul>{notes.map((signal) => <li key={signal.id} className={signal.enabled ? "" : "is-off"}>
+              <label className="find-leads-check" title={signal.evidence_needed}>
+                <input type="checkbox" checked={signal.enabled} disabled={busy}
+                  onChange={(event) => updateSignal(signal.id, { enabled: event.target.checked })} />
+                <span>{signal.label}</span>
+              </label>
+            </li>)}</ul>
+          </div>
         </details> : null}
       </div>
     </section>
 
     {error ? <p role="alert" className="audience-row-error">{error}</p> : null}
 
-    <form className="find-leads-refine" onSubmit={(event) => { event.preventDefault(); void refine(); }}>
-      <label htmlFor="find-leads-refine-input" className="sr-only">Ask ScoutLead to change the search</label>
-      <div>
+    <footer className="find-leads-composer">
+      {view.refine_pending ? <p role="status" className="find-leads-reply is-pending">
+        <LoaderCircle size={13} className="sl-spin" /> Updating the search…</p>
+        : view.refine_reply ? <p role="status" className={view.refine_error ? "find-leads-reply is-error" : "find-leads-reply"}>
+          {view.refine_reply}</p> : null}
+      <form className="find-leads-composer-bar" onSubmit={(event) => {
+        event.preventDefault();
+        if (typing) void refine();
+        else if (searching && latestRun) onRunStarted?.(latestRun.id);
+        else if (canRun && !busy && !running) void run();
+      }}>
+        <label htmlFor="find-leads-refine-input" className="sr-only">Describe a change to the search</label>
         <textarea id="find-leads-refine-input" rows={1} value={refineText} disabled={view.refine_pending}
           placeholder="Describe a change, e.g. add Ottawa, only businesses without a website"
           onChange={(event) => setRefineText(event.target.value)}
@@ -339,42 +406,43 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
             // One line until the request needs more, then grow with it.
             const box = event.currentTarget;
             box.style.height = "auto";
-            box.style.height = `${Math.min(box.scrollHeight, 160)}px`;
+            box.style.height = `${Math.min(box.scrollHeight, 140)}px`;
           }}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void refine(); }
+            if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); if (typing) void refine(); }
           }} />
-        <button type="submit" className="runbtn" aria-label="Send" disabled={view.refine_pending || !refineText.trim()}>
-          {view.refine_pending ? <LoaderCircle size={16} className="sl-spin" /> : <ArrowUp size={16} />}
-        </button>
-      </div>
-      {view.refine_pending ? <p role="status" className="find-leads-muted">Updating the search…</p>
-        : view.refine_reply ? <p role="status" className={view.refine_error ? "audience-row-error" : "find-leads-reply"}>
-          {view.refine_reply}</p> : null}
-    </form>
-
-    <footer className="find-leads-run">
-      <div>
-        <label className="find-leads-limit">
-          Find
-          <input type="number" min={1} max={100} defaultValue={spec.limit} key={`limit:${view.version}`} disabled={busy}
-            aria-label="Leads to find" onBlur={(event) => {
-              const value = Math.max(1, Math.min(100, Number(event.target.value) || 25));
-              if (value !== spec.limit) update({ limit: value });
-            }} />
-          leads
-          {canRun ? <span className="find-leads-muted"> · {activeSearches.length} {activeSearches.length === 1 ? "search" : "searches"} via {sourceLabels.join(", ")}</span> : null}
-        </label>
-        {!canRun ? <p className="find-leads-muted">{check.runnable ? "No connected source can run this search right now."
-          : "Complete the items marked above to run this search."}</p> : null}
-        <IssueList issues={[...issuesFor(check.issues, "limit"), ...issuesFor(check.issues, "sources")]} />
-        {view.source_notices?.length ? <ul className="find-leads-issues">
-          {view.source_notices.map((notice) => <li key={notice}>{notice}</li>)}</ul> : null}
-      </div>
-      {searching && latestRun ? <button type="button" className="secondary" onClick={() => onRunStarted?.(latestRun.id)}>
-        Searching… view progress <ArrowRight size={14} /></button>
-        : <button type="button" className="runbtn" disabled={!canRun || busy || running}
-          onClick={() => void run()}>{running ? "Starting…" : "Run search"}</button>}
+        <details className="find-leads-limit" ref={limitMenu}>
+          <summary title="How many leads to find">{spec.limit} leads <ChevronDown size={13} aria-hidden="true" /></summary>
+          <div className="find-leads-limit-menu" role="group" aria-label="Leads to find">
+            {LIMIT_PRESETS.map((value) => <button type="button" key={value} disabled={busy}
+              className={value === spec.limit ? "active" : ""} onClick={() => setLimit(value)}>{value}</button>)}
+            <input type="number" min={1} max={MAX_LEADS} defaultValue={spec.limit} key={`limit:${view.version}`}
+              aria-label="Other number of leads" disabled={busy}
+              onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); setLimit(Number(event.currentTarget.value)); } }}
+              onBlur={(event) => setLimit(Number(event.target.value))} />
+          </div>
+        </details>
+        {typing ? <button type="submit" className="runbtn find-leads-go" disabled={view.refine_pending}>
+          <ArrowUp size={15} /> Apply</button>
+          : searching && latestRun ? <button type="submit" className="secondary find-leads-go">
+            <LoaderCircle size={14} className="sl-spin" /> View progress <ArrowRight size={14} /></button>
+          : <button type="submit" className="runbtn find-leads-go" disabled={!canRun || busy || running}>
+            {running ? <><LoaderCircle size={14} className="sl-spin" /> Starting…</> : <>Run search <ArrowRight size={14} /></>}
+          </button>}
+      </form>
+      <p className="find-leads-status">
+        {saving ? <span>Saving…</span> : null}
+        {typing ? <span>Apply changes the setup above; you run it when it looks right.</span>
+          : canRun ? <span>{activeSearches.length} {activeSearches.length === 1 ? "search" : "searches"} via {sourceLabels.join(", ")}</span>
+          : blocker ? <span className="is-blocked">{blocker}</span> : null}
+        {(view.source_notices ?? []).map((notice) => <span key={notice} className="is-notice">{notice}</span>)}
+      </p>
     </footer>
   </section>;
+}
+
+function StepMark({ done, optional = false, step }: { done: boolean; optional?: boolean; step: number }) {
+  return <span className={`find-leads-step ${done ? "is-done" : optional ? "is-optional" : ""}`} aria-hidden="true">
+    {done ? <Check size={13} strokeWidth={3} /> : step}
+  </span>;
 }

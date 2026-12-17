@@ -9,7 +9,10 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+# Most leads one run may ask for; keeps a run inside the daily source allowance.
+MAX_LEADS_PER_RUN = 40
 
 # How a buyer type can be found with the connected sources.
 #   local: businesses listed on maps (Google Places, OpenStreetMap, local actors)
@@ -57,6 +60,12 @@ class SearchSpec(SpecModel):
     places: list[SpecPlace] = Field(default_factory=list, max_length=5)
     signals: list[SpecSignal] = Field(default_factory=list, max_length=12)
     limit: int = Field(default=25, ge=1, le=100)
+
+    @field_validator("limit")
+    @classmethod
+    def _cap_limit(cls, value: int) -> int:
+        # Specs saved before the cap could ask for up to 100: read them as the cap.
+        return min(value, MAX_LEADS_PER_RUN)
 
 
 class SpecIssue(BaseModel):

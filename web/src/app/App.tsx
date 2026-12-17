@@ -787,10 +787,9 @@ function AppShell({
                   <span>Saved searches</span>
                   <span aria-hidden="true">/</span>
                   <strong>New search</strong>
-                </nav> : <div className="desktop-find-leads-context">
-                  <strong>Find leads</strong>
-                  {selectedProductName ? <span>For {selectedProductName}</span> : null}
-                </div>
+                </nav> : <p className="desktop-find-leads-context" title={selectedProductName ? `Find leads for ${selectedProductName}` : undefined}>
+                  Find leads{selectedProductName ? ` for ${selectedProductName}` : ""}
+                </p>
               )
             ) : null}
             {headerAction}

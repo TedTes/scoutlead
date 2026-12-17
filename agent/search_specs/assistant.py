@@ -19,6 +19,7 @@ from db.models import ProductModel, ProductSearchSpecModel
 from products.signal_suggestions import _public_page_text
 from search_specs.check import CHANNEL_CAPABILITY, channel_sources, resolve_place, search_terms, signal_predicate
 from search_specs.schemas import (
+    MAX_LEADS_PER_RUN,
     BuyerSuggestions, BuyerType, MissingSource, SearchSpec, SpecAudience, SpecSignal,
 )
 from search_specs.service import REFINE_FAILED, SUGGESTIONS_FAILED, clean_keywords, inputs_fingerprint, product_inputs, seed_from_suggestions, stable_id
@@ -261,7 +262,7 @@ def apply_refine(spec: SearchSpec, edit: AIRefine, registry: SourceProviderRegis
         signals = updated
     return spec.model_copy(update={
         "audiences": audiences[:8], "country_code": country, "places": places[:5], "signals": signals[:12],
-        "limit": edit.limit or spec.limit,
+        "limit": min(edit.limit or spec.limit, MAX_LEADS_PER_RUN),
     }), notes
 
 
