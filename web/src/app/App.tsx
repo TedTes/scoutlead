@@ -35,7 +35,7 @@ import {
 import { createPortal } from "react-dom";
 import { AccountMenu } from "../components/AccountMenu";
 import { ProductSwitcher } from "../components/ProductSwitcher";
-import { SearchRunHeader, specRunState } from "../components/SearchRunHeader";
+import { SearchRunHeader, runEmptyCopy, specRunState } from "../components/SearchRunHeader";
 import { renderScreen } from "../routes/screen-router";
 import { AccountSettingsNavigation, AccountSettingsScreen, settingsSections, type SettingsSection } from "../screens/AccountSettingsScreen";
 import { TraceDebugScreen } from "../screens/TraceDebugScreen";
@@ -135,6 +135,8 @@ function AppShell({
   const [newAudienceFolderId, setNewAudienceFolderId] = useState("");
   const [savedPromptRunId, setSavedPromptRunId] = useState<string>();
   const [openRunId, setOpenRunId] = useState("");
+  // A run's page lists all its leads at once; dismissed ones are a second view.
+  const [runView, setRunView] = useState<"all" | "dismissed">("all");
   const [savedSearchChatId, setSavedSearchChatId] = useState<string>();
   const [searchViewKey, setSearchViewKey] = useState(0);
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
@@ -326,7 +328,7 @@ function AppShell({
     setNewLeadsSince(undefined);
     setShowAllProducts(false);
     setRunMenuId("");
-    setLeadWorkflowView("inbox");
+    setRunView("all");
     setLeadListRequestId((requestId) => requestId + 1);
     setSelectedProfileId("");
     setSelectedDiscoveryRunId("");
@@ -821,14 +823,16 @@ function AppShell({
                 leadProductId: leadProductId || undefined,
                 newLeadsSince,
                 onShowAllLeads: () => setNewLeadsSince(undefined),
-                view: leadWorkflowView,
-                onViewChange: setLeadWorkflowView,
+                view: runPageId ? runView : leadWorkflowView,
+                onViewChange: runPageId
+                  ? (view) => setRunView(view === "dismissed" ? "dismissed" : "all")
+                  : setLeadWorkflowView,
+                runEmpty: runPageRun ? runEmptyCopy(runPageRun, runView) : undefined,
                 accountControl: isGlobalResultsView ? undefined : productControl,
                 toolbarHost: isGlobalResultsView ? workflowToolbarHost : undefined,
                 runId: runPageId || undefined,
                 runHeader: runPageId ? (runPageRun ? <SearchRunHeader run={runPageRun}
                   counts={workspaceLeadPageProductId === `run:${runPageId}` ? workspaceLeadPage?.counts : undefined}
-                  view={leadWorkflowView} onViewChange={setLeadWorkflowView}
                   onPoll={refreshDiscoveryRuns} onMatchedChange={bumpLeadList}
                   onStop={() => stopSpecRun(runPageRun)}
                   onEditAndRun={() => reuseRunSettings(runPageRun)}

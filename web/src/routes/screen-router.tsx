@@ -18,6 +18,7 @@ export function renderScreen(
     toolbarHost?: HTMLDivElement | null;
     runId?: string;
     runHeader?: ReactNode;
+    runEmpty?: { title: string; body: string };
   } = {
     listRequestId: 0,
     view: "this_week",
@@ -56,6 +57,7 @@ export function renderScreen(
           toolbarHost={resultsNavigation.toolbarHost}
           runId={resultsNavigation.runId}
           runHeader={resultsNavigation.runHeader}
+          runEmpty={resultsNavigation.runEmpty}
         />
       );
     default:

@@ -1,7 +1,6 @@
 import { LoaderCircle, Pencil, RotateCcw, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { DiscoveryRun, WorkspaceLeadCounts } from "../types/domain";
-import type { LeadWorkflowView } from "../types/navigation";
 
 const RUN_STATE: Record<string, { label: string; tone: string }> = {
   running: { label: "Searching", tone: "running" },
@@ -29,16 +28,27 @@ export function runPlaces(run: DiscoveryRun) {
     ? (run.source_inputs.search_places as string[]).map((place) => place.split(",")[0]) : [];
 }
 
-const VIEWS: Array<{ id: LeadWorkflowView; label: string; count: keyof WorkspaceLeadCounts }> = [
-  { id: "inbox", label: "Leads", count: "leads" },
-  { id: "shortlisted", label: "Shortlisted", count: "shortlisted" },
-  { id: "contacted", label: "Contacted", count: "contacted" },
-  { id: "dismissed", label: "Dismissed", count: "dismissed" },
-];
+/** What a run's empty lead list should say, by how the run went. */
+export function runEmptyCopy(run: DiscoveryRun, view: "all" | "dismissed") {
+  if (view === "dismissed") return { title: "No dismissed leads.", body: "Leads you dismiss from this search show up here." };
+  const { state } = specRunState(run);
+  const where = runPlaces(run).join(", ");
+  if (state === "running") {
+    return { title: `Searching${where ? ` ${where}` : ""}…`, body: "Leads appear here as they’re found." };
+  }
+  if (state === "failed") {
+    return { title: "This search couldn’t finish.", body: run.failure_reason || "The sources didn’t respond. Use Edit & run again to try again." };
+  }
+  if (state === "stopped") return { title: "This search was stopped.", body: "Use Edit & run again to pick up where it left off." };
+  if (state === "no_matches") {
+    return { title: "No businesses matched.", body: "Use Edit & run again to try more places, another audience, or fewer “Must have” filters." };
+  }
+  return { title: "All of this search’s leads were dismissed.", body: "Show them below to restore any you want to keep." };
+}
 
 /** The top of a Find leads run's page: what ran, how far it got, and its leads by stage. */
 export function SearchRunHeader({
-  counts, onEditAndRun, onMatchedChange, onPoll, onRename, onStop, onViewChange, run, view,
+  counts, onEditAndRun, onMatchedChange, onPoll, onRename, onStop, run,
 }: {
   counts?: WorkspaceLeadCounts;
   onEditAndRun: () => Promise<void>;
@@ -48,9 +58,7 @@ export function SearchRunHeader({
   onPoll: () => Promise<void>;
   onRename: () => void;
   onStop: () => Promise<void>;
-  onViewChange: (view: LeadWorkflowView) => void;
   run: DiscoveryRun;
-  view: LeadWorkflowView;
 }) {
   const { matched, found, label, tone, state } = specRunState(run);
   const [busy, setBusy] = useState<"" | "edit" | "stop">("");
@@ -103,15 +111,13 @@ export function SearchRunHeader({
           <Pencil size={13} /></button>
       </div>
     </div>
-    {state === "no_matches" ? <p className="search-run-note">No businesses matched. Use “Edit & run again” to try
-      more places, another audience, or fewer “Must have” signals.</p> : null}
-    {state === "failed" ? <p className="search-run-note">The sources couldn’t finish this search.
-      {run.failure_reason ? ` ${run.failure_reason}` : ""}</p> : null}
-    <nav className="search-run-views" aria-label="Leads from this search">
-      {VIEWS.map((item) => <button key={item.id} type="button" aria-pressed={view === item.id}
-        className={view === item.id ? "active" : ""} onClick={() => onViewChange(item.id)}>
-        {item.label}<em>{counts ? counts[item.count] : "–"}</em>
-      </button>)}
-    </nav>
+    {counts && (counts.leads + counts.shortlisted + counts.contacted) ? <p className="search-run-summary">
+      {[
+        `${counts.leads} to review`,
+        counts.shortlisted ? `${counts.shortlisted} shortlisted` : "",
+        counts.contacted ? `${counts.contacted} contacted` : "",
+      ].filter(Boolean).join(" · ")}
+      {counts.leads ? <span> — shortlist the ones worth contacting</span> : null}
+    </p> : null}
   </header>;
 }

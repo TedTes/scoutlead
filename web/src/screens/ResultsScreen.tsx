@@ -17,6 +17,7 @@ import {
   Play,
   PlugZap,
   Plus,
+  RotateCcw,
   RotateCw,
   Search,
   Send,
@@ -160,6 +161,7 @@ export function ResultsScreen({
   listRequestId = 0,
   onShowAllLeads,
   onWorkflowViewChange,
+  runEmpty,
   runHeader,
   runId,
   toolbarHost,
@@ -171,6 +173,8 @@ export function ResultsScreen({
   listRequestId?: number;
   onShowAllLeads?: () => void;
   onWorkflowViewChange: (view: LeadWorkflowView) => void;
+  /** What to say when a Find leads run's list is empty (still searching, no matches…). */
+  runEmpty?: { title: string; body: string };
   /** Shown above the list when it is scoped to one Find leads run. */
   runHeader?: ReactNode;
   /** Limits the list and its counts to the leads one Find leads run produced. */
@@ -212,6 +216,7 @@ export function ResultsScreen({
     refillProfile,
     refreshAll,
     refreshProfileBatch,
+    refreshWorkspaceOverview,
   } = useAppData();
   const { showToast } = useToast();
   const [selectedContactId, setSelectedContactId] = useState("");
@@ -815,6 +820,88 @@ export function ResultsScreen({
   }
 
   const showContactedFilters = workflowView === "contacted" && isGlobalView;
+  const changeRunLeadStage = async (contact: DiscoveryResult, change: LeadUpdateInput, done: string) => {
+    try {
+      await updateLead(contact.id, change);
+      await loadWorkspaceLeads(workflowView, workspaceLeadPage?.offset || 0, leadSearch);
+      void refreshWorkspaceOverview().catch(() => {});
+      showToast({ title: done, tone: "green" });
+    } catch (error) {
+      showToast({ title: "Couldn’t update this lead", message: error instanceof Error ? error.message : String(error), tone: "red" });
+    }
+  };
+
+  const renderLeadCard = (contact: DiscoveryResult) => runId ? (
+    <RunLeadCard
+      contact={contact}
+      dismissedView={workflowView === "dismissed"}
+      key={contact.id}
+      selectionChecked={bulkSelectedContactIds.includes(contact.id)}
+      selected={contact.id === detailContact?.id}
+      onOpen={() => {
+        if (
+          outreachDraftDirty
+          && contact.id !== detailContact?.id
+          && !window.confirm("Discard unsaved outreach changes?")
+        ) return;
+        setOutreachDraftDirty(false);
+        setSelectedContactId(contact.id);
+        setDetailPanelOpen(true);
+      }}
+      onToggleSelection={() => setBulkSelectedContactIds((current) => current.includes(contact.id)
+        ? current.filter((id) => id !== contact.id) : [...current, contact.id])}
+      onToggleShortlist={() => void changeRunLeadStage(contact, { shortlisted: !contact.shortlisted_at },
+        contact.shortlisted_at ? "Removed from Shortlisted" : "Added to Shortlisted")}
+      onDismiss={() => void changeRunLeadStage(contact, { review_status: "not_fit", shortlisted: false }, "Lead dismissed")}
+      onRestore={() => void changeRunLeadStage(contact, { review_status: "unreviewed" }, "Lead restored")}
+    />
+  ) : (
+
+    <ContactCard
+      audienceLabel={isGlobalView && workflowView !== "inbox"
+        ? contactAudienceLabel(contact, territories, productDiscoveryRuns)
+        : undefined}
+      contact={contact}
+      contactedView={workflowView === "contacted"}
+      inboxView={workflowView === "inbox"}
+      key={contact.id}
+      selectionChecked={bulkSelectedContactIds.includes(contact.id)}
+      selectionEnabled
+      selected={contact.id === detailContact?.id}
+      websiteSummary={workflowView === "inbox" && !contact.lead_match && !contact.buyer_match && contact.business_id
+        ? workspaceLeadPage?.evaluations?.[contact.business_id]
+        : undefined}
+      onOpen={() => {
+        if (
+          outreachDraftDirty
+          && contact.id !== detailContact?.id
+          && !window.confirm("Discard unsaved outreach changes?")
+        ) return;
+        setOutreachDraftDirty(false);
+        setSelectedContactId(contact.id);
+        setDetailPanelOpen(true);
+      }}
+      onToggleSelection={() => {
+        setBulkSelectedContactIds((current) => current.includes(contact.id)
+          ? current.filter((id) => id !== contact.id)
+          : [...current, contact.id]);
+      }}
+      onToggleShortlist={() => {
+        const shortlisted = !contact.shortlisted_at;
+        void updateLead(contact.id, { shortlisted })
+          .then(() => showToast({
+            title: shortlisted ? "Added to Shortlisted" : "Removed from Shortlisted",
+            tone: "green",
+          }))
+          .catch((error) => showToast({
+            title: "Shortlist update failed",
+            message: error instanceof Error ? error.message : String(error),
+            tone: "red",
+          }));
+      }}
+    />
+  );
+
   const toolbar = (
     <div className={showContactedFilters ? "results-control-actions has-contacted-filters" : "results-control-actions"}>
       <label className="sl-search results-search">
@@ -932,54 +1019,14 @@ export function ResultsScreen({
             </section>
           ) : visibleContacts.length ? (
             <ul className="contact-card-list">
-              {visibleContacts.map((contact) => (
-                <ContactCard
-                  audienceLabel={isGlobalView && workflowView !== "inbox"
-                    ? contactAudienceLabel(contact, territories, productDiscoveryRuns)
-                    : undefined}
-                  contact={contact}
-                  contactedView={workflowView === "contacted"}
-                  inboxView={workflowView === "inbox"}
-                  key={contact.id}
-                  selectionChecked={bulkSelectedContactIds.includes(contact.id)}
-                  selectionEnabled
-                  selected={contact.id === detailContact?.id}
-                  websiteSummary={workflowView === "inbox" && !contact.lead_match && !contact.buyer_match && contact.business_id
-                    ? workspaceLeadPage?.evaluations?.[contact.business_id]
-                    : undefined}
-                  onOpen={() => {
-                    if (
-                      outreachDraftDirty
-                      && contact.id !== detailContact?.id
-                      && !window.confirm("Discard unsaved outreach changes?")
-                    ) return;
-                    setOutreachDraftDirty(false);
-                    setSelectedContactId(contact.id);
-                    setDetailPanelOpen(true);
-                  }}
-                  onToggleSelection={() => {
-                    setBulkSelectedContactIds((current) => current.includes(contact.id)
-                      ? current.filter((id) => id !== contact.id)
-                      : [...current, contact.id]);
-                  }}
-                  onToggleShortlist={() => {
-                    const shortlisted = !contact.shortlisted_at;
-                    void updateLead(contact.id, { shortlisted })
-                      .then(() => showToast({
-                        title: shortlisted ? "Added to Shortlisted" : "Removed from Shortlisted",
-                        tone: "green",
-                      }))
-                      .catch((error) => showToast({
-                        title: "Shortlist update failed",
-                        message: error instanceof Error ? error.message : String(error),
-                        tone: "red",
-                      }));
-                  }}
-                />
-              ))}
+              {visibleContacts.map(renderLeadCard)}
             </ul>
           ) : (
             <section className="result-empty-card">
+              {runId && runEmpty ? <>
+                <strong>{runEmpty.title}</strong>
+                <p>{runEmpty.body}</p>
+              </> : <>
               <strong>{isGlobalView ? "No leads in this view." : emptyBatchCopy(
                 contacts.length,
                 visibleProfileBatch?.state,
@@ -1037,8 +1084,18 @@ export function ResultsScreen({
                   {refreshingBatch ? "Checking…" : "Check stored data again"}
                 </button>
               ) : null}
+              </>}
             </section>
           )}
+          {runId && !leadListPending && workflowView === "all" && workspaceLeadPage?.counts.dismissed ? (
+            <button type="button" className="run-dismissed-toggle" onClick={() => onWorkflowViewChange("dismissed")}>
+              <span>{workspaceLeadPage.counts.dismissed} dismissed</span> Show
+            </button>
+          ) : runId && workflowView === "dismissed" ? (
+            <button type="button" className="run-dismissed-toggle" onClick={() => onWorkflowViewChange("all")}>
+              <span>Dismissed leads</span> Back to this search’s leads
+            </button>
+          ) : null}
           {isGlobalView && workspaceLeadsError ? <p className="workspace-lead-page-error">{workspaceLeadsError}</p> : null}
           {isGlobalView && workspaceLeadPage && workspaceLeadPage.total > workspaceLeadPage.limit ? (
             <nav className="workspace-lead-pagination" aria-label="Lead pages">
@@ -3963,6 +4020,88 @@ async function prepareApproveAndSend({
       appendCampaignMessageBatchResult(sendAggregate, sent);
     }
   }
+}
+
+/** A lead on a Find leads run's page: what it is, why it matched, its stage, and quick triage. */
+function RunLeadCard({
+  contact, dismissedView, onDismiss, onOpen, onRestore, onToggleSelection, onToggleShortlist, selected, selectionChecked,
+}: {
+  contact: DiscoveryResult;
+  dismissedView: boolean;
+  onDismiss: () => void;
+  onOpen: () => void;
+  onRestore: () => void;
+  onToggleSelection: () => void;
+  onToggleShortlist: () => void;
+  selected: boolean;
+  selectionChecked: boolean;
+}) {
+  const category = contactListCategoryLabel(contact);
+  // Generic labels say nothing about the business, so leave them out.
+  const type = /^(?:local (?:service provider|business)|service contractor|business)$/i.test(category) ? "" : category;
+  const place = shortLocation(contact.geography || contact.research?.geography || "");
+  const website = (contact.website_url || contact.research?.website_url || "")
+    .replace(/^https?:\/\//i, "").replace(/^www\./i, "").replace(/\/.*$/, "");
+  const email = Boolean(bulkOutreachEmail(contact));
+  const phone = Boolean(getPhone(contact));
+  const found = (contact.buyer_match ?? []).filter(({ status }) => status === "verified").map(({ label }) => label);
+  const facts = found.length ? found.slice(0, 2) : [contactListPrimarySignal(contact)];
+  const stage = dismissedView ? "Dismissed" : contact.last_contacted_at ? "Contacted" : contact.shortlisted_at ? "Shortlisted" : "";
+  const needsVerification = searchMatchStatus(contact) === "unknown";
+  return (
+    <li>
+      <article
+        className={["contact-card run-lead-card", selected ? "is-selected" : "", selectionChecked ? "is-bulk-selected" : ""]
+          .filter(Boolean).join(" ")}
+        role="button"
+        tabIndex={0}
+        onClick={onOpen}
+        onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return;
+          if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onOpen(); }
+        }}
+      >
+        <label className="contact-select-control" onClick={(event) => event.stopPropagation()}>
+          <input aria-label={`Select ${contact.company_name}`} type="checkbox" checked={selectionChecked} onChange={onToggleSelection} />
+        </label>
+        <div className="run-lead-main">
+          <span className="run-lead-title">
+            <strong>{contact.company_name}</strong>
+            {stage ? <em className={`run-lead-stage is-${stage.toLowerCase()}`}>{stage}</em> : null}
+          </span>
+          <span className="run-lead-meta">
+            {type ? <span>{type}</span> : null}
+            {place ? <span>{place}</span> : null}
+            {website ? <span>{website}</span> : null}
+            {email || phone ? <span className="run-lead-reach" aria-label={[email ? "Email" : "", phone ? "Phone" : ""].filter(Boolean).join(" and ")}>
+              {email ? <Mail size={12} aria-hidden="true" /> : null}{phone ? <Phone size={12} aria-hidden="true" /> : null}
+            </span> : <span className="run-lead-noreach">No contact found</span>}
+          </span>
+          <span className="run-lead-facts">
+            {facts.map((fact) => <span key={fact} title={fact}>{found.length ? <Check size={11} aria-hidden="true" /> : null}{fact}</span>)}
+          </span>
+        </div>
+        <div className="run-lead-actions">
+          {dismissedView ? (
+            <button type="button" className="run-lead-action" title="Restore to this search’s leads"
+              onClick={(event) => { event.stopPropagation(); onRestore(); }}><RotateCcw size={14} /></button>
+          ) : <>
+            <button type="button" aria-label={contact.shortlisted_at ? "Remove from shortlist" : "Add to shortlist"}
+              className={contact.shortlisted_at ? "run-lead-action is-starred" : "run-lead-action"}
+              disabled={needsVerification}
+              title={needsVerification ? "Resolve search criteria before shortlisting" : contact.shortlisted_at ? "Remove from shortlist" : "Shortlist"}
+              onClick={(event) => { event.stopPropagation(); onToggleShortlist(); }}>
+              <Star size={14} fill={contact.shortlisted_at ? "currentColor" : "none"} />
+            </button>
+            {contact.last_contacted_at ? null : <button type="button" aria-label="Dismiss" title="Dismiss"
+              className="run-lead-action is-dismiss" onClick={(event) => { event.stopPropagation(); onDismiss(); }}>
+              <X size={14} />
+            </button>}
+          </>}
+        </div>
+      </article>
+    </li>
+  );
 }
 
 function ContactCard({

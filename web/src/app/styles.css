@@ -22263,3 +22263,189 @@ details.find-leads-notes ul {
   letter-spacing: 0;
   text-transform: none;
 }
+
+/* ── A Find leads run's page: one list, stage badges, quick triage ── */
+.search-run-header {
+  padding-bottom: 12px;
+}
+
+.search-run-summary {
+  color: var(--text);
+  font-size: 12px;
+  margin: 0;
+}
+
+.search-run-summary span {
+  color: var(--muted);
+}
+
+.run-lead-card {
+  align-items: center;
+  padding: 12px 14px;
+  transition: background 0.15s ease;
+}
+
+.run-lead-card:hover {
+  background: var(--panel-soft);
+}
+
+.run-lead-main {
+  display: grid;
+  flex: 1 1 auto;
+  gap: 3px;
+  min-width: 0;
+}
+
+.run-lead-title {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+.run-lead-title strong {
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.run-lead-stage {
+  border-radius: 999px;
+  flex: 0 0 auto;
+  font-size: 10.5px;
+  font-style: normal;
+  font-weight: 600;
+  padding: 1px 8px;
+}
+
+.run-lead-stage.is-shortlisted { background: var(--amber-bg); color: var(--amber); }
+.run-lead-stage.is-contacted { background: var(--green-bg); color: var(--green); }
+.run-lead-stage.is-dismissed { background: var(--panel-muted); color: var(--muted); }
+
+.run-lead-meta,
+.run-lead-facts {
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 12px;
+  gap: 2px 0;
+  min-width: 0;
+}
+
+.run-lead-meta > span + span::before,
+.run-lead-facts > span + span::before {
+  color: var(--faint);
+  content: "·";
+  margin: 0 6px;
+}
+
+.run-lead-reach {
+  align-items: center;
+  display: inline-flex;
+  gap: 4px;
+}
+
+.run-lead-reach svg {
+  color: var(--text);
+}
+
+.run-lead-noreach {
+  color: var(--amber);
+}
+
+.run-lead-facts {
+  color: var(--text);
+}
+
+.run-lead-facts > span {
+  align-items: center;
+  display: inline-flex;
+  gap: 4px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.run-lead-facts svg {
+  color: var(--green);
+  flex: 0 0 auto;
+}
+
+.run-lead-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 2px;
+  opacity: 0.55;
+  transition: opacity 0.15s ease;
+}
+
+.run-lead-card:hover .run-lead-actions,
+.run-lead-card:focus-within .run-lead-actions,
+.run-lead-card.is-selected .run-lead-actions {
+  opacity: 1;
+}
+
+.run-lead-action {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: var(--muted);
+  cursor: pointer;
+  display: inline-flex;
+  height: 30px;
+  justify-content: center;
+  padding: 0;
+  width: 30px;
+}
+
+.run-lead-action:hover:not(:disabled) {
+  background: var(--panel-muted);
+  color: var(--text);
+}
+
+.run-lead-action.is-starred {
+  color: var(--amber);
+}
+
+.run-lead-action.is-dismiss:hover:not(:disabled) {
+  background: var(--red-bg);
+  color: var(--red);
+}
+
+.run-lead-action:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
+}
+
+.run-dismissed-toggle {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  cursor: pointer;
+  display: flex;
+  font-size: 12px;
+  gap: 8px;
+  justify-content: center;
+  padding: 10px;
+  width: 100%;
+}
+
+.run-dismissed-toggle span {
+  color: var(--faint);
+}
+
+.run-dismissed-toggle:hover {
+  background: var(--panel-soft);
+  color: var(--text);
+}
+
+@media (max-width: 720px) {
+  .run-lead-actions {
+    opacity: 1;
+  }
+}
