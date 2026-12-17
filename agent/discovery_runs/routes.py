@@ -3,7 +3,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Response, status
 
 from app.dependencies import AIControls, AppServices, CurrentAuth, CurrentWorkspaceId, DbSession, get_services
-from app.service_factory import campaign_service
+from app.service_factory import campaign_service, source_provider_registry
 from campaign_sources.repository import CampaignSourceRepository
 from campaign_sources.schemas import CampaignSourceRead
 from campaigns.repository import CampaignRepository
@@ -37,7 +37,6 @@ from source_requests.schemas import (
     SourceRequestCreate,
     SourceRequestRun,
 )
-from source_requests.catalog import build_source_catalog
 from source_requests.service import SourceRequestService
 from source_items.repository import SourceItemRepository
 from source_items.schemas import SourceItemRead, SourceItemReview
@@ -148,20 +147,15 @@ def _source_request_service(
 def list_source_providers(
     services: Annotated[AppServices, Depends(get_services)],
 ) -> list[SourceProviderRead]:
-    settings = services.settings
     return [
         SourceProviderRead(
             id=source.id,
             label=source.label,
-            configured=source.configured,
+            configured=source.enabled,
             detail=source.detail,
         )
-        for source in build_source_catalog(
-            google_places_configured=bool(settings.google_places_api_key),
-            search_configured=services.search.is_configured,
-            openstreetmap_enabled=settings.openstreetmap_enabled,
-            apify_sources=settings.apify_source_configs,
-        )
+        for source in source_provider_registry(services).providers()
+        if source.adapter_kind != "seed"
     ]
 
 @router.get("", response_model=list[CampaignRead])

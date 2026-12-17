@@ -4,6 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from db.session import DatabaseConfigurationError, normalize_database_url
+from source_providers.registry import SourceProviderRegistry
 
 
 def test_settings_accepts_comma_separated_cors_origins(monkeypatch) -> None:
@@ -63,6 +64,7 @@ def test_settings_accepts_active_apify_sources(monkeypatch) -> None:
         (
             '{"id":"homestars","label":"HomeStars","actor_id":"owner/homestars",'
             '"input_kind":"text_query","search_url_template":"https://example.test/{{query_slug}}",'
+            '"capabilities":["trade_directory"],"country_codes":["CA"],"detail":"Canadian trades",'
             '"input_template":{"search":"{{query}}","maxResults":"{{limit}}"}}'
         ),
     )
@@ -82,6 +84,17 @@ def test_settings_accepts_active_apify_sources(monkeypatch) -> None:
         "search": "{{query}}",
         "maxResults": "{{limit}}",
     }
+    registry = SourceProviderRegistry.configured(
+        google_places_configured=False,
+        search_configured=False,
+        openstreetmap_enabled=False,
+        apify_sources=sources,
+    )
+    provider = registry.provider("homestars")
+    assert provider is not None and provider.enabled
+    assert provider.capabilities == {"trade_directory"}
+    assert provider.country_codes == {"CA"}
+    assert provider.detail == "Canadian trades"
 
 
 def test_settings_derives_apify_source_id_from_env_name(monkeypatch) -> None:

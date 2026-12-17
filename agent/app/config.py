@@ -21,6 +21,8 @@ class ApifySourceSettings(BaseModel):
     location_code: str | None = None
     input_template: str | dict[str, Any] | None = None
     result_mapping: str | dict[str, Any] | None = None
+    capabilities: list[str] = Field(default_factory=list)
+    country_codes: list[Literal["CA", "US"]] = Field(default_factory=list)
     max_charge_usd: float | None = Field(default=None, ge=0)
     detail: str | None = None
 
@@ -252,6 +254,8 @@ class Settings(BaseSettings):
             "location_code": parsed.location_code,
             "input_template": parsed.input_template,
             "result_mapping": parsed.result_mapping,
+            "capabilities": parsed.capabilities,
+            "country_codes": parsed.country_codes,
             "max_charge_usd": parsed.max_charge_usd,
             "detail": parsed.detail or f"{label} listings",
         }

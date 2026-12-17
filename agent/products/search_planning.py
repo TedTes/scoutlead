@@ -206,6 +206,7 @@ def _source_context(registry: SourceProviderRegistry) -> list[dict]:
         rows.append({
             "id": provider.id, "label": provider.label, "capabilities": sorted(provider.capabilities),
             "adapter_kind": provider.adapter_kind, "countries": sorted(provider.country_codes),
+            "detail": provider.detail,
             **({"filters": {key: {"kind": value.kind, "operator": value.operator}
                             for key, value in dataset.filters.items()}} if dataset else {}),
         })

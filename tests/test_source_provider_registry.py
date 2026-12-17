@@ -1,5 +1,11 @@
+import json
+from types import SimpleNamespace
+
+from app.config import Settings
+from discovery_runs.routes import list_source_providers
 from source_providers.catalog import SOURCE_PROVIDERS, niche_slug_for_category
 from source_providers.registry import SourceProviderRegistry
+from tools.search import SearchTool
 
 
 def test_registry_centralizes_versioned_niche_templates() -> None:
@@ -83,6 +89,24 @@ def test_unconfigured_dynamic_provider_is_disabled() -> None:
     )
 
     assert registry.provider("missing_actor").enabled is False
+
+
+def test_source_list_includes_datasets_configured_for_live_search() -> None:
+    settings = Settings(_env_file=None, structured_sources=json.dumps([{
+        "id": "test_register",
+        "label": "Business register",
+        "url": "https://registry.example/public.csv",
+        "format": "csv",
+        "retain_records": True,
+        "fields": {"name": "Business name"},
+        "search_fields": ["Industry"],
+    }]))
+    services = SimpleNamespace(settings=settings, search=SearchTool())
+
+    sources = {source.id: source for source in list_source_providers(services)}
+
+    assert sources["test_register"].label == "Business register"
+    assert sources["test_register"].configured is True
 
 
 def test_unknown_category_only_receives_provider_wide_templates() -> None:

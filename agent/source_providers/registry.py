@@ -76,9 +76,8 @@ class SourceProviderRegistry:
                     or source_config.get("input_kind")
                 )
             )
-            source_config.setdefault(
-                "capabilities", {"configured_listing", "scraped_public_data"}
-            )
+            if not source_config.get("capabilities"):
+                source_config["capabilities"] = {"configured_listing", "scraped_public_data"}
             configured_apify_sources.append(source_config)
         provider_configs = [
             {
