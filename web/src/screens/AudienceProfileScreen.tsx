@@ -4,7 +4,7 @@ import type { CSSProperties } from "react";
 
 import { SearchSignalFields } from "../components/SearchSignalFields";
 import { ProductSearchDraftFields } from "../components/ProductSearchDraftFields";
-import { PreparedProductSearchScreen } from "./PreparedProductSearchScreen";
+import { FindLeadsScreen } from "./FindLeadsScreen";
 import { matchSearchTrade, parseSearchFilters } from "../utils/search-filters";
 import { useToast } from "../shared-ui";
 import { useAppData } from "../state/app-data";
@@ -21,7 +21,7 @@ const MAX_GOOGLE_REVIEWS = 500;
 type FormMode = "create" | "edit" | "clone";
 
 export function AudienceProfileScreen({
-  defaultFolderId = "", onOpenLeads, savedRunId, savedChatId, searchViewKey, onSearchChatChange,
+  defaultFolderId = "", onOpenLeads, searchViewKey,
 }: {
   defaultFolderId?: string;
   onOpenLeads?: () => void;
@@ -33,9 +33,7 @@ export function AudienceProfileScreen({
   const { selectedProductId, selectedProfile } = useAppData();
   return selectedProfile || defaultFolderId
     ? <ProductAudienceProfile key={selectedProductId} defaultFolderId={defaultFolderId} />
-    : <PreparedProductSearchScreen key={`${selectedProductId}:${searchViewKey ?? 0}`}
-      onOpenLeads={onOpenLeads} savedRunId={savedRunId} savedChatId={savedChatId}
-      onSearchChatChange={onSearchChatChange} />;
+    : <FindLeadsScreen key={`${selectedProductId}:${searchViewKey ?? 0}`} onOpenLeads={onOpenLeads} />;
 }
 
 function ProductAudienceProfile({ defaultFolderId }: {

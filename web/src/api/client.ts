@@ -287,6 +287,34 @@ export class ApiClient {
     });
   }
 
+  getSearchSpec(productId: string) {
+    return this.request<import("../types/domain").SearchSpecView>(`/products/${productId}/search-spec`);
+  }
+
+  saveSearchSpec(productId: string, baseVersion: number, spec: import("../types/domain").SearchSpec) {
+    return this.request<import("../types/domain").SearchSpecView>(`/products/${productId}/search-spec`, {
+      method: "PUT", body: { base_version: baseVersion, spec },
+    });
+  }
+
+  refreshSearchSuggestions(productId: string) {
+    return this.request<import("../types/domain").SearchSpecView>(`/products/${productId}/search-spec/suggestions`, {
+      method: "POST", body: {},
+    });
+  }
+
+  refineSearchSpec(productId: string, baseVersion: number, message: string) {
+    return this.request<import("../types/domain").SearchSpecView>(`/products/${productId}/search-spec/refine`, {
+      method: "POST", body: { base_version: baseVersion, message },
+    });
+  }
+
+  runSearchSpec(productId: string, baseVersion: number, requestId: string) {
+    return this.request<import("../types/domain").SearchSpecView>(`/products/${productId}/search-spec/runs`, {
+      method: "POST", body: { base_version: baseVersion, request_id: requestId },
+    });
+  }
+
   getPreparedProductSearch(productId: string, versionId?: string, runId?: string) {
     const params = new URLSearchParams();
     if (versionId) params.set("version_id", versionId);

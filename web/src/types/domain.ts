@@ -1820,3 +1820,68 @@ export type BillingStatus = {
   subscription_status: string | null;
   cancel_at_period_end: boolean;
 };
+
+// Find leads: a product's search, owned by code (see agent/search_specs).
+export type SpecChannel = "local" | "web" | "other";
+export type SpecSignalMode = "required" | "preferred" | "excluded";
+export type SpecAudience = { id: string; label: string; keywords: string; channel: SpecChannel; selected: boolean };
+export type SpecPlace = { kind: "city" | "region"; id: string; label: string };
+export type SpecSignal = {
+  id: string;
+  label: string;
+  mode: SpecSignalMode;
+  attribute_key?: string | null;
+  operator?: string | null;
+  value?: string | number | boolean | string[] | null;
+  evidence_needed: string;
+  enabled: boolean;
+};
+export type SearchSpec = {
+  audiences: SpecAudience[];
+  country_code: "CA" | "US" | null;
+  places: SpecPlace[];
+  signals: SpecSignal[];
+  limit: number;
+};
+export type SpecIssue = {
+  field: "audiences" | "country" | "places" | "signals" | "limit" | "sources";
+  code: string;
+  message: string;
+  target_id?: string | null;
+};
+export type SpecCheck = {
+  runnable: boolean;
+  issues: SpecIssue[];
+  searches: { source_id: string; source_label: string; audience_id: string; query: string; place?: string | null }[];
+  signals: { id: string; verifiable: boolean }[];
+};
+export type BuyerSuggestions = {
+  summary: string;
+  buyer_types: { label: string; keywords: string; channel: SpecChannel; why: string; reach: "good" | "weak" | "none"; sources: string[] }[];
+  signals: SpecSignal[];
+  missing_sources: { label: string; why: string }[];
+  country_code: "CA" | "US" | null;
+};
+export type SpecRun = {
+  id: string;
+  name: string;
+  status: "running" | "completed" | "no_matches" | "failed" | "stopped";
+  created_at: string;
+  found: number;
+  checked: number;
+  matched: number;
+  places: string[];
+};
+export type SearchSpecView = {
+  product_id: string;
+  version: number;
+  spec: SearchSpec;
+  check: SpecCheck;
+  suggestions_status: "none" | "pending" | "ready" | "failed";
+  suggestions: BuyerSuggestions | null;
+  suggestions_error: string | null;
+  refine_reply: string | null;
+  refine_pending: boolean;
+  refine_error: string | null;
+  runs: SpecRun[];
+};
