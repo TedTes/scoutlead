@@ -641,6 +641,69 @@ def test_partial_product_scope_keeps_audience_choices_and_source_limitations_in_
         assert direct.runs == []
 
 
+@pytest.mark.parametrize("source_available", [True, False])
+def test_confirming_markets_completes_an_unfinished_discovery_plan(source_available):
+    engine = create_engine("sqlite:///:memory:")
+    create_database(engine)
+    registry = SourceProviderRegistry.configured(
+        google_places_configured=False, search_configured=True, openstreetmap_enabled=False,
+    )
+    with Session(engine, expire_on_commit=False) as session:
+        product = ProductService(session, workspace_id="workspace:markets").create(
+            BasicProductCreate(product_name="Scheduling software"),
+        )
+        queue = QueueRepository(session)
+        queue.complete(queue.claim_next().id)
+        opening = search_planning.enqueue_chat_message(session, product, "starter", "open", None)
+        queue.claim_next()
+        proposal = {
+            "target": "Home service businesses", "country_code": "CA",
+            "scope_questions": [{"field": "market", "question": "Which cities?"}],
+            "scope_audiences": [{"label": "Plumbers", "category": "Plumbing"}],
+        }
+        opening.payload = {**opening.payload, "proposal": proposal, "assistant_reply": "Which cities?"}
+        queue.complete(opening.id)
+        plan = read_search_chat(session, product, "starter", registry).plan
+        city_ids = [city["id"] for city in cities("CA") if city["name"] in {"Toronto", "Winnipeg"}]
+        selection = plan.scope.selection.model_copy(update={"city_ids": city_ids})
+        context = search_scope_context(session, product, opening.id, selection, registry, chat_id="starter")
+        assert context["needs_discovery_plan"]
+        confirmation = search_planning.enqueue_chat_message(
+            session, product, "starter", "confirm", "Use the selected markets.",
+            selected_scope=context, expected_version_id=opening.id, confirm_scope=True, registry=registry,
+        )
+        assert confirmation.status == JobStatus.QUEUED.value
+
+        def generate(*, response_model, context, **_):
+            assert context["complete_confirmed_scope"] is True
+            assert set(context["selected_scope"]["markets"]) == {"Toronto, Ontario, Canada", "Winnipeg, Manitoba, Canada"}
+            queries = [{"capability": "public_web", "query": "plumbers in {geography}"}] if source_available else []
+            return response_model.model_validate({
+                "message": "Search plan prepared." if source_available else "A suitable directory is needed.",
+                "proposal": {**proposal, "scope_audiences": [
+                    {"label": "Plumbers", "category": "Plumbing", "queries": queries},
+                    {"label": "Other trades", "category": "Other trades", "queries": queries},
+                ]},
+                "scope_edit": {"audience_labels": ["Other trades"], "cities": ["Ottawa"], "country_code": "CA"},
+            })
+
+        ai = SimpleNamespace(client=lambda *_, **__: SimpleNamespace(generate_object=generate))
+        search_planning.generate_search_plan(session, ai, queue.claim_next(), registry)
+        queue.complete(confirmation.id)
+        chat = read_search_chat(session, product, "starter", registry)
+        assert chat.plan.status == ("ready" if source_available else "blocked")
+        assert chat.plan.scope.show_market and chat.plan.scope.selection.city_ids == city_ids
+        assert [choice.label for choice in chat.plan.scope.audiences] == ["Plumbers"]
+        assert chat.plan.scope.questions == []
+        if source_available:
+            run = start_prepared_search(session, product, RunPreparedSearch(
+                version_id=confirmation.id, request_id="run", scope=chat.plan.scope.selection,
+            ), registry)
+            assert run.scope.city_ids == city_ids
+        else:
+            assert chat.turns[-1].reply == "A suitable directory is needed."
+
+
 def test_user_can_relax_unverifiable_requirement_before_searching_available_sources():
     engine = create_engine("sqlite:///:memory:")
     create_database(engine)

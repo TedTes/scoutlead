@@ -336,6 +336,20 @@ def search_plan_content(session: Session, job: QueueJobModel) -> QueueJobModel:
     return job
 
 
+def _apply_confirmed_scope(proposal: BuyerSearchProposal, selection: SearchScopeSelection, context: dict) -> None:
+    markets = context["markets"]
+    if markets:
+        proposal.geography = markets[0] if not selection.city_ids else None
+        proposal.geography_assumed = False
+        proposal.country_code = selection.country_code or proposal.country_code
+    answered = {
+        field for field, choices in (
+            ("market", markets), ("offer", context["offers"]), ("audience", context["audiences"]),
+        ) if choices
+    }
+    proposal.scope_questions = [question for question in proposal.scope_questions if question.field not in answered]
+
+
 def enqueue_chat_message(
     session: Session, product: ProductModel, chat_id: str, request_id: str, message: str | None,
     *, selected_scope: dict | None = None, expected_version_id: str | None = None,
@@ -372,23 +386,16 @@ def enqueue_chat_message(
     }
     if selected_scope is not None:
         payload["selected_scope"] = selected_scope
+        if confirm_scope and selected_scope.get("needs_discovery_plan"):
+            payload["finish_discovery_plan"] = True
     confirmed = False
-    if confirm_scope and selected_scope is not None and not selected_scope["needs_text_answers"] and content is not None:
+    if (confirm_scope and selected_scope is not None and not selected_scope["needs_text_answers"]
+            and not selected_scope.get("needs_discovery_plan") and content is not None):
         proposal_data = content.payload.get("proposal") or content.payload.get("draft_proposal")
         if proposal_data is not None:
             proposal = BuyerSearchProposal.model_validate(proposal_data)
             selection = SearchScopeSelection.model_validate(selected_scope["selection"])
-            markets = selected_scope["markets"]
-            if markets:
-                proposal.geography = markets[0] if not selection.city_ids else None
-                proposal.geography_assumed = False
-                proposal.country_code = selection.country_code or proposal.country_code
-            answered = {
-                field for field, choices in (
-                    ("market", markets), ("offer", selected_scope["offers"]), ("audience", selected_scope["audiences"]),
-                ) if choices
-            }
-            proposal.scope_questions = [question for question in proposal.scope_questions if question.field not in answered]
+            _apply_confirmed_scope(proposal, selection, selected_scope)
             payload.update(
                 proposal=proposal.model_dump(mode="json"),
                 starter_scope=selection.model_dump(mode="json"),
@@ -558,6 +565,7 @@ def _generate_chat_reply(
     ]
     message = job.payload["search_prompt"]
     selected_scope = job.payload.get("selected_scope")
+    needs_discovery_plan = bool(job.payload.get("finish_discovery_plan"))
     prompt = message if message is not None else (
         "Open the conversation with a reusable search proposal based on the product's name, description and link. "
         "Pick one narrow buyer category with the strongest support in the product details. If it is useful to choose "
@@ -613,6 +621,9 @@ def _generate_chat_reply(
             "Treat inferred activity levels, budgets, and internal tools or workflows as optional hypotheses. "
             "Never infer a numeric threshold for a required condition. "
             "Use the selected search scope as confirmed input. Preserve its choices unless the user changes them. "
+            "If complete_confirmed_scope is true, complete the discovery queries for the confirmed "
+            "choices. Preserve the exact selected audience labels and put their queries in scope_audiences. "
+            "Keep explicit requirements. If no source fits, explain what is missing and suggest a source. "
             "Return relevant scope choices in the revised proposal. For an explicit choice change, populate scope_edit "
             "with the final selected labels from the proposal. For a confirmed city edit, give the full final list of "
             "city names and its country_code. Leave scope_edit unset for conversation or when no choice changed. "
@@ -631,11 +642,30 @@ def _generate_chat_reply(
             "product_preferences": memory, "conversation": messages, "previous_search": previous,
             "last_run_settings": confirmed_settings,
             "selected_scope": selected_scope,
+            "complete_confirmed_scope": needs_discovery_plan,
             "sources": _source_context(registry),
             "facts": fact_catalog_for_prompt(registry),
         },
     )
     values = {"assistant_reply": reply.message, "inputs": inputs, "input_fingerprint": _fingerprint(inputs)}
+    if needs_discovery_plan and previous is not None and selected_scope is not None:
+        confirmed_plan = BuyerSearchProposal.model_validate(previous)
+        if revised := reply.proposal:
+            selected_ids = set(selected_scope["selection"]["audience_ids"])
+            audience_queries = {
+                _scope_choice_id(audience.label): audience.queries for audience in revised.scope_audiences
+            }
+            for audience in confirmed_plan.scope_audiences:
+                key = _scope_choice_id(audience.label)
+                if key in selected_ids and key in audience_queries:
+                    audience.queries = audience_queries[key]
+            if not confirmed_plan.scope_audiences:
+                confirmed_plan.queries = revised.queries
+            confirmed_plan.scope_questions = revised.scope_questions
+            confirmed_plan.suggested_sources = revised.suggested_sources
+        _apply_confirmed_scope(confirmed_plan, SearchScopeSelection.model_validate(selected_scope["selection"]), selected_scope)
+        reply.proposal = confirmed_plan
+        reply.scope_edit = None
     if opening:
         proposal = reply.proposal or BuyerSearchProposal(
             target=inputs["name"], scope_questions=[
@@ -659,7 +689,7 @@ def _generate_chat_reply(
             values["draft_proposal"] = reply.proposal.model_dump(mode="json")
         else:
             values["proposal"] = reply.proposal.model_dump(mode="json")
-            values["assistant_reply"] = "Search scope updated."
+            values["assistant_reply"] = reply.message if needs_discovery_plan else "Search scope updated."
             if selected_scope is not None:
                 snapshot, edited_cities = _refined_scope(
                     selected_scope["selection"], reply.scope_edit, reply.proposal, registry,

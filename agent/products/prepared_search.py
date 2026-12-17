@@ -238,7 +238,9 @@ def _scope_read(
             offers_google_rating=_scope_rating(proposal, audience.queries) is not None,
             has_source=bool(audience.queries),
         ) for key, audience in audiences.items()],
-        show_market=bool(proposal.geography or asks_market or needs_geography(queries, registry)),
+        show_market=bool(
+            proposal.geography or selection.city_ids or asks_market or needs_geography(queries, registry)
+        ),
         requires_market=asks_market or needs_geography(queries, registry), rating=rating, selection=selection,
         questions=questions, market_kind=proposal.scope_market_kind or "city",
     )
@@ -274,6 +276,9 @@ def _validate_scope(
         "offers": [offers[key].label for key in dict.fromkeys(scope.offer_ids)],
         "audiences": [audience.label for audience in selected_audiences],
         "markets": [city["label"] for city in _selected_cities(scope)],
+        "needs_discovery_plan": not queries and not proposal.suggested_sources and not _unavailable_requirements(
+            proposal, None, registry, scoped=True,
+        ),
         "needs_text_answers": any(
             _needs_text_answer(question, proposal, registry) for question in proposal.scope_questions
         ),
