@@ -1,7 +1,8 @@
 import {
   ArrowLeft,
   ArrowRight,
-  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   CircleX,
   Folder,
   FolderOpen,
@@ -135,8 +136,8 @@ function AppShell({
   const [savedSearchChatId, setSavedSearchChatId] = useState<string>();
   const [searchViewKey, setSearchViewKey] = useState(0);
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
-  const [olderSearchesOpen, setOlderSearchesOpen] = useState<boolean>();
-  const [showAllRuns, setShowAllRuns] = useState(false);
+  const [folderPage, setFolderPage] = useState(0);
+  const [historyPage, setHistoryPage] = useState(0);
   const [runMenuId, setRunMenuId] = useState("");
   const [renameRun, setRenameRun] = useState<DiscoveryRun | null>(null);
   const [audienceMenuId, setAudienceMenuId] = useState("");
@@ -248,21 +249,38 @@ function AppShell({
       icon: <CircleX size={17} />,
     },
   ];
-  const unfiledProfiles = useMemo(() => {
-    const folderIds = new Set(audienceFolders.map(({ id }) => id));
-    const profiles = productProfiles
-      .filter((profile) => !profile.folder_id || !folderIds.has(profile.folder_id))
-      .sort((left, right) => Date.parse(right.updated_at) - Date.parse(left.updated_at));
-    if (profiles.length <= 5) return profiles;
-    const recent = profiles.slice(0, 5);
-    const selected = profiles.find((profile) => profile.id === selectedProfileId);
-    if (!selected || recent.some((profile) => profile.id === selected.id)) return recent;
-    return [...recent.slice(0, 4), selected];
-  }, [audienceFolders, productProfiles, selectedProfileId]);
-  const hasOlderSearches = Boolean(audienceFolders.length || productProfiles.length || savedPromptSearches.length);
-  const olderOpen = olderSearchesOpen ?? (
-    !specRuns.length || productProfiles.some((profile) => profile.id === selectedProfileId)
-  );
+  const sidebarFolders = useMemo(() => {
+    const groups: SidebarFolder[] = audienceFolders.map((folder) => ({
+      id: folder.id, name: folder.name, folder, runs: [],
+      profiles: productProfiles.filter((profile) => profile.folder_id === folder.id),
+    }));
+    const byName = new Map(groups.map((group) => [group.name.toLowerCase(), group]));
+    for (const run of specRuns) {
+      if (!specRunState(run).matched) continue;  // Like trade folders: only searches that found leads.
+      const name = runGroupName(run);
+      let group = byName.get(name.toLowerCase());
+      if (!group) {
+        group = { id: `runs:${name.toLowerCase()}`, name, profiles: [], runs: [] };
+        groups.push(group);
+        byName.set(name.toLowerCase(), group);
+      }
+      group.runs.push(run);
+    }
+    const latest = (group: SidebarFolder) => Math.max(0,
+      ...group.runs.map((run) => Date.parse(run.created_at)),
+      ...group.profiles.map((profile) => Date.parse(profile.updated_at)));
+    return groups.sort((left, right) => latest(right) - latest(left));
+  }, [audienceFolders, productProfiles, specRuns]);
+  const searchHistory = useMemo(() => [
+    ...specRuns.map((run) => ({ kind: "run" as const, key: run.id, at: run.created_at, run })),
+    ...productProfiles.map((profile) => ({ kind: "profile" as const, key: profile.id, at: profile.updated_at, profile })),
+    ...savedPromptSearches.map((run) => ({ kind: "prompt" as const, key: run.id, at: run.created_at, run })),
+  ].sort((left, right) => Date.parse(right.at) - Date.parse(left.at)), [productProfiles, savedPromptSearches, specRuns]);
+  const folderPages = Math.max(1, Math.ceil(sidebarFolders.length / SIDEBAR_PAGE_SIZE));
+  const historyPages = Math.max(1, Math.ceil(searchHistory.length / SIDEBAR_PAGE_SIZE));
+  const shownFolderPage = Math.min(folderPage, folderPages - 1);
+  const shownHistoryPage = Math.min(historyPage, historyPages - 1);
+  useEffect(() => { setFolderPage(0); setHistoryPage(0); }, [selectedProductId]);
   const reuseRunSettings = async (run: DiscoveryRun) => {
     setRunMenuId("");
     if (!selectedProductId) return;
@@ -624,69 +642,75 @@ function AppShell({
                   </button>
                 ))}
               </div>
-              <div className="lead-workspace-heading">
-                <span>Searches</span>
-              </div>
               <div className="lead-workspace-list">
-                {(showAllRuns ? specRuns : specRuns.slice(0, 5)).map((run) =>
-                  <SpecRunSidebarRow key={run.id} run={run}
-                    selected={activeScreen === "overview" && savedPromptRunId === run.id}
-                    menuOpen={runMenuId === run.id}
-                    onMenuToggle={() => { setAudienceMenuId(""); setFolderMenuId(""); setRunMenuId((current) => current === run.id ? "" : run.id); }}
-                    onOpen={() => startNewAudience("", run.id)}
-                    onRename={() => { setRunMenuId(""); setRenameRun(run); }}
-                    onReuse={() => void reuseRunSettings(run)} />)}
-                {specRuns.length > 5 ? <button className="workspace-more" type="button" onClick={() => setShowAllRuns((value) => !value)}>
-                  <span>{showAllRuns ? "Show fewer" : `Show all (${specRuns.length})`}</span>
-                </button> : null}
-                {!specRuns.length ? <p className="lead-workspace-empty">Searches you run from Find leads appear here.</p> : null}
-                {hasOlderSearches ? <section className="audience-older">
-                  <div className="audience-recents-heading audience-older-heading">
-                    <button aria-expanded={olderOpen} type="button" onClick={() => setOlderSearchesOpen(!olderOpen)}>
-                      <ChevronDown className={olderOpen ? "audience-folder-chevron is-open" : "audience-folder-chevron"} size={13} />
-                      <span>Older searches</span>
-                    </button>
-                    <em>{productProfiles.length + savedPromptSearches.length}</em>
+                {sidebarFolders.length ? <>
+                  <div className="lead-workspace-heading">
+                    <span>Folders</span>
+                    <SidebarPager label="folders" page={shownFolderPage} pages={folderPages} onPage={setFolderPage} />
                   </div>
-                  {olderOpen ? <>
-                    {audienceFolders.map((folder) => {
-                      const profiles = productProfiles.filter((profile) => profile.folder_id === folder.id);
-                      const containsSelected = profiles.some((profile) => profile.id === selectedProfileId);
-                      const explicitlySet = expandedFolders[folder.id];
-                      const open = explicitlySet === undefined ? containsSelected : explicitlySet;
-                      return <section className="audience-folder" key={folder.id}>
-                        <div className="audience-folder-row">
-                          <button aria-expanded={open} className={open ? "audience-folder-main is-open" : "audience-folder-main"} type="button" onClick={() => setExpandedFolders((current) => ({ ...current, [folder.id]: !open }))}>
-                            <ChevronDown className="audience-folder-chevron" size={13} />
-                            {open ? <FolderOpen size={15} /> : <Folder size={15} />}<span>{folder.name}</span><em>{profiles.length}</em>
-                          </button>
-                          <div className="audience-folder-actions"><button aria-expanded={folderMenuId === folder.id} aria-label={`Actions for ${folder.name}`} type="button" onClick={() => { setAudienceMenuId(""); setRunMenuId(""); setFolderMenuId((current) => current === folder.id ? "" : folder.id); }}><MoreVertical size={15} /></button>{folderMenuId === folder.id ? <div className="audience-sidebar-menu"><button type="button" onClick={() => { setFolderMenuId(""); setEditFolder(folder); }}><Pencil size={13} />Rename</button><button className="is-danger" type="button" onClick={() => { setFolderMenuId(""); setDeleteFolder(folder); }}><Trash2 size={13} />Delete</button></div> : null}</div>
-                        </div>
-                        <div className={open ? "audience-folder-children is-open" : "audience-folder-children"}><div className="audience-folder-children-inner">{profiles.length ? profiles.map((profile) => {
-                          const menuKey = `folder:${folder.id}:${profile.id}`;
-                          return <AudienceSidebarRow key={profile.id} menuOpen={audienceMenuId === menuKey} profile={profile} selected={profile.id === selectedProfileId} switching={switchingProfileId === profile.id} onDelete={() => { setAudienceMenuId(""); setDeleteAudience(profile); }} onMenuToggle={() => { setFolderMenuId(""); setRunMenuId(""); setAudienceMenuId((current) => current === menuKey ? "" : menuKey); }} onMove={() => { setAudienceMenuId(""); setMoveAudience(profile); }} onOpen={() => openAudienceProfile(profile)} onRename={() => { setAudienceMenuId(""); setRenameAudience(profile); }} />;
-                        }) : <small className="audience-folder-empty">No saved searches</small>}</div></div>
-                      </section>;
-                    })}
-                    {unfiledProfiles.map((profile) => {
-                      const menuKey = `unfiled:${profile.id}`;
-                      return <AudienceSidebarRow key={profile.id} menuOpen={audienceMenuId === menuKey} profile={profile} selected={profile.id === selectedProfileId} switching={switchingProfileId === profile.id} onDelete={() => { setAudienceMenuId(""); setDeleteAudience(profile); }} onMenuToggle={() => { setFolderMenuId(""); setRunMenuId(""); setAudienceMenuId((current) => current === menuKey ? "" : menuKey); }} onMove={() => { setAudienceMenuId(""); setMoveAudience(profile); }} onOpen={() => openAudienceProfile(profile)} onRename={() => { setAudienceMenuId(""); setRenameAudience(profile); }} />;
-                    })}
-                    {productProfiles.length > 5 ? <button className="workspace-more" type="button" onClick={openAudienceOverview}>
-                      <span>{`View all (${productProfiles.length})`}</span>
-                    </button> : null}
-                    {savedPromptSearches.map((run) => (
-                      <div className="audience-list-row" key={run.id}>
-                        <button className={activeScreen === "overview" && savedPromptRunId === run.id
-                          ? "audience-list-main active" : "audience-list-main"} type="button" title={run.name ?? undefined}
-                          onClick={() => startNewAudience("", run.id)}>
-                          <Users className="lead-workspace-icon" size={15} />
-                          <span className="audience-list-copy"><strong>{run.name || "Saved search"}</strong><small>Prompt search</small></span>
+                  {sidebarFolders.slice(shownFolderPage * SIDEBAR_PAGE_SIZE, (shownFolderPage + 1) * SIDEBAR_PAGE_SIZE).map((group) => {
+                    const containsSelected = group.profiles.some((profile) => profile.id === selectedProfileId)
+                      || group.runs.some((run) => run.id === savedPromptRunId && activeScreen === "overview");
+                    const explicitlySet = expandedFolders[group.id];
+                    const open = explicitlySet === undefined ? containsSelected : explicitlySet;
+                    const folder = group.folder;
+                    return <section className="audience-folder" key={group.id}>
+                      <div className="audience-folder-row">
+                        <button aria-expanded={open} className={open ? "audience-folder-main is-open" : "audience-folder-main"} type="button" title={group.name} onClick={() => setExpandedFolders((current) => ({ ...current, [group.id]: !open }))}>
+                          {open ? <FolderOpen size={15} /> : <Folder size={15} />}<span>{group.name}</span><em>{group.profiles.length + group.runs.length}</em>
                         </button>
+                        {folder ? <div className="audience-folder-actions"><button aria-expanded={folderMenuId === folder.id} aria-label={`Actions for ${folder.name}`} type="button" onClick={() => { setAudienceMenuId(""); setRunMenuId(""); setFolderMenuId((current) => current === folder.id ? "" : folder.id); }}><MoreVertical size={15} /></button>{folderMenuId === folder.id ? <div className="audience-sidebar-menu"><button type="button" onClick={() => { setFolderMenuId(""); setEditFolder(folder); }}><Pencil size={13} />Rename</button><button className="is-danger" type="button" onClick={() => { setFolderMenuId(""); setDeleteFolder(folder); }}><Trash2 size={13} />Delete</button></div> : null}</div> : null}
                       </div>
-                    ))}
-                  </> : null}
-                </section> : null}
+                      <div className={open ? "audience-folder-children is-open" : "audience-folder-children"}><div className="audience-folder-children-inner">
+                        {group.runs.map((run) => {
+                          const menuKey = `folder:${group.id}:${run.id}`;
+                          return <SpecRunSidebarRow key={run.id} run={run} inFolder
+                            selected={activeScreen === "overview" && savedPromptRunId === run.id}
+                            menuOpen={runMenuId === menuKey}
+                            onMenuToggle={() => { setAudienceMenuId(""); setFolderMenuId(""); setRunMenuId((current) => current === menuKey ? "" : menuKey); }}
+                            onOpen={() => startNewAudience("", run.id)}
+                            onRename={() => { setRunMenuId(""); setRenameRun(run); }}
+                            onReuse={() => void reuseRunSettings(run)} />;
+                        })}
+                        {group.profiles.map((profile) => {
+                          const menuKey = `folder:${group.id}:${profile.id}`;
+                          return <AudienceSidebarRow key={profile.id} menuOpen={audienceMenuId === menuKey} profile={profile} selected={profile.id === selectedProfileId} switching={switchingProfileId === profile.id} onDelete={() => { setAudienceMenuId(""); setDeleteAudience(profile); }} onMenuToggle={() => { setFolderMenuId(""); setRunMenuId(""); setAudienceMenuId((current) => current === menuKey ? "" : menuKey); }} onMove={() => { setAudienceMenuId(""); setMoveAudience(profile); }} onOpen={() => openAudienceProfile(profile)} onRename={() => { setAudienceMenuId(""); setRenameAudience(profile); }} />;
+                        })}
+                        {!group.runs.length && !group.profiles.length ? <small className="audience-folder-empty">No saved searches</small> : null}
+                      </div></div>
+                    </section>;
+                  })}
+                </> : null}
+                <div className="lead-workspace-heading">
+                  <span>History</span>
+                  <SidebarPager label="history" page={shownHistoryPage} pages={historyPages} onPage={setHistoryPage} />
+                </div>
+                {searchHistory.slice(shownHistoryPage * SIDEBAR_PAGE_SIZE, (shownHistoryPage + 1) * SIDEBAR_PAGE_SIZE).map((item) => {
+                  const menuKey = `history:${item.key}`;
+                  if (item.kind === "run") {
+                    return <SpecRunSidebarRow key={item.key} run={item.run}
+                      selected={activeScreen === "overview" && savedPromptRunId === item.run.id}
+                      menuOpen={runMenuId === menuKey}
+                      onMenuToggle={() => { setAudienceMenuId(""); setFolderMenuId(""); setRunMenuId((current) => current === menuKey ? "" : menuKey); }}
+                      onOpen={() => startNewAudience("", item.run.id)}
+                      onRename={() => { setRunMenuId(""); setRenameRun(item.run); }}
+                      onReuse={() => void reuseRunSettings(item.run)} />;
+                  }
+                  if (item.kind === "profile") {
+                    const profile = item.profile;
+                    return <AudienceSidebarRow key={item.key} menuOpen={audienceMenuId === menuKey} profile={profile} selected={profile.id === selectedProfileId} switching={switchingProfileId === profile.id} onDelete={() => { setAudienceMenuId(""); setDeleteAudience(profile); }} onMenuToggle={() => { setFolderMenuId(""); setRunMenuId(""); setAudienceMenuId((current) => current === menuKey ? "" : menuKey); }} onMove={() => { setAudienceMenuId(""); setMoveAudience(profile); }} onOpen={() => openAudienceProfile(profile)} onRename={() => { setAudienceMenuId(""); setRenameAudience(profile); }} />;
+                  }
+                  const run = item.run;
+                  return <div className="audience-list-row" key={item.key}>
+                    <button className={activeScreen === "overview" && savedPromptRunId === run.id
+                      ? "audience-list-main active" : "audience-list-main"} type="button" title={run.name ?? undefined}
+                      onClick={() => startNewAudience("", run.id)}>
+                      <Users className="lead-workspace-icon" size={15} />
+                      <span className="audience-list-copy"><strong>{run.name || "Saved search"}</strong><small>Prompt search</small></span>
+                    </button>
+                  </div>;
+                })}
+                {!searchHistory.length ? <p className="lead-workspace-empty">Searches you run from Find leads appear here.</p> : null}
               </div>
             </nav>
           </>
@@ -999,9 +1023,43 @@ function specRunState(run: DiscoveryRun) {
   return { matched, ...RUN_STATE[state], state };
 }
 
+const SIDEBAR_PAGE_SIZE = 6;
+
+type SidebarFolder = {
+  id: string;
+  name: string;
+  folder?: AudienceFolder;
+  profiles: Territory[];
+  runs: DiscoveryRun[];
+};
+
+/** Runs that searched the same audiences are related, so they share a folder. */
+function runGroupName(run: DiscoveryRun) {
+  const spec = run.source_inputs?.search_spec as { audiences?: { label: string; selected?: boolean }[] } | undefined;
+  const labels = (spec?.audiences ?? []).filter((audience) => audience.selected !== false).map(({ label }) => label);
+  return labels.join(" + ") || run.name || "Search";
+}
+
+function SidebarPager({ label, page, pages, onPage }: {
+  label: string;
+  page: number;
+  pages: number;
+  onPage: (page: number) => void;
+}) {
+  if (pages <= 1) return null;
+  return <div className="sidebar-pager">
+    <button type="button" aria-label={`Previous ${label} page`} disabled={page === 0} onClick={() => onPage(page - 1)}>
+      <ChevronLeft size={13} /></button>
+    <span aria-live="polite">{page + 1}/{pages}</span>
+    <button type="button" aria-label={`Next ${label} page`} disabled={page >= pages - 1} onClick={() => onPage(page + 1)}>
+      <ChevronRight size={13} /></button>
+  </div>;
+}
+
 function SpecRunSidebarRow({
-  menuOpen, onMenuToggle, onOpen, onRename, onReuse, run, selected,
+  inFolder = false, menuOpen, onMenuToggle, onOpen, onRename, onReuse, run, selected,
 }: {
+  inFolder?: boolean;
   menuOpen: boolean;
   onMenuToggle: () => void;
   onOpen: () => void;
@@ -1016,14 +1074,16 @@ function SpecRunSidebarRow({
     ? (run.source_inputs.search_places as string[]).map((place) => place.split(",")[0]) : [];
   const when = new Date(run.created_at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
   const name = run.name || "Search";
-  const detail = [places.slice(0, 2).join(", ") + (places.length > 2 ? ` +${places.length - 2}` : ""), when]
-    .filter(Boolean).join(" · ");
+  const where = places.slice(0, 2).join(", ") + (places.length > 2 ? ` +${places.length - 2}` : "");
+  // Inside a folder the folder already names the audiences, so the row names where and when.
+  const title = inFolder ? where || when : name;
+  const detail = inFolder ? (where ? when : label) : [where, when].filter(Boolean).join(" · ");
   return <div className="audience-list-row spec-run-row">
     <button className={`audience-list-main ${selected ? "active" : ""}`} aria-label={`${name}, ${label}, ${matched} matched`}
       title={`${name}\n${label} · ${matched} matched`} type="button" onClick={onOpen}>
       {state === "running" ? <LoaderCircle className="lead-workspace-icon sl-spin-icon" size={15} />
         : <span className={`spec-run-dot is-${tone}`} aria-hidden="true" />}
-      <span className="audience-list-copy"><strong>{name}</strong><small>{detail}</small></span>
+      <span className="audience-list-copy"><strong>{title}</strong><small>{detail}</small></span>
       <em className="spec-run-count" aria-hidden="true">{matched}</em>
     </button>
     <div className="audience-row-actions">
