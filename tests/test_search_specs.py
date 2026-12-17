@@ -19,7 +19,7 @@ from products.schemas import BasicProductCreate
 from products.service import ProductService
 from search_specs.assistant import (
     AIBuyerType, AIRefine, AISignal, AISuggestions, apply_refine, generate_refine, generate_suggestions,
-    validate_suggestions,
+    refresh_audience_keywords, validate_suggestions,
 )
 from search_specs.check import check_spec, resolve_place, search_terms
 from search_specs.schemas import BuyerSuggestions, BuyerType, SearchSpec, SearchSpecRun, SearchSpecSave, SpecAudience, SpecSignal
@@ -128,6 +128,24 @@ def test_seed_selects_the_most_findable_buyer_type():
     spec = seed_from_suggestions(SearchSpec(), suggestions)
     assert [(audience.label, audience.selected) for audience in spec.audiences] == [
         ("Trainers", False), ("Nobody", False), ("Contractors", True),
+    ]
+
+
+def test_suggest_again_replaces_only_old_long_keyword_lists():
+    spec = SearchSpec(audiences=[
+        SpecAudience(id="a", label="Skilled trades", keywords="construction contractors plumbing electrical HVAC"),
+        SpecAudience(id="b", label="Cleaners", keywords="office cleaning commercial janitorial building services"),
+        SpecAudience(id="c", label="Roofers", keywords="roofer, roofing contractor"),
+    ])
+    suggestions = BuyerSuggestions(buyer_types=[
+        BuyerType(label="Skilled Trades", keywords="plumber, electrician", channel="local"),
+        BuyerType(label="Roofers", keywords="roofing company", channel="local"),
+    ])
+    refreshed = refresh_audience_keywords(spec, suggestions)
+    assert [audience.keywords for audience in refreshed.audiences] == [
+        "plumber, electrician",  # old format, same label: replaced
+        "office cleaning commercial janitorial building services",  # no matching suggestion: kept
+        "roofer, roofing contractor",  # already separate terms: the user's words are kept
     ]
 
 

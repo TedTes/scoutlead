@@ -171,7 +171,31 @@ def generate_suggestions(session: Session, ai: AIControl, job, registry: SourceP
     if row.version == 0:
         row.spec = seed_from_suggestions(SearchSpec.model_validate(row.spec), suggestions).model_dump(mode="json")
         row.version = 1
+    else:
+        spec = SearchSpec.model_validate(row.spec)
+        refreshed = refresh_audience_keywords(spec, suggestions)
+        if refreshed != spec:
+            row.spec = refreshed.model_dump(mode="json")
+            row.version += 1
     session.commit()
+
+
+def is_long_keyword_list(keywords: str) -> bool:
+    """The old format: one long run of words instead of separate search terms."""
+    terms = search_terms(keywords)
+    return len(terms) == 1 and len(terms[0].split()) > 4
+
+
+def refresh_audience_keywords(spec: SearchSpec, suggestions: BuyerSuggestions) -> SearchSpec:
+    """Give audiences still on an old long word list the new suggestion's terms, matched by label."""
+    by_label = {buyer.label.casefold(): buyer.keywords for buyer in suggestions.buyer_types}
+    audiences = [
+        audience.model_copy(update={"keywords": by_label[audience.label.casefold()]})
+        if is_long_keyword_list(audience.keywords) and audience.label.casefold() in by_label
+        else audience
+        for audience in spec.audiences
+    ]
+    return spec.model_copy(update={"audiences": audiences})
 
 
 REFINE_SYSTEM = (

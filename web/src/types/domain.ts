@@ -1885,4 +1885,5 @@ export type SearchSpecView = {
   refine_error: string | null;
   runs: SpecRun[];
   source_notices?: string[];
+  paused_sources?: string[];
 };

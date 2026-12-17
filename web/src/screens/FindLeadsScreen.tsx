@@ -34,6 +34,11 @@ function IssueList({ issues }: { issues: SpecIssue[] }) {
     <li key={`${issue.code}-${issue.target_id ?? ""}`}>{issue.message}</li>)}</ul>;
 }
 
+function longKeywordList(keywords: string) {
+  const terms = keywords.split(/[,;\n]/).map((term) => term.trim()).filter(Boolean);
+  return terms.length === 1 && terms[0].split(/\s+/).length > 4;
+}
+
 function shortPlace(geography?: string | null) {
   const parts = (geography ?? "").split(",").map((part) => part.trim()).filter(Boolean);
   const street = /^\d/.test(parts[0] ?? "") ? parts.slice(1) : parts;
@@ -197,7 +202,10 @@ export function FindLeadsScreen({ onOpenLeads }: { onOpenLeads?: () => void }) {
   const updateSignal = (id: string, change: Partial<SpecSignal>) => update({
     signals: spec.signals.map((item) => item.id === id ? { ...item, ...change } : item),
   });
-  const sourceLabels = [...new Set(check.searches.map(({ source_label }) => source_label))];
+  const paused = new Set(view.paused_sources ?? []);
+  const activeSearches = check.searches.filter(({ source_id }) => !paused.has(source_id));
+  const sourceLabels = [...new Set(activeSearches.map(({ source_label }) => source_label))];
+  const canRun = check.runnable && activeSearches.length > 0;
 
   return <section className="find-leads" aria-label="Find leads">
     <header className="find-leads-header">
@@ -269,6 +277,8 @@ export function FindLeadsScreen({ onOpenLeads }: { onOpenLeads?: () => void }) {
             onClick={() => update({ audiences: spec.audiences.filter(({ id }) => id !== audience.id) })}>
             <X size={14} />
           </button>
+          {longKeywordList(audience.keywords) ? <p className="find-leads-hint">One long list of words finds poor
+            matches. Separate business types with commas, e.g. “plumber, electrician”.</p> : null}
           <IssueList issues={issuesFor(check.issues, "audiences", audience.id)} />
         </li>)}
       </ul>
@@ -373,7 +383,8 @@ export function FindLeadsScreen({ onOpenLeads }: { onOpenLeads?: () => void }) {
             }} />
           leads
         </label>
-        {check.runnable ? <p className="find-leads-muted">{check.searches.length} {check.searches.length === 1 ? "search" : "searches"} via {sourceLabels.join(", ")}</p>
+        {canRun ? <p className="find-leads-muted">{activeSearches.length} {activeSearches.length === 1 ? "search" : "searches"} via {sourceLabels.join(", ")}</p>
+          : check.runnable ? <p className="find-leads-muted">No connected source can run this search right now.</p>
           : <p className="find-leads-muted">Complete the items marked above to run this search.</p>}
         <IssueList issues={[...issuesFor(check.issues, "limit"), ...issuesFor(check.issues, "sources")]} />
         {view.source_notices?.length ? <ul className="find-leads-issues">
@@ -384,7 +395,7 @@ export function FindLeadsScreen({ onOpenLeads }: { onOpenLeads?: () => void }) {
         void territoryApi.pauseDiscoveryRun(latestRun.id).then(load, () => setError("Couldn’t stop the search."))
           .finally(() => setStopping(false));
       }}>{stopping ? "Stopping…" : "Stop search"}</button>
-        : <button type="button" className="runbtn" disabled={!check.runnable || busy || running}
+        : <button type="button" className="runbtn" disabled={!canRun || busy || running}
           onClick={() => void run()}>{running ? "Starting…" : "Run search"}</button>}
     </footer>
 

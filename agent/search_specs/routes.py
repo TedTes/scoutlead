@@ -23,18 +23,19 @@ def _load(product_id: str, session, services: AppServices, auth):
 
 def _with_notices(view: SearchSpecRead, services: AppServices) -> SearchSpecRead:
     """Say up front when a planned source can't run today, instead of a run that quietly skips it."""
-    notices = []
+    notices, paused = [], []
     if any(search.source_id == GOOGLE_PLACES_PROVIDER_ID for search in view.check.searches):
         try:
             today, month = services.google_places_budget.remaining()
         except SQLAlchemyError:  # The notice is advisory; never fail the page over it.
             today, month = 1, 1
         if not today:
+            paused.append(GOOGLE_PLACES_PROVIDER_ID)
             notices.append(
-                "Google Places has used its request allowance for "
-                f"{'this month' if not month else 'today'}, so this search will only use the other sources."
+                "Google Places has used this month’s request allowance and resumes next month."
+                if not month else "Google Places has used today’s request allowance and resumes tomorrow."
             )
-    return view.model_copy(update={"source_notices": notices})
+    return view.model_copy(update={"source_notices": notices, "paused_sources": paused})
 
 
 @router.get("/{product_id}/search-spec", response_model=SearchSpecRead)

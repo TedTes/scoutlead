@@ -133,6 +133,7 @@ class SearchSpecRead(BaseModel):
     refine_error: str | None = None
     runs: list[SpecRunRead] = Field(default_factory=list)
     source_notices: list[str] = Field(default_factory=list)
+    paused_sources: list[str] = Field(default_factory=list)
 
 
 class SearchSpecSave(SpecModel):

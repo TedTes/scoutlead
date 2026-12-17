@@ -20715,6 +20715,13 @@ button:disabled { cursor: not-allowed; opacity: .5; }
   opacity: 0.6;
 }
 
+.find-leads-hint {
+  color: var(--amber);
+  font-size: 12px;
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
 .find-leads-audiences .find-leads-issues,
 .find-leads-signals .find-leads-issues {
   grid-column: 1 / -1;
