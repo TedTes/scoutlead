@@ -400,13 +400,14 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
       }}>
         <label htmlFor="find-leads-refine-input" className="sr-only">Describe a change to the search</label>
         <textarea id="find-leads-refine-input" rows={1} value={refineText} disabled={view.refine_pending}
-          placeholder="Describe a change, e.g. add Ottawa, only businesses without a website"
+          placeholder="Describe a change, e.g. add Ottawa"
           onChange={(event) => setRefineText(event.target.value)}
           onInput={(event) => {
             // One line until the request needs more, then grow with it.
             const box = event.currentTarget;
             box.style.height = "auto";
             box.style.height = `${Math.min(box.scrollHeight, 140)}px`;
+            box.style.overflowY = box.scrollHeight > 140 ? "auto" : "hidden";
           }}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); if (typing) void refine(); }

@@ -21964,3 +21964,24 @@ details.find-leads-notes ul {
   margin: 0;
   padding: 8px 12px;
 }
+
+/* The Find leads title keeps to the top bar's own left edge, not the centered form. */
+.desktop-find-leads-context {
+  margin-left: 0;
+  margin-right: auto;
+  min-width: 0;
+}
+
+.find-leads .find-leads-composer-bar textarea {
+  overflow-y: hidden;
+}
+
+.find-leads .find-leads-composer-bar textarea::placeholder {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.desktop-find-leads-context {
+  flex: 1 1 auto;
+}
