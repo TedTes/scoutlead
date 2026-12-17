@@ -65,6 +65,7 @@ export function FindLeadsScreen({ onOpenLeads, runId: pickedRunId }: { onOpenLea
   const [stopping, setStopping] = useState(false);
   const runRequest = useRef<string>();
   const runCard = useRef<HTMLElement>(null);
+  const topRef = useRef<HTMLElement>(null);
   const [shownRunId, setShownRunId] = useState(pickedRunId);
   const [restoring, setRestoring] = useState(false);
   const productId = selectedProductId;
@@ -130,7 +131,8 @@ export function FindLeadsScreen({ onOpenLeads, runId: pickedRunId }: { onOpenLea
     setError("");
     try {
       setView(await territoryApi.restoreSearchSpec(productId, view.version, shownRun.id));
-      window.scrollTo({ top: 0, behavior: "smooth" });
+      // The app scrolls an inner panel, not the window: bring the edited search back into view.
+      topRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Couldn’t load these settings.");
     } finally {
@@ -237,7 +239,7 @@ export function FindLeadsScreen({ onOpenLeads, runId: pickedRunId }: { onOpenLea
   const sourceLabels = [...new Set(activeSearches.map(({ source_label }) => source_label))];
   const canRun = check.runnable && activeSearches.length > 0;
 
-  return <section className="find-leads" aria-label="Find leads">
+  return <section className="find-leads" aria-label="Find leads" ref={topRef}>
     <header className="find-leads-header">
       <div>
         <h1>Find leads{selectedProduct ? ` for ${selectedProduct.product_name}` : ""}</h1>

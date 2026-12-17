@@ -20599,6 +20599,7 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .find-leads-signals {
   display: grid;
   gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
   list-style: none;
   margin: 0;
   padding: 0;
@@ -21069,3 +21070,4 @@ button:disabled { cursor: not-allowed; opacity: .5; }
   width: auto;
 }
 .lead-workspace-list .sidebar-pager button:disabled { opacity: .35; }
+.find-leads-buyers li > .find-leads-muted { flex: 0 0 auto; white-space: nowrap; }
