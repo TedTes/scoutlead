@@ -9,7 +9,6 @@ import {
   List,
   LoaderCircle,
   Menu,
-  MessageSquare,
   MoreVertical,
   Pencil,
   PlayCircle,
@@ -42,7 +41,6 @@ import { AppDataProvider, useAppData } from "../state/app-data";
 import type {
   AudienceFolder,
   Product,
-  SearchChatSummary,
   Territory,
   WorkspaceLeadCounts,
 } from "../types/domain";
@@ -134,8 +132,6 @@ function AppShell({
   const [savedPromptRunId, setSavedPromptRunId] = useState<string>();
   const [savedSearchChatId, setSavedSearchChatId] = useState<string>();
   const [searchViewKey, setSearchViewKey] = useState(0);
-  const [searchChatRevision, setSearchChatRevision] = useState(0);
-  const [searchChatHistory, setSearchChatHistory] = useState<{ productId: string; chats: SearchChatSummary[] }>();
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [audienceMenuId, setAudienceMenuId] = useState("");
   const [folderMenuId, setFolderMenuId] = useState("");
@@ -188,7 +184,6 @@ function AppShell({
   const productProfiles = territories.filter((profile) => profile.product_id === selectedProductId);
   const savedPromptSearches = productDiscoveryRuns.filter((run) =>
     run.source_inputs?.buyer_search_prompt && !run.source_inputs.search_chat_id);
-  const searchChats = searchChatHistory?.productId === selectedProductId ? searchChatHistory.chats : [];
   const selectedRun = productDiscoveryRuns.find((run) => run.id === selectedDiscoveryRunId);
   const selectedRunExists = Boolean(
     selectedProfileId && selectedRun?.territory_id === selectedProfileId,
@@ -432,16 +427,6 @@ function AppShell({
   }, [visitStorageKey]);
 
   useEffect(() => {
-    if (!selectedProductId) return;
-    let active = true;
-    void territoryApi.getSearchChats(selectedProductId).then(
-      (chats) => { if (active) setSearchChatHistory({ productId: selectedProductId, chats }); },
-      () => {},
-    );
-    return () => { active = false; };
-  }, [searchChatRevision, selectedProductId, territoryApi]);
-
-  useEffect(() => {
     if (loading || !selectedProductId || !previousVisit || visitHandled.current || accountSettingsOpen || isTraceRoute) return;
     let active = true;
     void territoryApi.getWorkspaceLeads({
@@ -616,17 +601,6 @@ function AppShell({
                 <button className="audience-new-folder" aria-label="New folder" title="New folder" type="button" onClick={() => setEditFolder("new")}><Plus size={15} /></button>
               </div>
               <div className="lead-workspace-list">
-                {searchChats.map((chat) => {
-                  const active = activeScreen === "overview" && savedSearchChatId === chat.id;
-                  return <div className="audience-list-row" key={chat.id}>
-                    <button className={active ? "audience-list-main active" : "audience-list-main"} type="button"
-                      title={chat.title} aria-current={active ? "page" : undefined}
-                      onClick={() => startNewAudience("", undefined, chat.id)}>
-                      <MessageSquare className="lead-workspace-icon" size={15} />
-                      <span className="audience-list-copy"><strong>{chat.title}</strong></span>
-                    </button>
-                  </div>;
-                })}
                 <>
                     {audienceFolders.map((folder) => {
                       const profiles = productProfiles.filter((profile) => profile.folder_id === folder.id);
@@ -672,7 +646,7 @@ function AppShell({
                     </button>
                   </div>
                 ))}
-                {!productProfiles.length && !savedPromptSearches.length && !searchChats.length ? (
+                {!productProfiles.length && !savedPromptSearches.length ? (
                   <p className="lead-workspace-empty">Create a lead search to start receiving leads.</p>
                 ) : null}
               </div>
@@ -758,7 +732,6 @@ function AppShell({
                 savedRunId: savedPromptRunId,
                 savedChatId: savedSearchChatId,
                 searchViewKey,
-                onSearchChatChange: () => setSearchChatRevision((value) => value + 1),
                 overviewProductId: leadProductId || undefined,
                 onOpenLeads: () => openWorkflowView("inbox"),
                 onOpenAudience: (audienceId, productId) => {
