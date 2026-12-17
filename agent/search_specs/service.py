@@ -15,9 +15,9 @@ from business_index.repository import BusinessIndexRepository
 from business_index.schemas import OpportunityType, SearchContract
 from campaigns.repository import CampaignRepository
 from campaigns.schemas import CampaignCreate, CampaignStatus
-from db.models import CampaignModel, ProductModel, ProductSearchSpecModel
+from db.models import CampaignModel, ProductModel, ProductSearchSpecModel, QueueJobModel
 from job_queue.repository import QueueRepository
-from job_queue.schemas import JobType
+from job_queue.schemas import JobStatus, JobType
 from products.discovery_policy import validate_google_places_query
 from products.schemas import ProductRead
 from search_specs.check import COUNTRY_NAMES, check_spec, place_query_label, signal_predicate
@@ -67,12 +67,21 @@ def get_spec_row(session: Session, product: ProductModel, *, lock: bool = False)
     return row
 
 
+SUGGESTIONS_FAILED = "ScoutLead couldn't suggest buyers for this product. Try again."
+REFINE_FAILED = "ScoutLead couldn't apply that change. Edit the search directly or try again."
+FINISHED_JOB_STATUSES = {JobStatus.COMPLETED.value, JobStatus.FAILED.value, JobStatus.DEAD_LETTER.value}
+
+
 def ensure_suggestions(session: Session, product: ProductModel, row: ProductSearchSpecModel, *, force: bool = False) -> None:
-    """Queue buyer suggestions when there are none for the product's current details."""
+    """Queue buyer suggestions when there are none for the product's current details.
+
+    A failure is only retried when the user asks (force), so a persistent error
+    can't turn every page load into another AI call.
+    """
     fingerprint = inputs_fingerprint(product)
-    if not force and row.suggestions_status in {"pending", "ready"} and row.suggestions_fingerprint == fingerprint:
-        return
     if row.suggestions_status == "pending" and row.suggestions_fingerprint == fingerprint:
+        return
+    if not force and row.suggestions_fingerprint == fingerprint and row.suggestions_status in {"ready", "failed"}:
         return
     job = QueueRepository(session).enqueue(
         JobType.PRODUCT_SEARCH_SUGGEST, {"product_id": product.id, "input_fingerprint": fingerprint},
@@ -84,10 +93,33 @@ def ensure_suggestions(session: Session, product: ProductModel, row: ProductSear
     row.suggestions_fingerprint = fingerprint
 
 
+def _finished_job(session: Session, job_id: str | None) -> tuple[bool, str | None]:
+    """Whether a job the spec is waiting on can no longer report back, and its public error."""
+    job = session.get(QueueJobModel, job_id) if job_id else None
+    if job is None:
+        return True, None
+    return job.status in FINISHED_JOB_STATUSES, (job.payload or {}).get("public_error")
+
+
+def recover_stuck_jobs(session: Session, row: ProductSearchSpecModel) -> None:
+    """Stop waiting on AI jobs that ended without updating the spec (e.g. an older worker failed them)."""
+    if row.suggestions_status == "pending":
+        finished, error = _finished_job(session, row.suggestions_job_id)
+        if finished:
+            row.suggestions_status = "failed"
+            row.suggestions_error = error or SUGGESTIONS_FAILED
+    if row.refine_status == "pending":
+        finished, error = _finished_job(session, row.refine_job_id)
+        if finished:
+            row.refine_status = "failed"
+            row.refine_reply = error or REFINE_FAILED
+
+
 def read_spec(
     session: Session, product: ProductModel, registry: SourceProviderRegistry, *, start_suggestions: bool = True,
 ) -> SearchSpecRead:
     row = get_spec_row(session, product)
+    recover_stuck_jobs(session, row)
     if start_suggestions and not product.archived_at:
         ensure_suggestions(session, product, row)
     session.commit()
@@ -113,6 +145,7 @@ def save_spec(
     row = get_spec_row(session, product, lock=True)
     if row.version != request.base_version:
         raise ConflictError("This search changed in another window. Reload it before saving.")
+    recover_stuck_jobs(session, row)
     if row.refine_status == "pending":
         raise ConflictError("Wait for ScoutLead to finish the requested change.")
     row.spec = _normalized(request.spec).model_dump(mode="json")
@@ -140,6 +173,7 @@ def request_suggestions(session: Session, product: ProductModel, registry: Sourc
     if product.archived_at:
         raise ValidationError("Archived products cannot suggest buyers.")
     row = get_spec_row(session, product, lock=True)
+    recover_stuck_jobs(session, row)
     if row.suggestions_status != "pending":
         ensure_suggestions(session, product, row, force=True)
     session.commit()
@@ -153,6 +187,7 @@ def request_refine(
     if product.archived_at:
         raise ValidationError("Archived products cannot change their search.")
     row = get_spec_row(session, product, lock=True)
+    recover_stuck_jobs(session, row)
     if row.version != base_version:
         raise ConflictError("This search changed in another window. Reload it first.")
     if row.refine_status == "pending":

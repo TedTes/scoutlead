@@ -21,7 +21,7 @@ from search_specs.check import CHANNEL_CAPABILITY, channel_sources, resolve_plac
 from search_specs.schemas import (
     BuyerSuggestions, BuyerType, MissingSource, SearchSpec, SpecAudience, SpecSignal,
 )
-from search_specs.service import clean_keywords, inputs_fingerprint, product_inputs, seed_from_suggestions, stable_id
+from search_specs.service import REFINE_FAILED, SUGGESTIONS_FAILED, clean_keywords, inputs_fingerprint, product_inputs, seed_from_suggestions, stable_id
 from source_providers.registry import SourceProviderRegistry
 
 
@@ -283,8 +283,8 @@ def mark_assistant_failed(session: Session, job_type: str, payload: dict, job_id
         return
     if job_type == JobType.PRODUCT_SEARCH_SUGGEST.value and row.suggestions_job_id == job_id:
         row.suggestions_status = "failed"
-        row.suggestions_error = message or "ScoutLead couldn't suggest buyers for this product. Try again."
+        row.suggestions_error = message or SUGGESTIONS_FAILED
     elif job_type == JobType.PRODUCT_SEARCH_REFINE.value and row.refine_job_id == job_id:
         row.refine_status = "failed"
-        row.refine_reply = message or "ScoutLead couldn't apply that change. Edit the search directly or try again."
+        row.refine_reply = message or REFINE_FAILED
     session.commit()

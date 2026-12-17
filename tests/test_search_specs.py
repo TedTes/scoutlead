@@ -307,3 +307,47 @@ def test_run_requires_a_runnable_spec_and_keeps_choices(engine):
         start_spec_search(session, product, SearchSpecRun(base_version=2, request_id="request-0002"), reg)
         with pytest.raises(ValidationError, match="already running"):
             start_spec_search(session, product, SearchSpecRun(base_version=2, request_id="request-0003"), reg)
+
+
+def test_spec_stops_waiting_on_a_dead_ai_job_and_retries_only_when_asked(engine):
+    """An older worker failing the job must not leave the screen waiting forever."""
+    from job_queue.schemas import JobStatus
+    from search_specs.service import request_suggestions
+
+    reg = registry()
+    with Session(engine, expire_on_commit=False) as session:
+        product = _product(session)
+        assert read_spec(session, product, reg).suggestions_status == "pending"
+        job = session.scalar(select(QueueJobModel).where(QueueJobModel.type == JobType.PRODUCT_SEARCH_SUGGEST.value))
+        job.status = JobStatus.DEAD_LETTER.value
+        job.last_error = "unknown job type: product.search_suggest"
+        session.commit()
+
+        view = read_spec(session, product, reg)
+        assert view.suggestions_status == "failed"
+        assert view.suggestions_error == "ScoutLead couldn't suggest buyers for this product. Try again."
+        # Loading again doesn't queue another AI call by itself.
+        read_spec(session, product, reg)
+        jobs = select(QueueJobModel).where(QueueJobModel.type == JobType.PRODUCT_SEARCH_SUGGEST.value)
+        assert len(session.scalars(jobs).all()) == 1
+        # "Suggest again" does.
+        assert request_suggestions(session, product, reg).suggestions_status == "pending"
+        assert len(session.scalars(jobs).all()) == 2
+
+
+def test_refine_stops_waiting_on_a_dead_job(engine):
+    from job_queue.schemas import JobStatus
+
+    reg = registry()
+    with Session(engine, expire_on_commit=False) as session:
+        product = _product(session)
+        read_spec(session, product, reg)
+        view = request_refine(session, product, 0, "Search Toronto", reg)
+        assert view.refine_pending
+        job = session.scalar(select(QueueJobModel).where(QueueJobModel.type == JobType.PRODUCT_SEARCH_REFINE.value))
+        job.status = JobStatus.FAILED.value
+        session.commit()
+        view = read_spec(session, product, reg, start_suggestions=False)
+        assert not view.refine_pending and view.refine_error
+        # The user can edit again straight away.
+        save_spec(session, product, SearchSpecSave(base_version=0, spec=SearchSpec(country_code="CA")), reg)
