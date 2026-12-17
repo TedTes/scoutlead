@@ -782,13 +782,12 @@ function AppShell({
                   <strong>Overview</strong>
                 </div>
               ) : (
-                <nav aria-label="Search context" className="results-breadcrumb desktop-audience-context">
-                  {newAudienceFolderId || selectedProfileId ? <>
-                    <span>Saved searches</span>
-                    <span aria-hidden="true">/</span>
-                    <strong>New search</strong>
-                  </> : <strong>Find leads</strong>}
-                </nav>
+                // Find leads titles itself; only the older saved-search form needs a trail.
+                newAudienceFolderId || selectedProfileId ? <nav aria-label="Search context" className="results-breadcrumb desktop-audience-context">
+                  <span>Saved searches</span>
+                  <span aria-hidden="true">/</span>
+                  <strong>New search</strong>
+                </nav> : null
               )
             ) : null}
             {headerAction}

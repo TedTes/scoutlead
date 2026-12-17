@@ -142,6 +142,7 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
     try {
       setView(await territoryApi.refineSearchSpec(productId, view.version, message));
       setRefineText("");
+      document.getElementById("find-leads-refine-input")?.style.removeProperty("height");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Couldn’t send that request.");
     }
@@ -173,8 +174,10 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
   return <section className="find-leads" aria-label="Find leads">
     <header className="find-leads-header">
       <div>
-        <h1>Find leads{selectedProduct ? ` for ${selectedProduct.product_name}` : ""}</h1>
-        {suggestions?.summary ? <p>{suggestions.summary}</p> : null}
+        <h1>Find leads</h1>
+        {selectedProduct || suggestions?.summary ? <p>{[
+          selectedProduct ? `For ${selectedProduct.product_name}` : "", suggestions?.summary ?? "",
+        ].filter(Boolean).join(" · ")}</p> : null}
       </div>
       <button type="button" className="secondary" disabled={view.suggestions_status === "pending"}
         onClick={() => void territoryApi.refreshSearchSuggestions(productId).then(setView, () =>
@@ -182,24 +185,6 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
         <RefreshCw size={14} /> Suggest again
       </button>
     </header>
-
-    <form className="find-leads-refine" onSubmit={(event) => { event.preventDefault(); void refine(); }}>
-      <label htmlFor="find-leads-refine-input" className="sr-only">Ask ScoutLead to change the search</label>
-      <div>
-        <textarea id="find-leads-refine-input" rows={1} value={refineText} disabled={view.refine_pending}
-          placeholder="Describe a change, e.g. add Ottawa, only businesses without a website"
-          onChange={(event) => setRefineText(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void refine(); }
-          }} />
-        <button type="submit" className="runbtn" aria-label="Send" disabled={view.refine_pending || !refineText.trim()}>
-          {view.refine_pending ? <LoaderCircle size={16} className="sl-spin" /> : <ArrowUp size={16} />}
-        </button>
-      </div>
-      {view.refine_pending ? <p role="status" className="find-leads-muted">Updating the search…</p>
-        : view.refine_reply ? <p role="status" className={view.refine_error ? "audience-row-error" : "find-leads-reply"}>
-          {view.refine_reply}</p> : null}
-    </form>
 
     {view.suggestions_status === "pending" ? <p role="status" className="find-leads-wait">
       <LoaderCircle size={16} className="sl-spin" /> Working out who buys this product…</p> : null}
@@ -334,7 +319,7 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
             </select>
             <IssueList issues={issuesFor(check.issues, "signals", signal.id)} />
           </li>)}</ul>
-          : <p className="find-leads-muted">No filters. Describe one above, e.g. “only businesses without a website”.</p>}
+          : <p className="find-leads-muted">No filters. Describe one in the box below, e.g. “only businesses without a website”.</p>}
         {notes.length ? <details className="find-leads-notes">
           <summary>{notes.length === 1 ? "1 note" : `${notes.length} notes`} for review</summary>
           <p className="find-leads-muted">The connected sources can’t check these, so they don’t filter the search.</p>
@@ -351,6 +336,30 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
     </section>
 
     {error ? <p role="alert" className="audience-row-error">{error}</p> : null}
+
+    <form className="find-leads-refine" onSubmit={(event) => { event.preventDefault(); void refine(); }}>
+      <label htmlFor="find-leads-refine-input" className="sr-only">Ask ScoutLead to change the search</label>
+      <div>
+        <textarea id="find-leads-refine-input" rows={1} value={refineText} disabled={view.refine_pending}
+          placeholder="Describe a change, e.g. add Ottawa, only businesses without a website"
+          onChange={(event) => setRefineText(event.target.value)}
+          onInput={(event) => {
+            // One line until the request needs more, then grow with it.
+            const box = event.currentTarget;
+            box.style.height = "auto";
+            box.style.height = `${Math.min(box.scrollHeight, 160)}px`;
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void refine(); }
+          }} />
+        <button type="submit" className="runbtn" aria-label="Send" disabled={view.refine_pending || !refineText.trim()}>
+          {view.refine_pending ? <LoaderCircle size={16} className="sl-spin" /> : <ArrowUp size={16} />}
+        </button>
+      </div>
+      {view.refine_pending ? <p role="status" className="find-leads-muted">Updating the search…</p>
+        : view.refine_reply ? <p role="status" className={view.refine_error ? "audience-row-error" : "find-leads-reply"}>
+          {view.refine_reply}</p> : null}
+    </form>
 
     <footer className="find-leads-run">
       <div>
