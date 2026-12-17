@@ -21300,3 +21300,39 @@ details.find-leads-notes > ul {
 .find-leads-place-picker input {
   width: 100%;
 }
+
+/* Find leads: the page title lives in the top bar */
+.desktop-find-leads-context {
+  display: grid;
+  gap: 2px;
+  margin-left: max(0px, calc((100% - 900px) / 2 + 20px));
+  margin-right: auto;
+  min-width: 0;
+}
+
+.desktop-find-leads-context strong {
+  color: var(--text);
+  font-size: 15px;
+  line-height: 1.2;
+}
+
+.desktop-find-leads-context span {
+  color: var(--muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.find-leads-header > p {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+  margin: 0;
+  padding-top: 6px;
+}
+
+.find-leads-header > button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}

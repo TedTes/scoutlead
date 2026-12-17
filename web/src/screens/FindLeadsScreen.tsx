@@ -173,12 +173,8 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
 
   return <section className="find-leads" aria-label="Find leads">
     <header className="find-leads-header">
-      <div>
-        <h1>Find leads</h1>
-        {selectedProduct || suggestions?.summary ? <p>{[
-          selectedProduct ? `For ${selectedProduct.product_name}` : "", suggestions?.summary ?? "",
-        ].filter(Boolean).join(" · ")}</p> : null}
-      </div>
+      {/* The top bar titles the page; the body opens with who buys the product. */}
+      <p>{suggestions?.summary || (selectedProduct ? `Choose who to look for and where.` : "")}</p>
       <button type="button" className="secondary" disabled={view.suggestions_status === "pending"}
         onClick={() => void territoryApi.refreshSearchSuggestions(productId).then(setView, () =>
           setError("Couldn’t refresh the suggestions."))}>

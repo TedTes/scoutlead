@@ -186,6 +186,7 @@ function AppShell({
     updateProfile,
   } = useAppData();
   const activeProducts = products.filter((product) => !product.archived_at);
+  const selectedProductName = activeProducts.find((product) => product.id === selectedProductId)?.product_name;
   const isTraceRoute =
     routePath === "/trace" ||
     routePath === "/debug/trace" ||
@@ -782,12 +783,14 @@ function AppShell({
                   <strong>Overview</strong>
                 </div>
               ) : (
-                // Find leads titles itself; only the older saved-search form needs a trail.
                 newAudienceFolderId || selectedProfileId ? <nav aria-label="Search context" className="results-breadcrumb desktop-audience-context">
                   <span>Saved searches</span>
                   <span aria-hidden="true">/</span>
                   <strong>New search</strong>
-                </nav> : null
+                </nav> : <div className="desktop-find-leads-context">
+                  <strong>Find leads</strong>
+                  {selectedProductName ? <span>For {selectedProductName}</span> : null}
+                </div>
               )
             ) : null}
             {headerAction}
