@@ -141,6 +141,7 @@ export type PreparedProductSearch = {
   google_requests_today?: number | null;
   google_requests_month?: number | null;
   provider_costs?: string[];
+  suggested_sources?: Array<{ label: string; evidence: string }>;
   unavailable_filters?: string[];
   unavailable_requirements?: Array<{ id: string; label: string; evidence_needed: string; excluded: boolean }>;
   can_run_with_scope_changes?: boolean;
@@ -158,6 +159,7 @@ export type PreparedProductRun = Pick<DiscoveryRun, "id" | "status"> & {
   scope?: SearchScopeSelection | null;
   progress?: { stage?: string; found?: number; checked?: number; matched?: number; already_seen?: number; unverified?: number };
   resume_at?: string | null;
+  source_failures?: number;
   refinement?: string | null;
 };
 

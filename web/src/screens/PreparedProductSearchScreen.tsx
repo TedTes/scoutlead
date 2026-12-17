@@ -33,6 +33,7 @@ export function PreparedProductSearchScreen({
   const [requirementInput, setRequirementInput] = useState<{ version: string | null; released: string[] }>();
   const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const [error, setError] = useState("");
   const [results, setResults] = useState<DiscoveryResult[]>([]);
   const [reviewing, setReviewing] = useState("");
@@ -350,6 +351,12 @@ export function PreparedProductSearchScreen({
           {!collectingDetails && plan?.status === "blocked" && !plan.can_run_with_scope_changes ? (
             <p className="audience-row-status" role="status">The connected sources can’t run this search.</p>
           ) : null}
+          {plan?.suggested_sources?.length ? <details className="audience-plan-options">
+            <summary>Suggested data sources</summary>
+            <ul>{plan.suggested_sources.map(({ label, evidence }) => (
+              <li key={`${label}-${evidence}`}><strong>{label}</strong> · {evidence}</li>
+            ))}</ul>
+          </details> : null}
           {ready && !hasAudienceSource ? <p className="audience-row-status">
             Choose an audience with a connected source to run this search.
           </p> : null}
@@ -400,6 +407,8 @@ export function PreparedProductSearchScreen({
             {plan.provider_costs?.map((cost) => <span key={cost}>{cost}</span>)}
           </> : null}
           {runStatus === "failed" ? <span>The search couldn’t finish. You can try again.</span> : null}
+          {runStatus === "paused" ? <span>Search stopped.</span> : null}
+          {Boolean(plan?.latest_run?.source_failures) ? <span>Some sources couldn’t complete this search.</span> : null}
         </div>
         <div className="audience-footer-submit"><div>
           {collectingDetails ? <button type="button" className="runbtn audience-create-button"
@@ -413,7 +422,13 @@ export function PreparedProductSearchScreen({
             }}>
             Update search scope <ArrowRight size={15} />
           </button> : null}
-          {ready ? <>
+          {running && runId ? <button type="button" className="secondary" disabled={stopping} onClick={() => {
+            setStopping(true);
+            void territoryApi.pauseDiscoveryRun(runId)
+              .then(() => setReload((current) => current + 1))
+              .catch(() => setError("Couldn’t stop the search. Try again."))
+              .finally(() => setStopping(false));
+          }}>{stopping ? "Stopping…" : "Stop search"}</button> : ready ? <>
             {scope ? <button type="button" className="secondary" disabled={!validScope || savingDefault || running || defaultSaved}
               onClick={() => void saveDefaultScope()}>{defaultSaved ? "Default saved" : "Save as product default"}</button> : null}
             {!scope && (plan?.audience_options?.length ?? 0) > 0 && numberOfLeads > 5 ? (
@@ -452,8 +467,12 @@ export function PreparedProductSearchScreen({
                 const supported = lead.buyer_match?.filter(({ status }) => status === "verified") ?? [];
                 return <li key={lead.id}>
                   <div><strong>{lead.company_name}</strong>
-                    <p>{supported.map(({ label }) => label).slice(0, 2).join(" · ") ||
-                      lead.geography || lead.source.replace(/_/g, " ")}</p>
+                    <p>{supported.length ? supported.slice(0, 2).map(({ label, source_url }, index) => {
+                      const href = source_url && /^https?:\/\//i.test(source_url) ? source_url : null;
+                      return <span key={`${label}-${index}`}>{index > 0 ? " · " : ""}
+                        {href ? <a href={href} target="_blank" rel="noreferrer">{label}</a> : label}
+                      </span>;
+                    }) : lead.geography || lead.source.replace(/_/g, " ")}</p>
                   </div>
                   <div className="audience-trade-chips">
                     {lead.review_status === "not_fit" ? (
