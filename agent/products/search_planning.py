@@ -220,6 +220,11 @@ SOURCE_PLANNING_INSTRUCTIONS = (
     "dataset-specific signal. Use only its listed filter keys and give values as strings, with ISO dates. "
     "For structured datasets the query describes the plan. Put actual structured conditions in filters. "
     "Use terms only for words that should appear in the dataset's searchable fields. "
+    "Put the industry or business type in category or scope_audiences, and the market in geography and "
+    "country_code. Include these in the discovery queries as appropriate. The criteria array is for "
+    "additional checks on discovered businesses. For example, for 'find plumbers in Toronto', set the "
+    "category to plumbing and geography to Toronto, and return criteria=[] unless an additional "
+    "condition applies. For 'plumbers in Toronto with no website', the website is the additional condition. "
     "When discovery or verification needs a source that is missing, use suggested_sources with a short "
     "dataset type and the evidence it should provide. Suggested sources are for review only. "
 )
@@ -484,7 +489,6 @@ def generate_search_plan(
             "Leave those options empty for a focused search. Keep unsupported criteria with attribute_key=null. "
             "Use required or excluded for explicit conditions in the user's prompt. Use alternative "
             "for qualitative evidence that might strengthen a match. Criteria cover checks after discovery. "
-            "Do not repeat the business type or geography already enforced by the source query. "
             "Use the supported fact keys and operators exactly. Criteria marked required or excluded "
             "are proposals for the user's review. Retain the evidence requirement."
         ),
