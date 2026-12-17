@@ -424,9 +424,9 @@ export function FindLeadsScreen({ onOpenLeads }: { onOpenLeads?: () => void }) {
         {results.map((lead) => {
           const supported = lead.buyer_match?.filter(({ status }) => status === "verified") ?? [];
           const detail = supported.length ? supported.slice(0, 2).map(({ label }) => label).join(" · ")
-            : shortPlace(lead.geography) || lead.source.replace(/_/g, " ");
+            : shortPlace(lead.geography);
           return <li key={lead.id}>
-            <div><strong>{lead.company_name}</strong><span>{detail}</span></div>
+            <div><strong>{lead.company_name}</strong>{detail ? <span>{detail}</span> : null}</div>
             <div className="find-leads-result-actions">
               {lead.review_status === "not_fit" ? (
                 lead.review_note ? <span className="find-leads-muted">{lead.review_note}</span> : DISMISSAL_REASONS.map((reason) =>

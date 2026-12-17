@@ -20538,6 +20538,7 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .find-leads {
   display: grid;
   gap: 14px;
+  grid-template-columns: minmax(0, 1fr);
   margin: 0 auto;
   max-width: 900px;
   padding: 20px 20px 40px;
@@ -20584,6 +20585,7 @@ button:disabled { cursor: not-allowed; opacity: .5; }
   border-radius: 10px;
   display: grid;
   gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
   padding: 16px;
 }
 
