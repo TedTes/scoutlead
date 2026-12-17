@@ -1,10 +1,6 @@
-import ipaddress
-import socket
-from time import monotonic
 from typing import Literal
 from urllib.parse import urlsplit
 
-import httpx
 from bs4 import BeautifulSoup
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
@@ -17,6 +13,7 @@ from job_queue.schemas import JobStatus, JobType
 from products.lead_workflow import AttributeRule, rule_catalog, validate_rule
 from products.search_draft import ProductSearchDraft, SearchDraftIntent
 from shared.errors import ValidationError
+from shared.public_content import fetch_public_content
 from territories.location_catalog import SEARCH_COUNTRIES
 
 
@@ -166,49 +163,13 @@ def product_website_preview(link: str) -> dict[str, str] | None:
 
 
 def _public_page(link: str) -> BeautifulSoup | None:
-    """Read a small HTML sample from a public address, including on redirects."""
-    try:
-        url = httpx.URL(link)
-        deadline = monotonic() + 8
-        for _ in range(3):
-            if (monotonic() >= deadline or url.scheme not in {"http", "https"}
-                    or url.username or url.password or not url.host):
-                return None
-            port = 443 if url.scheme == "https" else 80
-            if url.port not in {None, port}:
-                return None
-            host = url.raw_host.decode("ascii")
-            addresses = {
-                ipaddress.ip_address(record[4][0])
-                for record in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-            }
-            if not addresses or any(not address.is_global or address.is_multicast for address in addresses):
-                return None
-            # Connect to the checked address and keep the original host for HTTP and TLS.
-            address = min(addresses, key=lambda item: (item.version, str(item)))
-            with httpx.Client(timeout=4.0, trust_env=False) as client, client.stream(
-                "GET", url.copy_with(host=str(address)), follow_redirects=False,
-                headers={"Host": url.netloc.decode("ascii"), "Accept-Encoding": "identity"},
-                extensions={"sni_hostname": host},
-            ) as response:
-                if response.is_redirect and (location := response.headers.get("location")):
-                    url = url.join(location)
-                    continue
-                if (response.status_code != 200 or "text/html" not in response.headers.get("content-type", "")
-                        or response.headers.get("content-encoding", "identity") != "identity"):
-                    return None
-                content = bytearray()
-                for chunk in response.iter_raw():
-                    content.extend(chunk[:65_536 - len(content)])
-                    if len(content) >= 65_536 or monotonic() >= deadline:
-                        break
-                soup = BeautifulSoup(bytes(content), "html.parser")
-                for element in soup(["script", "style", "noscript", "svg"]):
-                    element.decompose()
-                return soup
-    except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError):
+    result = fetch_public_content(link, max_bytes=65_536, timeout=8, allow_partial=True, html_only=True)
+    if result is None:
         return None
-    return None
+    soup = BeautifulSoup(result[0], "html.parser")
+    for element in soup(["script", "style", "noscript", "svg"]):
+        element.decompose()
+    return soup
 
 
 def _validated(suggestions: GeneratedSearchDraft, types: dict[str, str]) -> dict:

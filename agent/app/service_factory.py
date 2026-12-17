@@ -1,3 +1,5 @@
+import json
+
 from sqlalchemy.orm import Session
 
 from app.dependencies import AppServices
@@ -89,11 +91,15 @@ def business_index_refresh_service(
 
 def source_provider_registry(services: AppServices) -> SourceProviderRegistry:
     settings = services.settings
+    structured_sources = json.loads(settings.structured_sources or "[]")
+    if not isinstance(structured_sources, list):
+        raise ValueError("STRUCTURED_SOURCES must be a JSON array")
     return SourceProviderRegistry.configured(
         google_places_configured=bool(settings.google_places_api_key),
         search_configured=services.search.is_configured,
         openstreetmap_enabled=settings.openstreetmap_enabled,
         apify_sources=settings.apify_source_configs,
+        structured_sources=structured_sources,
         source_templates=settings.source_template_configs,
         google_places_config={
             "api_key": settings.google_places_api_key,

@@ -186,7 +186,7 @@ def _execute_job(
             _fail_product_search(session, run.id)
             return
         configured_sources = {provider.id for provider in plan_sources(source_provider_registry(services))}
-        if any(task["provider_id"] not in configured_sources for task in run.source_inputs["discovery_tasks"]):
+        if not any(task["provider_id"] in configured_sources for task in run.source_inputs["discovery_tasks"]):
             _fail_product_search(session, run.id)
             return
         business_index_refresh_service(session=session, services=services).refresh(

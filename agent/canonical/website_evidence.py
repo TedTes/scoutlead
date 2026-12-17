@@ -13,6 +13,7 @@ GOOGLE_WEBSITE_SOURCES = {"google_places", "google_places_seed"}
 STRUCTURED_LISTING_WEBSITE_SOURCES = GOOGLE_WEBSITE_SOURCES | {"openstreetmap"}
 CONFIRMED_WEBSITE_SOURCE = "website_presence_check"
 ENRICHED_WEBSITE_SOURCE = "company_website_seed"
+MAPPED_OFFICIAL_WEBSITE = "mapped_official_website"
 NON_IDENTITY_NAME_TOKENS = {
     "and",
     "company",
@@ -99,6 +100,15 @@ def assess_website_ownership(
             confidence=100,
             reason="Candidate URL belongs to a marketplace, directory, or social platform.",
             evidence=evidence,
+        )
+
+    if payload.get(MAPPED_OFFICIAL_WEBSITE) == normalized:
+        return WebsiteOwnershipAssessment(
+            url=normalized,
+            status="passed",
+            confidence=90,
+            reason="The discovery adapter matched this website to the business.",
+            evidence={**evidence, "identity_method": MAPPED_OFFICIAL_WEBSITE},
         )
 
     if source_key == ENRICHED_WEBSITE_SOURCE:
@@ -283,6 +293,9 @@ def _public_website_url(value: str | None) -> str | None:
 
 
 def _candidate_website_url(source: str, payload: dict[str, Any]) -> str | None:
+    mapped_url = payload.get(MAPPED_OFFICIAL_WEBSITE)
+    if isinstance(mapped_url, str):
+        return mapped_url
     if source == CONFIRMED_WEBSITE_SOURCE:
         presence = payload.get("website_presence")
         return (

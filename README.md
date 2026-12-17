@@ -212,6 +212,14 @@ Use one `APIFY_SOURCE_<NAME>` env var per Apify-backed source. The suffix must m
 
 Automatic discovery runs configured providers in stages: Google Places first, OpenStreetMap and web search next, then configured recipes and Apify sources as fallbacks. `DISCOVERY_SOURCE_RECIPES` is a JSON array of permitted domain/query templates and uses `{{business_category}}`, `{{location}}`, `{{city}}`, `{{region}}`, `{{country}}`, `{{query}}`, and `{{domain}}` values.
 
+### Live product searches
+
+Find leads selects enabled sources by capability. It can run Google Places, OpenStreetMap, public web search, Apify, and configured structured datasets through the same search. It checks each completed source batch and publishes qualifying leads while other sources are running.
+
+Set `STRUCTURED_SOURCES` to a JSON array on the API and worker. The example in `.env.example` maps a CSV feed. A JSON feed can contain an array directly or under the configured `records_key`. Each feed has its own field mappings, typed filters, and namespaced evidence keys. For an HTTPS endpoint that supports server-side filtering, set `request_parameters` for common inputs and `query_parameter` on individual filters. ScoutLead checks the returned records against the filters before using them. Set `retain_records` to true only for a source that permits retention of the mapped fields.
+
+For public web search, set `SEARCH_PROVIDER=tavily` (or `brave`) and `SEARCH_API_KEY` on the API and worker. Google Places uses the existing shared request allowance.
+
 Set `CONTACT_VERIFICATION_PROVIDER=bouncer` to verify discovered email addresses through Bouncer before drafts can be generated. The verifier is provider-backed, so `syntax`, generic `http`, and `zerobounce` remain available for local/testing or future swaps.
 
 Before running a campaign, check provider readiness:

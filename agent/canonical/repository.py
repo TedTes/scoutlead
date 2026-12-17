@@ -32,7 +32,7 @@ from canonical.semantics import (
     market_is_compatible,
     request_semantic_profile,
 )
-from canonical.website_evidence import trusted_website_evidence
+from canonical.website_evidence import MAPPED_OFFICIAL_WEBSITE, _public_website_url, trusted_website_evidence
 from territories.location_keys import market_key as canonical_market_key, market_key_aliases
 from business_attributes.repository import BusinessAttributeRepository, BusinessAttributeValue
 from business_attributes.source_payloads import (
@@ -105,10 +105,16 @@ class CanonicalRepository:
         raw: dict[str, Any] | None = None,
         allow_raw_contact_email: bool = True,
         append_observation: bool = False,
+        mapped_official_website: bool = False,
+        review_location_conflicts: bool = False,
     ) -> CanonicalLeadLink:
         raw_payload = deepcopy(raw or {})
+        raw_payload.pop(MAPPED_OFFICIAL_WEBSITE, None)
         if website_url:
             raw_payload.setdefault("website_url", website_url)
+        if mapped_official_website and (mapped_url := _public_website_url(website_url)):
+            raw_payload["website_url"] = mapped_url
+            raw_payload[MAPPED_OFFICIAL_WEBSITE] = mapped_url
         source_name = normalize_text(source) or "unknown"
         trusted_website = trusted_website_evidence(
             source=source_name,
@@ -116,9 +122,18 @@ class CanonicalRepository:
             business_name=company_name,
             business_phone=phone_from_raw(raw_payload),
         )
+        canonical_url = trusted_website.url if trusted_website is not None else None
+        if review_location_conflicts:
+            conflicts = self._discovery_location_conflicts(company_name, canonical_url, source_name, raw_payload)
+            if conflicts:
+                return CanonicalLeadLink(
+                    None, None, identity_conflict=True, identity_resolution="location_conflict",
+                    identity_conflict_reason="Businesses share an identifier but have different street addresses.",
+                    identity_candidate_ids=conflicts,
+                )
         business, identity = self._upsert_business(
             company_name=company_name,
-            website_url=trusted_website.url if trusted_website is not None else None,
+            website_url=canonical_url,
             geography=geography,
             description=description,
             source=source_name,
@@ -168,6 +183,33 @@ class CanonicalRepository:
             identity_candidate_ids=identity.candidate_ids,
         )
 
+    def _discovery_location_conflicts(
+        self, name: str, website: str | None, source: str, payload: dict[str, Any],
+    ) -> tuple[str, ...]:
+        address = _normalized_address(_address_from_raw(payload))
+        domain, phone = normalize_domain(website), phone_from_raw(payload)
+        if not any(char.isdigit() for char in address) or not (domain or phone):
+            return ()
+        identifiers = [column == value for column, value in ((BusinessModel.domain, domain), (BusinessModel.phone, phone))
+                       if value]
+        matching = list(self.session.scalars(select(BusinessModel).where(
+            BusinessModel.normalized_name == normalize_business_name(name), or_(*identifiers),
+        )))
+        if len(matching) != 1:
+            return ()
+        existing = matching[0]
+        existing_address = _normalized_address(existing.address)
+        if not any(char.isdigit() for char in existing_address) or address == existing_address:
+            return ()
+        external_id = external_id_from_raw(payload)
+        if external_id and self.session.scalar(select(BusinessAttributeModel.id).where(
+            BusinessAttributeModel.business_id == existing.id, BusinessAttributeModel.source_provider == source,
+            BusinessAttributeModel.source_external_id == external_id,
+            BusinessAttributeModel.attribute_key.startswith(SOURCE_PAYLOAD_PREFIX),
+        ).limit(1)):
+            return ()
+        return (existing.id,)
+
     def record_business_evidence(
         self,
         *,
@@ -177,6 +219,9 @@ class CanonicalRepository:
         contact_email: str | None = None,
     ) -> CanonicalLeadLink:
         """Attach evidence, contact data, and explicit structured attributes."""
+        if MAPPED_OFFICIAL_WEBSITE in raw:
+            raw = {**raw}
+            del raw[MAPPED_OFFICIAL_WEBSITE]
         website_evidence = trusted_website_evidence(
             source=source,
             payload=raw,

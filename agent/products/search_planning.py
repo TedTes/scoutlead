@@ -30,11 +30,27 @@ class BuyerResearch(BaseModel):
     research_json: str = Field(max_length=32_000)
 
 
+class ProposedFilter(BaseModel):
+    key: str = Field(min_length=1, max_length=120)
+    value: str = Field(min_length=1, max_length=180)
+
+
 class ProposedQuery(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    provider_id: str = Field(min_length=1, max_length=255)
+    provider_id: str | None = Field(default=None, min_length=1, max_length=255)
+    capability: str | None = Field(default=None, min_length=1, max_length=120)
     query: str = Field(min_length=1, max_length=500)
+    terms: str | None = Field(default=None, max_length=180)
+    filters: list[ProposedFilter] = Field(default_factory=list, max_length=8)
+
+    def filter_values(self) -> dict[str, str]:
+        return {item.key: item.value for item in self.filters}
+
+
+class SuggestedSearchSource(BaseModel):
+    label: str = Field(min_length=1, max_length=120)
+    evidence: str = Field(min_length=1, max_length=240)
 
 
 class SearchScopeOffer(BaseModel):
@@ -97,6 +113,7 @@ class BuyerSearchProposal(BaseModel):
     scope_rating: SearchScopeRating | None = None
     scope_questions: list[SearchScopeQuestion] = Field(default_factory=list, max_length=3)
     scope_market_kind: Literal["city", "region"] | None = None
+    suggested_sources: list[SuggestedSearchSource] = Field(default_factory=list, max_length=3)
 
 
 class SearchChatReply(BaseModel):
@@ -148,26 +165,68 @@ def search_plan_jobs(product: ProductModel):
 
 def plan_sources(registry: SourceProviderRegistry):
     return [provider for provider in registry.providers(enabled_only=True)
-            if provider.adapter_kind in {"google_places", "openstreetmap", "apify_actor"}]
+            if "discover" in provider.roles and provider.adapter_kind in
+            {"google_places", "openstreetmap", "apify_actor", "configured_search", "structured_dataset"}]
 
 
 def discovery_queries(proposal: BuyerSearchProposal, registry: SourceProviderRegistry) -> list[ProposedQuery]:
-    return _available_queries(proposal.queries, registry)
+    return _available_queries(proposal.queries, registry, proposal.country_code)
 
 
-def _available_queries(values: list[ProposedQuery], registry: SourceProviderRegistry) -> list[ProposedQuery]:
-    available = {provider.id for provider in plan_sources(registry)}
+def _available_queries(
+    values: list[ProposedQuery], registry: SourceProviderRegistry, country: str | None,
+) -> list[ProposedQuery]:
+    providers = [p for p in plan_sources(registry) if not country or not p.country_codes or country in p.country_codes]
     queries: dict[str, ProposedQuery] = {}
     for query in values:
         terms = query.query.replace("{geography}", "").strip()
-        if query.provider_id in available and len(terms) >= 3 and not re.search(r"https?://|[{}]", terms, re.I):
-            queries.setdefault(query.provider_id, query)
-    return list(queries.values())
+        if len(terms) < 3 or re.search(r"https?://|[{}]", terms, re.I):
+            continue
+        filters = query.filter_values()
+        if len(filters) != len(query.filters):
+            continue
+        for provider in providers:
+            if query.capability:
+                if query.capability not in provider.capabilities:
+                    continue
+            elif provider.id != query.provider_id:
+                continue
+            dataset = registry.config(provider.id).get("dataset")
+            if filters and (dataset is None or not dataset.validate_filters(filters)):
+                continue
+            queries.setdefault(provider.id, query.model_copy(update={"provider_id": provider.id}))
+    priority = {provider.id: index for index, provider in enumerate(providers)}
+    return sorted(queries.values(), key=lambda query: priority[query.provider_id])
 
 
-def scope_offers(proposal: BuyerSearchProposal) -> dict[str, SearchScopeOffer]:
+def _source_context(registry: SourceProviderRegistry) -> list[dict]:
+    rows = []
+    for provider in plan_sources(registry):
+        dataset = registry.config(provider.id).get("dataset")
+        rows.append({
+            "id": provider.id, "label": provider.label, "capabilities": sorted(provider.capabilities),
+            "adapter_kind": provider.adapter_kind, "countries": sorted(provider.country_codes),
+            **({"filters": {key: {"kind": value.kind, "operator": value.operator}
+                            for key, value in dataset.filters.items()}} if dataset else {}),
+        })
+    return rows
+
+
+SOURCE_PLANNING_INSTRUCTIONS = (
+    "Propose discovery queries with a capability from the supplied sources, leaving provider_id null so "
+    "ScoutLead selects the provider. Use local_business for a local listing search and public_web for a "
+    "search across company websites. For a structured dataset use its matching capability, preferably a "
+    "dataset-specific signal. Use only its listed filter keys and give values as strings, with ISO dates. "
+    "For structured datasets the query describes the plan. Put actual structured conditions in filters. "
+    "Use terms only for words that should appear in the dataset's searchable fields. "
+    "When discovery or verification needs a source that is missing, use suggested_sources with a short "
+    "dataset type and the evidence it should provide. Suggested sources are for review only. "
+)
+
+
+def scope_offers(proposal: BuyerSearchProposal, registry: SourceProviderRegistry) -> dict[str, SearchScopeOffer]:
     return {_scope_choice_id(offer.label): offer for offer in proposal.scope_offers
-            if offer.condition.mode != SearchCriterionMode.EXCLUDED and compile_fact_predicate(offer.condition) is not None}
+            if offer.condition.mode != SearchCriterionMode.EXCLUDED and compile_fact_predicate(offer.condition, registry) is not None}
 
 
 def scope_audiences(
@@ -175,7 +234,7 @@ def scope_audiences(
 ) -> dict[str, SearchScopeAudience]:
     choices = {}
     for audience in proposal.scope_audiences:
-        queries = _available_queries(audience.queries, registry)
+        queries = _available_queries(audience.queries, registry, proposal.country_code)
         if queries or include_unavailable:
             choices[_scope_choice_id(audience.label)] = audience.model_copy(update={"queries": queries})
     return choices
@@ -185,7 +244,9 @@ def _scope_choice_id(label: str) -> str:
     return _fingerprint({"label": " ".join(label.casefold().split())})[:16]
 
 
-def _starter_criteria(proposal: BuyerSearchProposal, description: str | None) -> list[BuyerSearchCriterion]:
+def _starter_criteria(
+    proposal: BuyerSearchProposal, description: str | None, registry: SourceProviderRegistry,
+) -> list[BuyerSearchCriterion]:
     text = " ".join((description or "").casefold().split())
     criteria = []
     for criterion in proposal.criteria:
@@ -194,7 +255,7 @@ def _starter_criteria(proposal: BuyerSearchProposal, description: str | None) ->
                         set(re.findall(r"\d+", criterion.description)) <= set(re.findall(r"\d+", quote)))
         if grounded and criterion.mode != SearchCriterionMode.ALTERNATIVE:
             criteria.append(criterion)
-        elif criterion.mode != SearchCriterionMode.EXCLUDED and compile_fact_predicate(criterion) is not None:
+        elif criterion.mode != SearchCriterionMode.EXCLUDED and compile_fact_predicate(criterion, registry) is not None:
             criteria.append(criterion.model_copy(update={"mode": SearchCriterionMode.ALTERNATIVE}))
     return criteria
 
@@ -206,7 +267,7 @@ def _refined_scope(
     if edit is None:
         return selection, False
     if edit.offer_labels is not None:
-        available = scope_offers(proposal)
+        available = scope_offers(proposal, registry)
         requested = [_scope_choice_id(label) for label in edit.offer_labels]
         if all(key in available for key in requested):
             selection.offer_ids = requested
@@ -272,7 +333,7 @@ def search_plan_content(session: Session, job: QueueJobModel) -> QueueJobModel:
 def enqueue_chat_message(
     session: Session, product: ProductModel, chat_id: str, request_id: str, message: str | None,
     *, selected_scope: dict | None = None, expected_version_id: str | None = None,
-    confirm_scope: bool = False,
+    confirm_scope: bool = False, registry: SourceProviderRegistry | None = None,
 ) -> QueueJobModel:
     session.refresh(product, with_for_update=True)
     if product.archived_at:
@@ -336,7 +397,10 @@ def enqueue_chat_message(
         preferences = (product.source_evidence or {}).get("search_chat_preferences", {})
         payload["starter_location"] = preferences.get("location")
         payload["starter_scope"] = preferences.get("scope")
-        key = _fingerprint({"version": 5, "product": inputs})
+        key = _fingerprint({
+            "version": 6, "product": inputs,
+            **({"sources": _source_context(registry), "facts": fact_catalog_for_prompt(registry)} if registry else {}),
+        })
         source = session.scalar(search_chat_jobs(product.id).where(
             QueueJobModel.payload["starter_key"].as_string() == key,
             QueueJobModel.status.in_([JobStatus.QUEUED.value, JobStatus.RUNNING.value]) |
@@ -409,7 +473,8 @@ def generate_search_plan(
             "Prepare a search for potential buyers of the supplied product. If search_prompt is present, "
             "use the scope requested by the user. Apply follow-up edits to previous_search when the prompt "
             "refers to it, preserving the other constraints. Otherwise use the supplied buyer research. "
-            "Use only supplied provider IDs that fit discovery. Use plain search terms with no URLs or "
+            + SOURCE_PLANNING_INSTRUCTIONS +
+            "Use plain search terms with no URLs or "
             "search operators. Use {geography} for the location in queries so users can refine it. "
             "Leave location unspecified when unknown. Mark geography_assumed if the location is inferred "
             "and needs confirmation. Never turn a trade example into a constraint. Read the requested "
@@ -428,9 +493,8 @@ def generate_search_plan(
             "buyer_research": research,
             **({"product": context, "search_prompt": search_prompt} if search_prompt else {}),
             **({"previous_search": previous_proposal} if previous_proposal else {}),
-            "sources": [{"id": p.id, "label": p.label, "capabilities": sorted(p.capabilities),
-                         "adapter_kind": p.adapter_kind} for p in plan_sources(registry)],
-            "facts": fact_catalog_for_prompt(),
+            "sources": _source_context(registry),
+            "facts": fact_catalog_for_prompt(registry),
         },
     )
     _save_plan_payload(session, job_id, proposal=proposal.model_dump(mode="json"))
@@ -537,7 +601,8 @@ def _generate_chat_reply(
             "Keep confirmed choices and remove questions once the user supplies the answer. "
             "Return proposal=null for general conversation unrelated to changing the search. "
             "If you have enough information, give a short summary and a structured proposal for review. "
-            "Use {geography} in any location-specific provider query. Use only available providers and "
+            + SOURCE_PLANNING_INSTRUCTIONS +
+            "Use {geography} in any location-specific provider query. Use only available capabilities and "
             "supported fact keys. On user turns only mark conditions required or excluded when the user asked for them. "
             "Only make a buyer criterion mandatory when the product explicitly requires it or the user requested it. "
             "Treat inferred activity levels, budgets, and internal tools or workflows as optional hypotheses. "
@@ -561,9 +626,8 @@ def _generate_chat_reply(
             "product_preferences": memory, "conversation": messages, "previous_search": previous,
             "last_run_settings": confirmed_settings,
             "selected_scope": selected_scope,
-            "sources": [{"id": p.id, "label": p.label, "capabilities": sorted(p.capabilities),
-                         "adapter_kind": p.adapter_kind} for p in plan_sources(registry)],
-            "facts": fact_catalog_for_prompt(),
+            "sources": _source_context(registry),
+            "facts": fact_catalog_for_prompt(registry),
         },
     )
     values = {"assistant_reply": reply.message, "inputs": inputs, "input_fingerprint": _fingerprint(inputs)}
@@ -576,7 +640,7 @@ def _generate_chat_reply(
         proposal.geography = None
         proposal.geography_assumed = False
         proposal.result_limit = 25
-        proposal.criteria = _starter_criteria(proposal, inputs["description"])
+        proposal.criteria = _starter_criteria(proposal, inputs["description"], registry)
         if not proposal.scope_questions:
             values["assistant_reply"] = f"Suggested audience: {proposal.target}"
         values["proposal"] = proposal.model_dump(mode="json")

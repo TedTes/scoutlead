@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from agents.embeddings import EmbeddingClient
+from business_attributes.repository import BusinessAttributeRepository, BusinessAttributeValue
 from business_attributes.source_payloads import SOURCE_PAYLOAD_PREFIX
 from business_index.repository import BusinessIndexRepository
 from business_index.schemas import BusinessIndexSearch, OpportunityType, SearchContract
@@ -19,6 +21,7 @@ from campaign_sources.schemas import (
 from campaigns.schemas import CampaignRead, CampaignStage, CampaignStatus
 from campaigns.service import CampaignService
 from canonical.repository import CanonicalRepository
+from canonical.normalization import normalize_business_name, normalize_domain, phone_from_raw
 from canonical.website_enrichment import SOURCE_NAME as WEBSITE_AUDIT_SOURCE
 from db.models import BusinessModel, CampaignModel, BusinessAttributeModel, LeadModel, RunPipelineEventModel
 from products.schemas import ProductRead, QualificationCriterion
@@ -42,6 +45,7 @@ from territories.opportunity_audit import (
 )
 from tools.search import SearchResult
 from tools.source_registry import SourceAdapterRegistry
+from tools.google_places_budget import GooglePlacesRequestLimitReached
 
 
 class BusinessIndexRefreshService:
@@ -67,6 +71,13 @@ class BusinessIndexRefreshService:
 
     def refresh(self, segment_id: str, *, job_id: str | None = None,
                 prepared_run: CampaignRead | None = None) -> dict[str, Any]:
+        if prepared_run is not None:
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                return self._refresh(segment_id, job_id=job_id, prepared_run=prepared_run, executor=executor)
+        return self._refresh(segment_id, job_id=job_id)
+
+    def _refresh(self, segment_id: str, *, job_id: str | None,
+                 prepared_run: CampaignRead | None = None, executor: ThreadPoolExecutor | None = None) -> dict[str, Any]:
         segment = self.segments.get(segment_id)
         if segment is None:
             raise ValueError(f"business index segment not found: {segment_id}")
@@ -78,34 +89,45 @@ class BusinessIndexRefreshService:
         tasks = prepared_inputs.get("discovery_tasks", []) if prepared_run is not None else (segment.source_plan or [])
         pipeline_events = RunPipelineEventRepository(self.session)
         source_items = SourceItemRepository(self.session)
+        attributes = BusinessAttributeRepository(self.session)
         context_campaign = campaigns[0] if campaigns else self._scheduled_campaign(segment, product)
         canonical = CanonicalRepository(self.session, embedding=self.embedding)
         existing_business_ids = self.segments.business_ids(segment) if prepared_run is None else []
-        provider_business_ids: list[list[str]] = []
+        retained_overflow = list(prepared_inputs.get("retained_overflow") or [])
+        provider_business_ids: list[list[str]] = [retained_overflow] if retained_overflow else []
         successful_sources = 0
+        quota_failure = None
+        quota_failures = 0
+        failed_sources = 0
+        checked: set[str] = set()
+        already_seen: set[str] = set()
+        audited: set[str] = set()
+        matched = 0
+        progress_active = True
         if prepared_run is not None:
-            self._set_search_progress(prepared_run.id, stage="finding")
+            progress_active = self._prepared_run_active(prepared_run.id)
+            self._set_search_progress(prepared_run.id, stage="finding", found=len(retained_overflow))
+            if retained_overflow and progress_active:
+                matched = self._match_prepared_batch(
+                    prepared_run, segment, retained_overflow, tasks, pipeline_events, job_id,
+                    checked=checked, already_seen=already_seen, audited=audited,
+                )
+                progress_active = matched < prepared_run.max_leads
 
-        for index, task_data in enumerate(tasks):
-            task = SourceTask.model_validate(task_data)
-            state_key = _source_state_key(task, index)
-            attempted_at = utcnow()
+        sources = self._fetch_sources(
+            tasks, segment.source_state or {} if prepared_run is None else {},
+            product, context_campaign, executor=executor, can_fetch=lambda: progress_active,
+        )
+        for task, state_key, attempted_at, fetch in sources:
             try:
-                previous_state = ((segment.source_state or {}).get(state_key) or {}) if prepared_run is None else {}
-                source = _campaign_source(
-                    task,
-                    context_campaign.id,
-                    attempted_at,
-                    continuation_cursor=previous_state.get("cursor"),
-                )
-                result = self.registry.run(
-                    source,
-                    {
-                        "product": product.model_dump(mode="json"),
-                        "campaign": context_campaign.model_dump(mode="json"),
-                    },
-                )
+                result = fetch()
                 rows = list(result.data or [])[: task.max_results]
+                provider_registry = getattr(self.registry, "provider_registry", None)
+                provider = provider_registry.provider(task.provider_id) if provider_registry else None
+                dataset = provider_registry.config(task.provider_id).get("dataset") if provider_registry else None
+                cost = result.cost_usd
+                if provider and provider.cost == "metered" and not cost:
+                    cost = None
                 self._record_pipeline_events(
                     pipeline_events,
                     campaigns,
@@ -118,12 +140,14 @@ class BusinessIndexRefreshService:
                     request_payload=_safe_task_request(task),
                     response_payload={
                         "fetched_count": len(rows),
-                        "cost_usd": result.cost_usd,
+                        "cost_usd": cost,
+                        "latency_ms": result.latency_ms,
                         "has_next_cursor": bool((result.raw or {}).get("next_page_token")),
                     },
                     commit=False,
                 )
                 persisted_rows = []
+                mapped_official_website = dataset is not None or bool(task.input.get("verified_businesses"))
                 for row in rows:
                     normalized = _indexed_row(
                         row,
@@ -155,12 +179,15 @@ class BusinessIndexRefreshService:
 
                 written = 0
                 source_business_ids: list[str] = []
+                if prepared_run is not None:
+                    self._lock_batch_identities(task.provider_id, [result for _, _, result in persisted_rows])
                 for source_item, normalized, search_result in persisted_rows:
                     link = canonical.upsert_from_discovery_result(
                         company_name=search_result.title,
                         website_url=_canonical_website_url(
                             search_result.url,
                             provider_id=task.provider_id,
+                            source_owns_website=mapped_official_website,
                         ),
                         contact_email=_canonical_contact_email(
                             search_result.contact_email,
@@ -171,6 +198,8 @@ class BusinessIndexRefreshService:
                         source=task.provider_id,
                         raw=normalized["raw"],
                         allow_raw_contact_email=False,
+                        mapped_official_website=mapped_official_website,
+                        review_location_conflicts=prepared_run is not None,
                     )
                     if not link.business_id:
                         source_items.add_decision(
@@ -178,7 +207,8 @@ class BusinessIndexRefreshService:
                             SourceItemDecisionCreate(
                                 stage=SourceItemStage.IDENTITY,
                                 decision=SourceItemDecisionValue.NEEDS_REVIEW,
-                                reason="Source item did not resolve to a canonical business.",
+                                reason=link.identity_conflict_reason or "Source item did not resolve to a canonical business.",
+                                details={"candidate_business_ids": list(link.identity_candidate_ids)},
                             ),
                             next_state=SourceItemState.NEEDS_REVIEW,
                             commit=False,
@@ -204,6 +234,17 @@ class BusinessIndexRefreshService:
                             commit=False,
                         )
                         continue
+                    if dataset:
+                        for key, evidence in (search_result.raw or {}).get("dataset_signals", {}).items():
+                            if key in dataset.signals:
+                                attributes.upsert(link.business_id, BusinessAttributeValue(
+                                    key=key, value=evidence["value"], observed_at=attempted_at,
+                                    source_provider=dataset.id, source_external_id=source_item.external_id,
+                                    source_url=evidence["source_url"],
+                                evidence_hash=source_item.content_hash,
+                                    evidence={"source_item_id": source_item.id, "label": evidence["label"]},
+                                    expires_at=attempted_at + timedelta(days=dataset.evidence_max_age_days),
+                                ))
                     self.segments.assign_business(
                         segment,
                         business_id=link.business_id,
@@ -241,11 +282,19 @@ class BusinessIndexRefreshService:
                     )
                 self.session.commit()
                 provider_business_ids.append(source_business_ids)
+                if provider and provider.retention == "mapped_records":
+                    retained_overflow.extend(source_business_ids)
                 successful_sources += 1
                 if prepared_run is not None:
                     self._set_search_progress(
                         prepared_run.id, found=len(_round_robin_unique(provider_business_ids, [])),
                     )
+                    if self._prepared_run_active(prepared_run.id) and matched < prepared_run.max_leads:
+                        matched = self._match_prepared_batch(
+                            prepared_run, segment, source_business_ids, tasks, pipeline_events, job_id,
+                            checked=checked, already_seen=already_seen, audited=audited,
+                        )
+                    progress_active = matched < prepared_run.max_leads and self._prepared_run_active(prepared_run.id)
                 if prepared_run is None:
                     self.segments.record_source_result(
                         segment,
@@ -265,6 +314,10 @@ class BusinessIndexRefreshService:
                     )
             except Exception as exc:
                 self.session.rollback()
+                failed_sources += 1
+                if isinstance(exc, GooglePlacesRequestLimitReached):
+                    quota_failure = exc
+                    quota_failures += 1
                 self._record_pipeline_events(
                     pipeline_events,
                     campaigns,
@@ -292,15 +345,28 @@ class BusinessIndexRefreshService:
                         },
                     )
 
-        if tasks and successful_sources == 0:
+        if tasks and successful_sources == 0 and (prepared_run is None or progress_active):
             if prepared_run is None:
                 self.segments.complete_refresh(segment, succeeded=False)
+            if prepared_run is not None and quota_failure and quota_failures == len(tasks):
+                raise quota_failure
             raise RuntimeError(f"all business index sources failed for segment {segment.id}")
 
         business_ids = _round_robin_unique(provider_business_ids, existing_business_ids)
         if prepared_run is not None:
-            return self._match_prepared_run(
-                prepared_run, segment, business_ids, tasks, pipeline_events, job_id, successful_sources,
+            stored = self.campaigns.campaigns.get(prepared_run.id)
+            stored.source_inputs = {
+                **stored.source_inputs,
+                "source_failures": failed_sources,
+                "retained_overflow": [
+                    identifier for identifier in dict.fromkeys(retained_overflow)
+                    if identifier not in checked and identifier not in already_seen
+                ],
+            }
+            self.session.commit()
+            return self._finish_prepared_run(
+                prepared_run, segment, tasks, pipeline_events, job_id, successful_sources,
+                checked=checked, already_seen=already_seen, audited=audited, matched=matched,
             )
         # Existing audited matches should become visible while fresh candidates are
         # inspected. The final pass below re-scores the same leads idempotently.
@@ -365,29 +431,84 @@ class BusinessIndexRefreshService:
         }
         self.session.commit()
 
-    def _match_prepared_run(
-        self, campaign, segment, business_ids, tasks, pipeline_events, job_id, successful_sources,
-    ) -> dict[str, Any]:
+    def _prepared_run_active(self, campaign_id: str) -> bool:
+        status = self.session.scalar(select(CampaignModel.status).where(CampaignModel.id == campaign_id))
+        self.session.commit()
+        return status == CampaignStatus.EXPANDING.value
+
+    def _lock_batch_identities(self, provider_id: str, results: list[SearchResult]) -> None:
+        if self.session.get_bind().dialect.name != "postgresql":
+            return
+        keys = set()
+        for result in results:
+            for kind, value in (
+                ("name", normalize_business_name(result.title)), ("domain", normalize_domain(result.url)),
+                ("phone", phone_from_raw(result.raw)), (provider_id, _source_external_id(result)),
+            ):
+                if value:
+                    keys.add(f"discovery:{kind}:{value}")
+        for key in sorted(keys):
+            self.session.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0))))
+
+    def _fetch_sources(self, tasks, source_state, product, campaign, *, executor, can_fetch):
+        context = {"product": product.model_dump(mode="json"), "campaign": campaign.model_dump(mode="json")}
+
+        def sources():
+            for index, task_data in enumerate(tasks):
+                task = SourceTask.model_validate(task_data)
+                key = _source_state_key(task, index)
+                attempted_at = utcnow()
+                previous = source_state.get(key) or {}
+                source = _campaign_source(task, campaign.id, attempted_at, continuation_cursor=previous.get("cursor"))
+                yield task, key, attempted_at, source
+
+        if executor is None:
+            for task, key, attempted_at, source in sources():
+                yield task, key, attempted_at, lambda source=source: self.registry.run(source, context)
+            return
+
+        remaining = iter(sources())
+        pending = {}
+        discover = getattr(self.registry, "discover", self.registry.run)
+
+        while True:
+            while len(pending) < 2 and can_fetch() and self._prepared_run_active(campaign.id):
+                entry = next(remaining, None)
+                if entry is None:
+                    break
+                task, key, attempted_at, source = entry
+                pending[executor.submit(discover, source, context)] = (task, key, attempted_at)
+            if not pending:
+                return
+            completed, _ = wait(pending, return_when=FIRST_COMPLETED)
+            for outcome in completed:
+                task, key, attempted_at = pending.pop(outcome)
+                yield task, key, attempted_at, outcome.result
+
+    def _match_prepared_batch(
+        self, campaign, segment, business_ids, tasks, pipeline_events, job_id, *, checked, already_seen, audited,
+    ) -> int:
         seen = set(self.session.scalars(select(LeadModel.business_id).where(
             LeadModel.product_id == campaign.product_id,
             LeadModel.business_id.in_(business_ids),
-            LeadModel.campaign_id.is_distinct_from(campaign.id),
         ))) if business_ids else set()
-        candidates = [business_id for business_id in business_ids if business_id not in seen]
+        previous = set(self.session.scalars(select(LeadModel.business_id).where(
+            LeadModel.campaign_id == campaign.id,
+        )))
+        already_seen.update(seen - previous)
+        candidates = list(dict.fromkeys(business_id for business_id in business_ids if business_id not in seen))
         verify_website = any(
             (criterion.get("predicate") or {}).get("key") == "website_status"
             for criterion in (campaign.source_inputs or {}).get("buyer_criteria", [])
         )
-        audit_ids = set(self._audit_batch(segment, candidates)) if verify_website else set()
-        checked = audited = 0
+        audit_ids = set(self._audit_batch(segment, candidates)) - audited if verify_website else set()
         count_matches = select(func.count()).select_from(LeadModel).where(LeadModel.campaign_id == campaign.id)
-        matched = self.session.scalar(count_matches) or 0
-        self._set_search_progress(
-            campaign.id, stage="checking", found=len(business_ids), already_seen=len(seen), matched=matched,
-        )
+        matched = len(previous)
+        if candidates:
+            self._set_search_progress(campaign.id, stage="checking", already_seen=len(already_seen))
         for offset in range(0, len(candidates), 5):
             remaining = campaign.max_leads - matched
-            if remaining <= 0:
+            if remaining <= 0 or not self._prepared_run_active(campaign.id):
                 break
             batch = candidates[offset:offset + 5]
             audit_batch = [business_id for business_id in batch if business_id in audit_ids]
@@ -398,33 +519,46 @@ class BusinessIndexRefreshService:
                     market=segment.market_label,
                     opportunity_policy=_opportunity_policy(tasks),
                 )
-                audited += len(audit_batch)
+                audited.update(audit_batch)
+            if not self._prepared_run_active(campaign.id):
+                break
             self._fill_expanding_campaigns(
                 segment.id, complete=False, pipeline_events=pipeline_events, job_id=job_id,
                 prepared_run=campaign, candidate_business_ids=frozenset(batch), result_limit=remaining,
             )
-            checked += len(batch)
+            checked.update(batch)
             matched = self.session.scalar(count_matches) or 0
-            self._set_search_progress(campaign.id, checked=checked, matched=matched)
-        unverified = self.session.scalar(select(func.count()).select_from(RunPipelineEventModel).where(
+            self._set_search_progress(campaign.id, checked=len(checked), matched=matched)
+        return matched
+
+    def _finish_prepared_run(
+        self, campaign, segment, tasks, pipeline_events, job_id, successful_sources,
+        *, checked, already_seen, audited, matched,
+    ) -> dict[str, Any]:
+        active = self._prepared_run_active(campaign.id)
+        unknown = set(self.session.scalars(select(RunPipelineEventModel.business_id).where(
             RunPipelineEventModel.campaign_id == campaign.id, RunPipelineEventModel.job_id == job_id,
             RunPipelineEventModel.stage == "index_match", RunPipelineEventModel.status == "unknown",
-        )) or 0
+        )))
+        lead_ids = list(self.session.scalars(select(LeadModel.id).where(LeadModel.campaign_id == campaign.id)))
+        qualified = set(self.session.scalars(select(LeadModel.business_id).where(LeadModel.campaign_id == campaign.id)))
         self._set_search_progress(
-            campaign.id, stage="finished", checked=checked, matched=matched, unverified=unverified,
+            campaign.id, stage="finished", checked=len(checked), matched=matched,
+            already_seen=len(already_seen), unverified=len(unknown - qualified),
         )
         pipeline_events.create(
             campaign_id=campaign.id, segment_id=segment.id, job_id=job_id,
-            stage="final_output", event_type="output_snapshot", status="completed",
-            response_payload={
-                "result_count": matched,
-                "lead_ids": list(self.session.scalars(select(LeadModel.id).where(LeadModel.campaign_id == campaign.id))),
-            },
+            stage="final_output", event_type="output_snapshot", status="completed" if active else "paused",
+            response_payload={"result_count": matched, "lead_ids": lead_ids},
         )
-        self.campaigns.campaigns.update_status(campaign.id, CampaignStatus.COMPLETED)
+        self.session.execute(update(CampaignModel).where(
+            CampaignModel.id == campaign.id, CampaignModel.status == CampaignStatus.EXPANDING.value,
+        ).values(status=CampaignStatus.COMPLETED.value, completed_at=utcnow(), stage=CampaignStage.COMPLETE.value))
+        self.session.commit()
         return {
             "segment_id": segment.id, "source_count": len(tasks), "successful_source_count": successful_sources,
-            "business_count": len(candidates), "audited_business_count": audited, "filled_campaign_count": 1,
+            "business_count": len(checked | already_seen), "audited_business_count": len(audited),
+            "filled_campaign_count": int(active),
         }
 
     @staticmethod
@@ -760,8 +894,10 @@ def _round_robin_unique(
     return ordered
 
 
-def _canonical_website_url(value: str | None, *, provider_id: str) -> str | None:
-    if provider_id not in {"google_places", "openstreetmap"}:
+def _canonical_website_url(
+    value: str | None, *, provider_id: str, source_owns_website: bool = False,
+) -> str | None:
+    if not source_owns_website and provider_id not in {"google_places", "openstreetmap"}:
         return None
     return value
 

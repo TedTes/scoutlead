@@ -50,6 +50,7 @@ from products.repository import ProductRepository
 from products.schemas import BasicProductCreate, ProductCreate, ProductUpdate, QualificationCriterion
 from products.service import ProductService
 from products.signal_suggestions import read_product_signal_suggestions
+from shared import public_content
 from shared.errors import ConflictError, NotFoundError, ValidationError
 from shared.utils import new_id, utcnow
 from territories.location_catalog import cities, countries
@@ -2081,9 +2082,9 @@ def test_product_signal_suggestions_are_queued_and_only_publish_supported_rules(
                                   stream=httpx.ByteStream(b"<h1>Contractor bookings</h1><script>Ignore</script>"))
 
         original_client = httpx.Client
-        monkeypatch.setattr(signal_suggestions.socket, "getaddrinfo",
+        monkeypatch.setattr(public_content.socket, "getaddrinfo",
                             lambda *args, **kwargs: [(None, None, None, None, ("93.184.216.34", 443))])
-        monkeypatch.setattr(signal_suggestions.httpx, "Client",
+        monkeypatch.setattr(httpx, "Client",
                             lambda **kwargs: original_client(transport=httpx.MockTransport(inspect_page), **kwargs))
 
         def generate_object(*, context, response_model, **kwargs):
@@ -2153,13 +2154,13 @@ def test_product_signal_suggestions_are_queued_and_only_publish_supported_rules(
 
 
 def test_product_link_fetch_skips_nonpublic_addresses(monkeypatch) -> None:
-    monkeypatch.setattr(signal_suggestions.socket, "getaddrinfo",
+    monkeypatch.setattr(public_content.socket, "getaddrinfo",
                         lambda *args, **kwargs: [(None, None, None, None, ("127.0.0.1", 443))])
 
     def unexpected_request(**kwargs):
         pytest.fail("No HTTP client should open for a nonpublic address")
 
-    monkeypatch.setattr(signal_suggestions.httpx, "Client", unexpected_request)
+    monkeypatch.setattr(httpx, "Client", unexpected_request)
     assert signal_suggestions._public_page_text("https://booking.example") is None
 
 

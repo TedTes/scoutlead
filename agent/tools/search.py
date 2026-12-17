@@ -206,7 +206,7 @@ class SearchTool:
         url = str(self.endpoint or "https://api.search.brave.com/res/v1/web/search")
         separator = "&" if "?" in url else "?"
         response = httpx.get(
-            f"{url}{separator}{urlencode({'q': query, 'count': limit})}",
+            f"{url}{separator}{urlencode({'q': query, 'count': min(limit, 20)})}",
             timeout=self.timeout_seconds,
             headers={"X-Subscription-Token": self.api_key or "", "Accept": "application/json"},
         )

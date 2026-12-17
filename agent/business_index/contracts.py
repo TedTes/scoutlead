@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from typing import Any
 
 from business_attributes.repository import BusinessAttributeKey
 from business_index.schemas import FactOperator, FactPredicate, SearchContract
+from source_providers.registry import SourceProviderRegistry
 from source_requests.schemas import (
     SearchCriterionMode,
     SearchIntentCriterion,
@@ -102,14 +104,28 @@ def search_contract_hash(
     return hashlib.sha256(encoded).hexdigest()
 
 
-def fact_catalog_for_prompt() -> dict[str, dict[str, Any]]:
-    return SUPPORTED_FACTS
+def fact_catalog_for_prompt(registry: SourceProviderRegistry | None = None) -> dict[str, dict[str, Any]]:
+    facts = dict(SUPPORTED_FACTS)
+    if registry:
+        for provider in registry.providers(enabled_only=True):
+            dataset = registry.config(provider.id).get("dataset")
+            if dataset is None:
+                continue
+            for key, signal in dataset.signals.items():
+                operators = ["equals"]
+                if signal.kind == "number":
+                    operators += ["less_than", "less_than_or_equal", "greater_than", "greater_than_or_equal"]
+                facts[key] = {"type": signal.kind, "operators": operators, "label": signal.label,
+                              "provider": provider.id}
+    return facts
 
 
-def compile_fact_predicate(criterion: SearchIntentCriterion) -> FactPredicate | None:
-    if not criterion.attribute_key or criterion.attribute_key not in SUPPORTED_FACTS:
+def compile_fact_predicate(
+    criterion: SearchIntentCriterion, registry: SourceProviderRegistry | None = None,
+) -> FactPredicate | None:
+    definition = fact_catalog_for_prompt(registry).get(criterion.attribute_key)
+    if definition is None:
         return None
-    definition = SUPPORTED_FACTS[criterion.attribute_key]
     operator_value = (criterion.operator or "").strip().lower()
     if operator_value not in definition["operators"]:
         return None
@@ -127,13 +143,13 @@ def compile_fact_predicate(criterion: SearchIntentCriterion) -> FactPredicate | 
             return None
         normalized_value = value
     elif definition["type"] == "number":
-        if not isinstance(value, (int, float)) or isinstance(value, bool):
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
             return None
         normalized_value = float(value)
     else:
         if not isinstance(value, str):
             return None
-        normalized_value = value
+        normalized_value = value.strip().casefold() if definition.get("provider") else value
     if definition["type"] == "enum":
         allowed = set(definition.get("values") or [])
         values = normalized_value if isinstance(normalized_value, tuple) else (normalized_value,)

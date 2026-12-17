@@ -13,6 +13,7 @@ from source_providers.catalog import (
     SourceTemplateSpec,
     niche_slug_for_category,
 )
+from source_providers.datasets import StructuredDataset
 
 
 class SourceProviderRegistry:
@@ -58,6 +59,7 @@ class SourceProviderRegistry:
         search_configured: bool,
         openstreetmap_enabled: bool,
         apify_sources: Iterable[dict[str, Any]] = (),
+        structured_sources: Iterable[dict[str, Any]] = (),
         source_templates: Iterable[dict[str, Any]] = (),
         google_places_config: dict[str, Any] | None = None,
     ) -> "SourceProviderRegistry":
@@ -88,6 +90,23 @@ class SourceProviderRegistry:
             {"id": OPENSTREETMAP_PROVIDER_ID, "enabled": openstreetmap_enabled},
             *configured_apify_sources,
         ]
+        occupied = set(SOURCE_PROVIDERS) | {
+            str(source.get("id") or source.get("provider_id")) for source in configured_apify_sources
+        }
+        for source in structured_sources:
+            dataset = StructuredDataset.model_validate(source)
+            if dataset.id in occupied:
+                raise ValueError(f"Dataset provider ID is reserved or duplicated: {dataset.id}")
+            occupied.add(dataset.id)
+            provider_configs.append({
+                "id": dataset.id, "label": dataset.label, "enabled": dataset.enabled,
+                "adapter_kind": "structured_dataset", "priority": dataset.priority,
+                "capabilities": {"structured_dataset", *dataset.signals},
+                "roles": {"discover", "verify"} if dataset.signals else {"discover"},
+                "country_codes": dataset.country_codes, "retention": "mapped_records",
+                "cost": "configured",
+                "dataset": dataset,
+            })
         return cls(
             provider_configs=provider_configs,
             template_configs=source_templates,
@@ -157,6 +176,9 @@ class SourceProviderRegistry:
                 priority=int(config.get("priority") or 30),
                 cost=str(config.get("cost") or "metered"),
                 detail=str(config.get("detail") or ""),
+                roles=frozenset(config.get("roles") or {"discover"}),
+                country_codes=frozenset(config.get("country_codes") or []),
+                retention=str(config.get("retention") or "source_policy"),
             )
         else:
             current = replace(

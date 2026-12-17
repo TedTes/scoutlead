@@ -9,6 +9,7 @@ from tools.base import ToolResult
 from tools.discovery.apify_actor import ApifyActorDiscoveryAdapter
 from tools.discovery.google_places import GooglePlacesDiscoveryAdapter
 from tools.discovery.openstreetmap import OpenStreetMapDiscoveryAdapter
+from tools.discovery.structured_dataset import StructuredDatasetAdapter
 from tools.google_places_budget import GooglePlacesRequestBudget
 from tools.search import SearchTool
 from tools.source_adapters import ConfiguredSearchAdapter, SeedAdapter, SourceAdapter
@@ -79,6 +80,8 @@ class SourceAdapterRegistry:
                 adapters.append(OpenStreetMapDiscoveryAdapter(timeout_seconds=timeout_seconds))
             elif provider.adapter_kind == "seed":
                 adapters.append(SeedAdapter())
+            elif provider.adapter_kind == "structured_dataset":
+                adapters.append(StructuredDatasetAdapter(config["dataset"], timeout_seconds=timeout_seconds))
             elif provider.adapter_kind == "apify_actor":
                 adapters.append(
                     ApifyActorDiscoveryAdapter(
@@ -102,6 +105,12 @@ class SourceAdapterRegistry:
                 {"provider_id": source.provider_id, "campaign_source_id": source.id},
             )
         return adapter.run(source, context)
+
+    def discover(self, source: CampaignSourceRead, context: dict[str, Any]) -> ToolResult:
+        provider = self.provider_registry.provider(source.provider_id)
+        if provider is None or not provider.enabled or "discover" not in provider.roles:
+            raise ConfigurationError("The discovery source is unavailable.", {"provider_id": source.provider_id})
+        return self.run(source, context)
 
     def missing_configuration(self, provider_ids: list[str]) -> list[str]:
         missing = []

@@ -1,4 +1,5 @@
 import json
+from threading import Event
 from types import SimpleNamespace
 
 import httpx
@@ -712,3 +713,181 @@ def test_saved_question_only_opener_can_accept_details_from_the_scope_card():
         assert plan.scope.questions[0].question == "Which businesses should we look for?"
         scope = search_scope_context(session, product, opening.id, plan.scope.selection, registry, chat_id="old")
         assert scope["audiences"] == [] and scope["markets"] == []
+
+
+def test_live_product_search_uses_an_operator_configured_dataset(monkeypatch):
+    from business_attributes.repository import BusinessAttributeRepository, attribute_value
+    from db.models import RunPipelineEventModel
+    from tools.discovery import structured_dataset
+    from tools.source_registry import SourceAdapterRegistry
+
+    registry = SourceProviderRegistry.configured(
+        google_places_configured=False, search_configured=False, openstreetmap_enabled=False,
+        structured_sources=[{
+            "id": "licenses", "label": "Public licenses", "url": "https://dataset.example/current.csv",
+            "format": "csv", "retain_records": True, "country_codes": ["CA"],
+            "fields": {"name": "Company", "id": "Number", "website": "Website", "region": "Province"},
+            "search_fields": ["Activity"], "filters": {"activity": {"column": "Activity"}},
+            "signals": {"licenses_active": {"column": "Active", "label": "Active license", "kind": "boolean"}},
+        }, {
+            "id": "directory", "label": "Industry Directory", "url": "https://dataset.example/directory.json",
+            "format": "json", "records_key": "entries", "retain_records": True, "country_codes": ["CA"],
+            "fields": {"name": "business"}, "search_fields": ["industry"],
+        }],
+    )
+    lead_delivered = Event()
+    directory_fetch_started = Event()
+
+    def fetch_dataset(url, **_kwargs):
+        if url.endswith(".json"):
+            directory_fetch_started.set()
+            assert lead_delivered.wait(5), "The first source should publish a qualified lead without waiting for this feed"
+            return b'{"entries":[]}', url
+        assert directory_fetch_started.wait(5), "Independent source requests should start in parallel"
+        return (
+            b"Company,Number,Website,Province,Activity,Active\n"
+            b"Example Labs,AB-7,https://examplelabs.ca,Alberta,Testing,true\n"
+            b"Former Labs,AB-8,https://formerlabs.ca,Alberta,Testing,false\n"
+            b"Other Region,BC-3,https://otherregion.ca,British Columbia,Testing,true\n"
+            b"Other Industry,AB-9,https://otherindustry.ca,Alberta,Painting,true\n",
+            url,
+        )
+
+    monkeypatch.setattr(structured_dataset, "fetch_public_content", fetch_dataset)
+    engine = create_engine("sqlite:///:memory:")
+    create_database(engine)
+    with Session(engine, expire_on_commit=False) as session:
+        product = ProductService(session, workspace_id="workspace:dataset").create(
+            BasicProductCreate(product_name="Lab inventory"),
+        )
+        queue = QueueRepository(session)
+        plan_job = queue.claim_next()
+        plan_job.payload = {
+            **plan_job.payload,
+            "proposal": {
+                "target": "Licensed testing labs", "category": "Testing laboratories", "country_code": "CA",
+                "queries": [{"capability": "licenses_active", "query": "testing labs",
+                             "filters": [{"key": "activity", "value": "Testing"}]},
+                            {"provider_id": "directory", "query": "testing"}],
+                "criteria": [{"id": "active", "mode": "required", "description": "Active license",
+                              "attribute_key": "licenses_active", "operator": "equals", "value": True}],
+            },
+        }
+        queue.complete(plan_job.id)
+        plan = read_prepared_search(session, product, registry)
+        assert plan.sources == ["Industry Directory", "Public licenses"] and plan.criteria[0].verifiable
+        run = start_prepared_search(
+            session, product, RunPreparedSearch(
+                version_id=plan.version_id, request_id="dataset", geography="Alberta", enforced_criteria=["1"],
+            ), registry,
+        )
+        refresh = BusinessIndexRefreshService(
+            session=session, registry=SourceAdapterRegistry(search_tool=SearchTool(), provider_registry=registry),
+            embedding=FakeEmbeddingClient(), auditor=None,
+            campaigns=CampaignService(
+                session=session, llm=FakeWorkflowLLM(), browser=DirectHttpBrowserTool(),
+                search_tool=SearchTool(), embedding=FakeEmbeddingClient(),
+            ),
+        )
+        original_write = refresh.campaigns.materialize_existing_matches
+
+        def materialize(*args, **kwargs):
+            leads = original_write(*args, **kwargs)
+            if leads:
+                lead_delivered.set()
+            return leads
+
+        monkeypatch.setattr(refresh.campaigns, "materialize_existing_matches", materialize)
+        monkeypatch.setattr(worker, "business_index_refresh_service", lambda **_: refresh)
+        monkeypatch.setattr(worker, "source_provider_registry", lambda _: registry)
+        job = queue.claim_next()
+        worker._execute_job(session, SimpleNamespace(), job)
+        queue.complete(job.id)
+        lead, = LeadRepository(session).list_by_campaign(run.id)
+        assessment, = LeadRead.model_validate(lead).buyer_match
+        assert assessment.status == "verified" and assessment.source == "licenses"
+        assert assessment.source_url == "https://dataset.example/current.csv"
+        fact = BusinessAttributeRepository(session).map_for_businesses([lead.business_id])[lead.business_id]
+        assert attribute_value(fact["licenses_active"]) is True
+        assert lead_delivered.is_set()
+        event_count = session.scalar(select(RunPipelineEventModel.id).where(
+            RunPipelineEventModel.campaign_id == run.id,
+            RunPipelineEventModel.provider_id == "directory",
+            RunPipelineEventModel.stage == "source_fetch",
+            RunPipelineEventModel.status == "completed",
+        ))
+        assert event_count
+
+
+def test_configured_tavily_discovers_a_business_from_its_official_website(monkeypatch):
+    from tools.discovery import public_web
+    from tools.source_registry import SourceAdapterRegistry
+
+    visited = []
+    searches = []
+
+    def fake_page(url, **_kwargs):
+        visited.append(url)
+        return (
+            b'<script type="application/ld+json">{"@type":"Organization","name":"Example Laboratories",'
+            b'"url":"https://examplelabs.ca/","address":{"addressLocality":"Ottawa"}}</script>',
+            "https://examplelabs.ca/",
+        )
+
+    monkeypatch.setattr(public_web, "fetch_public_content", fake_page)
+
+    def fake_tavily(url, *, json, **_kwargs):
+        assert url == "https://api.tavily.com/search"
+        assert json["search_depth"] == "basic"
+        searches.append(json["query"])
+        return httpx.Response(200, request=httpx.Request("POST", url), json={"results": [
+            {"title": "The best 20 laboratories", "url": "https://www.yellowpages.ca/"},
+            {"title": "Some laboratory hiring news", "url": "https://publisher.ca/news/labs"},
+            {"title": "Open opportunities", "url": "https://examplelabs.ca/careers/analyst"},
+        ]})
+
+    monkeypatch.setattr(httpx, "post", fake_tavily)
+    search_tool = SearchTool(provider="tavily", api_key="test-key")
+    registry = SourceProviderRegistry.configured(
+        google_places_configured=False, search_configured=search_tool.is_configured,
+        openstreetmap_enabled=False,
+    )
+    engine = create_engine("sqlite:///:memory:")
+    create_database(engine)
+    with Session(engine, expire_on_commit=False) as session:
+        product = ProductService(session, workspace_id="workspace:tavily").create(
+            BasicProductCreate(product_name="Hiring software"),
+        )
+        queue = QueueRepository(session)
+        plan_job = queue.claim_next()
+        plan_job.payload = {**plan_job.payload, "proposal": {
+            "target": "Laboratories hiring analysts",
+            "category": "Laboratories",
+            "queries": [{"capability": "public_web", "query": "laboratories hiring analysts in {geography}"}],
+        }}
+        queue.complete(plan_job.id)
+        plan = read_prepared_search(session, product, registry)
+        assert plan.sources == ["Public web search"]
+        run = start_prepared_search(session, product, RunPreparedSearch(
+            version_id=plan.version_id, request_id="tavily-local-search", geography="Ottawa, Ontario, Canada",
+        ), registry)
+        campaigns = CampaignService(
+            session=session, llm=FakeWorkflowLLM(), browser=DirectHttpBrowserTool(),
+            search_tool=search_tool, embedding=FakeEmbeddingClient(),
+        )
+        refresh = BusinessIndexRefreshService(
+            session=session, registry=SourceAdapterRegistry(search_tool=search_tool, provider_registry=registry),
+            embedding=FakeEmbeddingClient(), auditor=None, campaigns=campaigns,
+        )
+        monkeypatch.setattr(worker, "business_index_refresh_service", lambda **_: refresh)
+        monkeypatch.setattr(worker, "source_provider_registry", lambda _: registry)
+        job = queue.claim_next()
+        worker._execute_job(session, SimpleNamespace(), job)
+        queue.complete(job.id)
+        lead, = LeadRepository(session).list_by_campaign(run.id)
+        assert lead.company_name == "Example Laboratories"
+        assert lead.website_url == "https://examplelabs.ca/"
+        source_item, = session.scalars(select(SourceItemModel).where(SourceItemModel.job_id == job.id))
+        assert source_item.raw_payload["raw"]["source_url"] == "https://examplelabs.ca/careers/analyst"
+    assert searches == ["laboratories hiring analysts in Ottawa, Ontario, Canada"]
+    assert visited == ["https://examplelabs.ca/"]

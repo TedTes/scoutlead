@@ -1,0 +1,62 @@
+from __future__ import annotations
+
+import ipaddress
+import socket
+from time import monotonic
+
+import httpx
+
+
+def fetch_public_content(
+    link: str, *, max_bytes: int, timeout: float, allow_partial: bool = False,
+    html_only: bool = False, https_only: bool = False, expected_host: str | None = None,
+) -> tuple[bytes, str] | None:
+    """Fetch a bounded public response and check each redirect destination."""
+    try:
+        url = httpx.URL(link)
+        deadline = monotonic() + timeout
+        for _ in range(3):
+            time_left = deadline - monotonic()
+            protocols = {"https"} if https_only else {"http", "https"}
+            if (time_left <= 0 or url.scheme not in protocols or url.username or url.password or not url.host
+                    or (expected_host and url.host.removeprefix("www.") != expected_host)):
+                return None
+            port = 443 if url.scheme == "https" else 80
+            if url.port not in {None, port}:
+                return None
+            host = url.raw_host.decode("ascii")
+            addresses = {
+                ipaddress.ip_address(record[4][0])
+                for record in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            }
+            if not addresses or any(not address.is_global or address.is_multicast for address in addresses):
+                return None
+            address = min(addresses, key=lambda item: (item.version, str(item)))
+            with httpx.Client(timeout=min(4.0, time_left), trust_env=False) as client, client.stream(
+                "GET", url.copy_with(host=str(address)), follow_redirects=False,
+                headers={"Host": url.netloc.decode("ascii"), "Accept-Encoding": "identity"},
+                extensions={"sni_hostname": host},
+            ) as response:
+                if response.is_redirect and (location := response.headers.get("location")):
+                    url = url.join(location)
+                    continue
+                if (response.status_code != 200
+                        or (html_only and "text/html" not in response.headers.get("content-type", ""))
+                        or response.headers.get("content-encoding", "identity") != "identity"):
+                    return None
+                content = bytearray()
+                for chunk in response.iter_raw():
+                    if len(content) + len(chunk) > max_bytes:
+                        if not allow_partial:
+                            return None
+                        content.extend(chunk[:max_bytes - len(content)])
+                        break
+                    content.extend(chunk)
+                    if monotonic() >= deadline:
+                        if not allow_partial:
+                            return None
+                        break
+                return bytes(content), str(url)
+    except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError):
+        return None
+    return None

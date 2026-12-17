@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import re
+from datetime import timedelta
 from itertools import product as combinations
 from typing import Literal
 
@@ -19,12 +22,13 @@ from job_queue.schemas import JobStatus, JobType
 from products.discovery_policy import validate_google_places_query
 from products.schemas import ProductRead
 from products.search_planning import (
-    BuyerSearchProposal, ProposedQuery, SearchScopeQuestion, SearchScopeRating, SearchScopeSelection, discovery_queries,
+    BuyerSearchProposal, ProposedQuery, SearchScopeQuestion, SearchScopeRating, SearchScopeSelection, SuggestedSearchSource, discovery_queries,
     needs_geography, scope_audiences, scope_offers, search_chat_jobs, search_plan_content,
     search_plan_jobs, usable_geography,
 )
 from shared.errors import ValidationError
-from source_providers.catalog import GOOGLE_PLACES_PROVIDER_ID, OPENSTREETMAP_PROVIDER_ID
+from shared.utils import utcnow
+from source_providers.catalog import CONFIGURED_SEARCH_PROVIDER_ID, GOOGLE_PLACES_PROVIDER_ID, OPENSTREETMAP_PROVIDER_ID
 from source_providers.registry import SourceProviderRegistry
 from source_requests.compiler import SourceRequestCompiler
 from source_requests.schemas import SearchCriterionMode, SourceRequestCreate, SourceRequestIntent, SourceTask
@@ -97,6 +101,7 @@ class PreparedRunRead(BaseModel):
     progress: PreparedSearchProgress | None = None
     resume_at: str | None = None
     refinement: str | None = None
+    source_failures: int = 0
 
 
 class PreparedSearchRead(BaseModel):
@@ -113,6 +118,7 @@ class PreparedSearchRead(BaseModel):
     google_requests_today: int | None = None
     google_requests_month: int | None = None
     provider_costs: list[str] = Field(default_factory=list)
+    suggested_sources: list[SuggestedSearchSource] = Field(default_factory=list)
     unavailable_filters: list[str] = Field(default_factory=list)
     unavailable_requirements: list[UnavailableRequirementRead] = Field(default_factory=list)
     can_run_with_scope_changes: bool = False
@@ -140,22 +146,22 @@ class RunPreparedSearch(BaseModel):
     scope: SearchScopeSelection | None = None
 
 
-def _criteria(proposal: BuyerSearchProposal):
+def _criteria(proposal: BuyerSearchProposal, registry: SourceProviderRegistry):
     # IDs belong to the version, so repeated or missing semantic labels cannot
     # cause one checkbox to enforce a different criterion.
     for index, criterion in enumerate(proposal.criteria):
-        yield str(index + 1), criterion, compile_fact_predicate(criterion)
+        yield str(index + 1), criterion, compile_fact_predicate(criterion, registry)
 
 
 def _unavailable_requirements(
-    proposal: BuyerSearchProposal, prompt: str | None, *, scoped: bool,
+    proposal: BuyerSearchProposal, prompt: str | None, registry: SourceProviderRegistry, *, scoped: bool,
 ) -> list[UnavailableRequirementRead]:
     if not prompt and not scoped:
         return []
     return [UnavailableRequirementRead(
                 id=key, label=criterion.description, evidence_needed=criterion.evidence_requirement,
                 excluded=criterion.mode == SearchCriterionMode.EXCLUDED,
-            ) for key, criterion, predicate in _criteria(proposal)
+            ) for key, criterion, predicate in _criteria(proposal, registry)
             if predicate is None and criterion.mode != SearchCriterionMode.ALTERNATIVE]
 
 
@@ -198,7 +204,7 @@ def _needs_text_answer(question: SearchScopeQuestion, proposal: BuyerSearchPropo
     return (
         question.field == "context"
         or (question.field == "audience" and not scope_audiences(proposal, registry, include_unavailable=True))
-        or (question.field == "offer" and not scope_offers(proposal))
+        or (question.field == "offer" and not scope_offers(proposal, registry))
     )
 
 
@@ -207,7 +213,7 @@ def _scope_read(
 ) -> SearchScopeRead | None:
     if not _is_scoped(version, proposal):
         return None
-    offers = scope_offers(proposal)
+    offers = scope_offers(proposal, registry)
     audiences = scope_audiences(proposal, registry, include_unavailable=True)
     sourced_audiences = [key for key, audience in audiences.items() if audience.queries]
     saved = SearchScopeSelection.model_validate(version.payload.get("starter_scope") or {})
@@ -250,7 +256,7 @@ def _selected_cities(scope: SearchScopeSelection) -> list[dict]:
 def _validate_scope(
     proposal: BuyerSearchProposal, scope: SearchScopeSelection, registry: SourceProviderRegistry, *, running: bool,
 ) -> dict:
-    offers = scope_offers(proposal)
+    offers = scope_offers(proposal, registry)
     audiences = scope_audiences(proposal, registry, include_unavailable=not running)
     if set(scope.offer_ids) - offers.keys() or set(scope.audience_ids) - audiences.keys():
         raise ValidationError("A selected search option is unavailable. Review the current search scope.")
@@ -341,9 +347,9 @@ def read_prepared_search(
     )
     queries = list({query.provider_id: query for query in queries}.values())
     scope = _scope_read(latest, proposal, queries, registry)
-    requirements = _unavailable_requirements(proposal, prompt, scoped=scope is not None)
+    requirements = _unavailable_requirements(proposal, prompt, registry, scoped=scope is not None)
     unavailable = []
-    if proposal.scope_offers and not scope_offers(proposal):
+    if proposal.scope_offers and not scope_offers(proposal, registry):
         unavailable.extend(offer.condition.description for offer in proposal.scope_offers)
     geography = usable_geography(proposal.geography, queries)
     google_today, google_month = (None, None)
@@ -370,12 +376,13 @@ def read_prepared_search(
         result_limit=proposal.result_limit, audience_options=proposal.audience_options,
         sources=[provider.label for query in queries if (provider := registry.provider(query.provider_id))],
         google_requests_today=google_today, google_requests_month=google_month, provider_costs=costs,
+        suggested_sources=proposal.suggested_sources if not queries or requirements else [],
         unavailable_filters=[requirement.label for requirement in requirements] + unavailable,
         unavailable_requirements=requirements,
         can_run_with_scope_changes=bool(queries and not clarification and not needs_details and not unavailable and requirements),
         criteria=[PreparedCriterionRead(id=key, label=criterion.description, effect=criterion.mode,
                                       evidence_needed=criterion.evidence_requirement, verifiable=predicate is not None)
-                  for key, criterion, predicate in _criteria(proposal)],
+                  for key, criterion, predicate in _criteria(proposal, registry)],
         scope=scope,
         latest_run=latest_run,
     )
@@ -384,6 +391,7 @@ def read_prepared_search(
 def _read_run(session: Session, run: CampaignModel) -> PreparedRunRead:
     report = PreparedRunRead.model_validate(run)
     inputs = run.source_inputs or {}
+    report.source_failures = int(inputs.get("source_failures") or 0)
     report.version_id = inputs.get("buyer_plan_version")
     report.geography = (inputs.get("search_intent") or {}).get("location") or None
     report.result_limit = run.max_leads
@@ -451,7 +459,7 @@ def start_prepared_search(
         raise ValidationError("Complete the missing search details before running.")
     unavailable = {
         requirement.id for requirement in _unavailable_requirements(
-            proposal, version.payload.get("search_prompt"), scoped=scoped,
+            proposal, version.payload.get("search_prompt"), registry, scoped=scoped,
         )
     }
     released = set(request.released_requirements)
@@ -461,7 +469,7 @@ def start_prepared_search(
         raise ValidationError("The connected sources cannot verify all selected requirements.")
     proposed_queries = discovery_queries(proposal, registry)
     audiences = scope_audiences(proposal, registry)
-    offers = scope_offers(proposal)
+    offers = scope_offers(proposal, registry)
     if (not proposed_queries and not audiences) or (proposal.scope_offers and not offers) or (
         proposal.scope_audiences and not audiences
     ):
@@ -488,7 +496,7 @@ def start_prepared_search(
     ):
         raise ValidationError("Choose a city or region for this search.")
 
-    criteria = list(_criteria(proposal))
+    criteria = list(_criteria(proposal, registry))
     selected = set(request.enforced_criteria)
     enforceable = {key for key, _, predicate in criteria if predicate is not None}
     if selected - enforceable:
@@ -498,7 +506,7 @@ def start_prepared_search(
     for key, criterion, predicate in criteria:
         if key in selected and predicate is not None:
             (none_of if criterion.mode == SearchCriterionMode.EXCLUDED else all_of).append(predicate)
-    alternative_filters = [(offer, compile_fact_predicate(offer.condition)) for offer in selected_offers]
+    alternative_filters = [(offer, compile_fact_predicate(offer.condition, registry)) for offer in selected_offers]
     rating_predicate = None
     if scope and scope.rating is not None:
         rating_predicate = FactPredicate(
@@ -551,6 +559,17 @@ def start_prepared_search(
             "evidence_needed": "Google business listing rating", "effect": "required", "required": False,
             "predicate": rating_predicate.as_dict(),
         })
+    contract_key = search_contract_hash(intent, contract)
+    route_inputs = [
+        task.model_dump(mode="json", exclude={"max_results", "budget_limit"}) for task in tasks
+    ]
+    search_key = hashlib.sha256(json.dumps([contract_key, route_inputs], sort_keys=True).encode()).hexdigest()
+    previous_run = session.scalar(select(CampaignModel).where(
+        CampaignModel.product_id == product.id, CampaignModel.status == CampaignStatus.COMPLETED.value,
+        CampaignModel.source_inputs["buyer_source_scope"].as_string() == search_key,
+        CampaignModel.completed_at >= utcnow() - timedelta(days=1),
+    ).order_by(CampaignModel.completed_at.desc(), CampaignModel.id.desc()).limit(1))
+    overflow = (previous_run.source_inputs or {}).get("retained_overflow", []) if previous_run else []
     repository = CampaignRepository(session, workspace_id=product.workspace_id)
     run = repository.create(CampaignCreate(
         product_id=product.id, name=(category_label if selected_audiences else proposal.target)[:230],
@@ -564,7 +583,8 @@ def start_prepared_search(
             "released_requirements": sorted(released),
             **({"search_scope": scope.model_dump(mode="json")} if scope else {}),
             "discovery_tasks": [task.model_dump(mode="json") for task in tasks],
-            "search_contract_hash": search_contract_hash(intent, contract),
+            "search_contract_hash": contract_key, "buyer_source_scope": search_key,
+            **({"retained_overflow": overflow} if overflow else {}),
             "business_index_segment_id": segment.id,
             "business_index_contract": {"opportunity_type": OpportunityType.ANY.value, "search_contract": contract.as_dict()},
             "buyer_criteria": findings,
@@ -593,6 +613,11 @@ def _compile_queries(
     base_intent = None
     tasks: list[SourceTask] = []
     for proposed in queries:
+        provider = registry.provider(proposed.provider_id)
+        if not provider or not provider.enabled or (
+            proposal.country_code and provider.country_codes and proposal.country_code not in provider.country_codes
+        ):
+            continue
         query = proposed.query
         if proposal.geography and proposal.geography.casefold() != geography.casefold():
             query = re.sub(re.escape(proposal.geography), lambda _: geography, query, flags=re.I)
@@ -620,7 +645,24 @@ def _compile_queries(
                 reason="Find businesses for the proposed buyer profile.",
                 input={"business_category": intent.business_category, "location": geography},
             ))
-        else:
+        elif proposed.provider_id == CONFIGURED_SEARCH_PROVIDER_ID or provider.adapter_kind == "structured_dataset":
+            dataset = registry.config(provider.id).get("dataset")
+            filters = proposed.filter_values()
+            if dataset is not None and not dataset.validate_filters(filters):
+                raise ValidationError("One or more filters do not match the configured dataset.")
+            tasks.append(SourceTask(
+                provider_id=provider.id, query=intent.search_query, max_results=min(limit, 20),
+                stage=provider.stage, priority=provider.priority,
+                reason="Find businesses for the proposed buyer profile.",
+                input={
+                    "business_category": intent.business_category, "location": geography,
+                    "country": proposal.country_code or "", "filters": filters,
+                    **({"verified_businesses": True} if dataset is None else {
+                        "terms": proposed.terms or ("" if filters else proposed.query.replace("{geography}", "").strip()),
+                    }),
+                },
+            ))
+        elif provider.adapter_kind == "apify_actor":
             tasks.extend(compiler.compile_apify_source(
                 request=inputs, product=product_data, source_config=registry.config(proposed.provider_id), intent=intent,
             ).tasks)

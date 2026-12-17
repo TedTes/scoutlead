@@ -7,6 +7,7 @@ from campaigns.schemas import CampaignRead
 from products.schemas import DiscoverySource, DiscoverySourceType, ProductRead
 from shared.errors import ConfigurationError
 from tools.base import ToolResult, ToolSlot, measured_tool_result
+from tools.discovery.public_web import verified_web_businesses
 from tools.search import SearchTool
 
 
@@ -37,16 +38,12 @@ class ConfiguredSearchAdapter:
         discovery_source = DiscoverySource(type=source_type, value=query, limit=limit)
 
         def action() -> list[dict[str, Any]]:
-            return [
-                result.model_dump(mode="json")
-                for result in self.search_tool.search(
-                    product=product,
-                    campaign=campaign,
-                    source=discovery_source,
-                    limit=limit,
-                    query=query,
-                )
-            ]
+            rows = self.search_tool.search(
+                product=product, campaign=campaign, source=discovery_source, limit=limit, query=query,
+            )
+            if source.input.get("verified_businesses"):
+                rows = verified_web_businesses(rows, location=str(source.input.get("location") or ""))
+            return [result.model_dump(mode="json") for result in rows]
 
         return measured_tool_result(
             provider=self.provider_id,

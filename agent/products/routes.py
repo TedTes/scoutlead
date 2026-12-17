@@ -185,7 +185,7 @@ def add_product_search_chat_message(
     enqueue_chat_message(
         session, product, str(chat_id), str(request.request_id), request.message, selected_scope=selected_scope,
         expected_version_id=request.version_id if selected_scope is not None else None,
-        confirm_scope=request.confirm_scope,
+        confirm_scope=request.confirm_scope, registry=registry,
     )
     return read_search_chat(session, product, str(chat_id), registry, services.google_places_budget)
 

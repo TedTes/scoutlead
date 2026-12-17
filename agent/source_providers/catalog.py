@@ -25,6 +25,9 @@ class SourceProviderSpec:
     priority: int = 100
     cost: str = "metered"
     detail: str = ""
+    roles: frozenset[str] = frozenset({"discover"})
+    country_codes: frozenset[str] = frozenset()
+    retention: str = "source_policy"
 
 
 @dataclass(frozen=True)
@@ -48,6 +51,8 @@ SOURCE_PROVIDERS: dict[str, SourceProviderSpec] = {
         stage=1,
         priority=10,
         detail="Structured local-business discovery.",
+        roles=frozenset({"discover", "verify"}),
+        retention="restricted",
     ),
     OPENSTREETMAP_PROVIDER_ID: SourceProviderSpec(
         id=OPENSTREETMAP_PROVIDER_ID,
@@ -66,7 +71,8 @@ SOURCE_PROVIDERS: dict[str, SourceProviderSpec] = {
         capabilities=frozenset({"public_web", "official_website", "directory_reference"}),
         stage=2,
         priority=25,
-        detail="Verification and enrichment for already identified businesses.",
+        detail="Discover businesses from official websites and find public evidence.",
+        roles=frozenset({"discover", "verify"}),
     ),
     SEED_PROVIDER_ID: SourceProviderSpec(
         id=SEED_PROVIDER_ID,
