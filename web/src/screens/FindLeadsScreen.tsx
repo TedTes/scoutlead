@@ -40,7 +40,7 @@ function slug(text: string) {
  * Running the search opens its own page, where its leads come in.
  */
 export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; onRunStarted?: (runId: string) => void }) {
-  const { selectedProductId, selectedProduct, territoryApi, refreshDiscoveryRuns } = useAppData();
+  const { selectedProductId, territoryApi, refreshDiscoveryRuns } = useAppData();
   const [view, setView] = useState<SearchSpecView>();
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -172,16 +172,6 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
   const openSuggestions = suggestions?.buyer_types.filter(({ label }) => !inSearch.has(label.toLowerCase())) ?? [];
 
   return <section className="find-leads" aria-label="Find leads">
-    <header className="find-leads-header">
-      {/* The top bar titles the page; the body opens with who buys the product. */}
-      <p>{suggestions?.summary || (selectedProduct ? `Choose who to look for and where.` : "")}</p>
-      <button type="button" className="secondary" disabled={view.suggestions_status === "pending"}
-        onClick={() => void territoryApi.refreshSearchSuggestions(productId).then(setView, () =>
-          setError("Couldn’t refresh the suggestions."))}>
-        <RefreshCw size={14} /> Suggest again
-      </button>
-    </header>
-
     {view.suggestions_status === "pending" ? <p role="status" className="find-leads-wait">
       <LoaderCircle size={16} className="sl-spin" /> Working out who buys this product…</p> : null}
     {view.suggestions_status === "failed" ? <p role="alert" className="audience-row-error">
@@ -237,10 +227,16 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
           </select>
           <button type="submit" className="secondary">Add</button>
           <button type="button" className="secondary" onClick={() => setNewAudience(undefined)}>Cancel</button>
-        </form> : <button type="button" className="find-leads-link" disabled={busy || spec.audiences.length >= 8}
-          onClick={() => setNewAudience({ label: "", keywords: "", channel: "local" })}><Plus size={14} /> Add your own</button>}
+        </form> : <div className="find-leads-who-actions">
+          <button type="button" className="find-leads-link" disabled={busy || spec.audiences.length >= 8}
+            onClick={() => setNewAudience({ label: "", keywords: "", channel: "local" })}><Plus size={14} /> Add your own</button>
+          <button type="button" className="find-leads-link" disabled={view.suggestions_status === "pending"}
+            onClick={() => void territoryApi.refreshSearchSuggestions(productId).then(setView, () =>
+              setError("Couldn’t refresh the suggestions."))}><RefreshCw size={13} /> Suggest again</button>
+        </div>}
         {openSuggestions.length ? <details className="find-leads-suggestions">
           <summary>Suggested buyers ({openSuggestions.length})</summary>
+          {suggestions?.summary ? <p className="find-leads-summary">{suggestions.summary}</p> : null}
           <ul className="find-leads-buyers">
             {openSuggestions.map((buyer) => <li key={buyer.label}>
               <div>

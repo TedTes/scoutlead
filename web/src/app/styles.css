@@ -21336,3 +21336,26 @@ details.find-leads-notes > ul {
   flex: 0 0 auto;
   white-space: nowrap;
 }
+
+.find-leads-who-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+
+.find-leads-who-actions .find-leads-link {
+  align-items: center;
+  display: inline-flex;
+  gap: 4px;
+  padding-left: 0;
+}
+
+.find-leads-summary {
+  color: var(--muted);
+  font-size: 12px;
+  margin: 0 0 8px;
+}
+
+.find-leads {
+  padding-top: 16px;
+}
