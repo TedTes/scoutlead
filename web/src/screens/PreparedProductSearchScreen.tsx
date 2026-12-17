@@ -500,7 +500,8 @@ export function PreparedProductSearchScreen({
           if (!message && turn.status === "failed" && turn.id !== lastTurn?.id) return null;
           return <div className="search-chat-turn" key={turn.id}>
             {message ? <p className="search-chat-user">{message}</p> : null}
-            {turn.reply && !((showStarter || collectingDetails || plan?.status === "blocked") && turn.id === lastTurn?.id)
+            {turn.reply && !((showStarter || collectingDetails || plan?.status === "blocked") &&
+              turn.id === lastTurn?.id && turn.id === plan?.version_id)
               ? <p className="search-chat-reply">{turn.reply}</p> : null}
             {turn.status === "failed" ? <p className="audience-row-error">
               <span role="alert">{turn.error ?? "ScoutLead couldn’t reply."}</span>{" "}

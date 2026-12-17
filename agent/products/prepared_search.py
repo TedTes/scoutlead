@@ -23,7 +23,7 @@ from products.discovery_policy import validate_google_places_query
 from products.schemas import ProductRead
 from products.search_planning import (
     BuyerSearchProposal, ProposedQuery, SearchScopeQuestion, SearchScopeRating, SearchScopeSelection, SuggestedSearchSource, discovery_queries,
-    needs_geography, scope_audiences, scope_offers, search_chat_jobs, search_plan_content,
+    latest_search_scope_job, needs_geography, scope_audiences, scope_offers, search_plan_content,
     search_plan_jobs, usable_geography,
 )
 from shared.errors import ValidationError
@@ -298,7 +298,9 @@ def search_scope_context(
         raise ValidationError("This search scope is unavailable.")
     if "proposal" in content.payload:
         proposal = _search_proposal(version, content)
-    elif chat_id and content.payload.get("assistant_reply"):
+    elif chat_id and (content.payload.get("draft_proposal") or (
+        version.payload.get("search_prompt") is None and content.payload.get("assistant_reply")
+    )):
         proposal = _clarification_proposal(product, content)
     else:
         raise ValidationError("This search scope is unavailable.")
@@ -338,7 +340,7 @@ def read_prepared_search(
     clarification = content.status == JobStatus.COMPLETED.value and (
         "proposal" not in content.payload and bool(content.payload.get("assistant_reply"))
     )
-    if clarification and prompt and not content.payload.get("draft_proposal") and "?" not in content.payload["assistant_reply"]:
+    if clarification and prompt and not content.payload.get("draft_proposal"):
         return PreparedSearchRead(status="clarifying", version_id=latest.id, prompt=prompt, latest_run=latest_run)
     if not clarification and (content.status != JobStatus.COMPLETED.value or "proposal" not in content.payload):
         return PreparedSearchRead(
@@ -453,9 +455,7 @@ def start_prepared_search(
         raise ValidationError("This search plan is unavailable.")
     chat_id = version.payload.get("search_chat_id")
     if chat_id:
-        latest = session.scalar(search_chat_jobs(product.id, chat_id).order_by(
-            QueueJobModel.created_at.desc(), QueueJobModel.id.desc(),
-        ).limit(1))
+        latest = latest_search_scope_job(session, product.id, chat_id)
         if latest is None or latest.id != version.id:
             raise ValidationError("Review the latest chat reply before running this search.")
     proposal = _search_proposal(version, content)

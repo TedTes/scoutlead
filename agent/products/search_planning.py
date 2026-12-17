@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from ai_controls.service import AIControl
 from business_index.contracts import compile_fact_predicate, fact_catalog_for_prompt
+from campaigns.schemas import CampaignStatus
 from db.models import CampaignModel, ProductModel, QueueJobModel
 from job_queue.repository import QueueRepository
 from job_queue.schemas import JobStatus, JobType
@@ -120,6 +121,7 @@ class SearchChatReply(BaseModel):
     message: str = Field(min_length=1, max_length=1500)
     proposal: BuyerSearchProposal | None = None
     scope_edit: SearchScopeEdit | None = None
+    report_run_status: bool = False
 
 
 class SearchChatStarter(SearchChatReply):
@@ -328,6 +330,13 @@ def search_chat_jobs(product_id: str, chat_id: str | None = None):
     return jobs.where(key == chat_id if chat_id else key.is_not(None))
 
 
+def latest_search_scope_job(session: Session, product_id: str, chat_id: str) -> QueueJobModel | None:
+    return session.scalar(search_chat_jobs(product_id, chat_id).where(
+        (QueueJobModel.status != JobStatus.COMPLETED.value)
+        | QueueJobModel.payload["status_only"].as_boolean().is_not(True),
+    ).order_by(QueueJobModel.created_at.desc(), QueueJobModel.id.desc()).limit(1))
+
+
 def search_plan_content(session: Session, job: QueueJobModel) -> QueueJobModel:
     if source_id := job.payload.get("starter_source_id"):
         source = session.get(QueueJobModel, source_id)
@@ -364,13 +373,15 @@ def enqueue_chat_message(
         return existing
     latest = session.scalar(jobs.order_by(QueueJobModel.created_at.desc(), QueueJobModel.id.desc()).limit(1))
     inputs = _product_inputs(product)
-    if expected_version_id is not None and (
-        latest is None or latest.id != expected_version_id or latest.payload.get("input_fingerprint") != _fingerprint(inputs)
-    ):
-        raise ConflictError("Review the latest search scope before sending another message.")
     content = search_plan_content(session, latest) if latest is not None else None
     if content is not None and content.status in {JobStatus.QUEUED.value, JobStatus.RUNNING.value}:
         raise ConflictError("Wait for ScoutLead to reply before sending another message.")
+    if expected_version_id is not None:
+        scope_job = latest_search_scope_job(session, product.id, chat_id) if latest and latest.payload.get("status_only") else latest
+        if (scope_job is None or scope_job.id != expected_version_id
+                or scope_job.payload.get("input_fingerprint") != _fingerprint(inputs)):
+            raise ConflictError("Review the latest search scope before sending another message.")
+        content = search_plan_content(session, scope_job)
     if message is None and latest is not None and (
         latest.payload.get("search_prompt") is not None or content.payload.get("assistant_reply") is not None
     ):
@@ -512,6 +523,23 @@ def generate_search_plan(
     _save_plan_payload(session, job_id, proposal=proposal.model_dump(mode="json"))
 
 
+def _search_status_reply(run: dict | None) -> str:
+    if run is None:
+        return "This chat hasn’t run a search yet."
+    status = run["status"]
+    matched = (run.get("progress") or {}).get("matched")
+    count = f"{matched} lead{'s' if matched != 1 else ''} matched" if matched is not None else None
+    if status == CampaignStatus.COMPLETED:
+        if matched == 0:
+            return "The last search finished with no matching leads."
+        return f"The last search finished. {count.capitalize()}." if count else "The last search finished. You can review its results in this chat."
+    if status == CampaignStatus.FAILED:
+        return "The last search failed to finish."
+    if status == CampaignStatus.PAUSED:
+        return "The last search was stopped."
+    return f"The search is still running. {count.capitalize()} so far." if count else "The search is still running."
+
+
 def _generate_chat_reply(
     session: Session, ai: AIControl, job: QueueJobModel, product: ProductModel, registry: SourceProviderRegistry,
 ) -> None:
@@ -538,8 +566,10 @@ def _generate_chat_reply(
         CampaignModel.source_inputs["search_chat_id"].as_string() == chat_id,
     ).order_by(CampaignModel.created_at.desc(), CampaignModel.id.desc()).limit(1))
     confirmed_settings = None
+    run_status = None
     if last_run is not None:
-        run_inputs = last_run.source_inputs
+        run_inputs = last_run.source_inputs or {}
+        run_status = {"status": last_run.status, "progress": run_inputs.get("buyer_progress")}
         confirmed_settings = {
             "geography": (run_inputs.get("search_intent") or {}).get("location"),
             "result_limit": last_run.max_leads,
@@ -613,6 +643,10 @@ def _generate_chat_reply(
             "For search decisions, return a partial proposal with scope_questions rather than a chat-only question. "
             "Keep confirmed choices and remove questions once the user supplies the answer. "
             "Return proposal=null for general conversation unrelated to changing the search. "
+            "If the user only asks whether a search ran or whether leads were found, set report_run_status=true "
+            "and return proposal=null. The search_run field has the recorded state, with null meaning no run. "
+            "Use the user's chosen market even when the product operates more widely. Never claim a geography "
+            "mismatch based on the product's coverage or infer one from a missing query. "
             "If you have enough information, give a short summary and a structured proposal for review. "
             + SOURCE_PLANNING_INSTRUCTIONS +
             "Use {geography} in any location-specific provider query. Use only available capabilities and "
@@ -641,12 +675,16 @@ def _generate_chat_reply(
             "product": inputs, "website_excerpt": website_text or None, "buyer_research": research,
             "product_preferences": memory, "conversation": messages, "previous_search": previous,
             "last_run_settings": confirmed_settings,
+            "search_run": run_status,
             "selected_scope": selected_scope,
             "complete_confirmed_scope": needs_discovery_plan,
             "sources": _source_context(registry),
             "facts": fact_catalog_for_prompt(registry),
         },
     )
+    if reply.report_run_status and not opening and not needs_discovery_plan:
+        _save_plan_payload(session, job_id, assistant_reply=_search_status_reply(run_status), status_only=True)
+        return
     values = {"assistant_reply": reply.message, "inputs": inputs, "input_fingerprint": _fingerprint(inputs)}
     if needs_discovery_plan and previous is not None and selected_scope is not None:
         confirmed_plan = BuyerSearchProposal.model_validate(previous)
@@ -689,7 +727,12 @@ def _generate_chat_reply(
             values["draft_proposal"] = reply.proposal.model_dump(mode="json")
         else:
             values["proposal"] = reply.proposal.model_dump(mode="json")
-            values["assistant_reply"] = reply.message if needs_discovery_plan else "Search scope updated."
+            if not needs_discovery_plan:
+                values["assistant_reply"] = "Search scope updated."
+            elif scope_audiences(reply.proposal, registry) or queries:
+                values["assistant_reply"] = "Search scope updated."
+            else:
+                values["assistant_reply"] = "The connected sources couldn’t prepare a search for the selected scope."
             if selected_scope is not None:
                 snapshot, edited_cities = _refined_scope(
                     selected_scope["selection"], reply.scope_edit, reply.proposal, registry,

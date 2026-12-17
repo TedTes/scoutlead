@@ -298,7 +298,9 @@ def test_product_search_chat_clarifies_scope_and_keeps_history_separate(monkeypa
                     ),
                 )
             if prompt == "What other businesses might be a fit?":
-                return response_model(message="Independent repair shops could be a fit.")
+                return response_model(message="Independent repair shops could be a fit. Would you like to explore them?")
+            if prompt == "Did you find anything?":
+                return response_model(message="The location was too narrow.", report_run_status=True)
             return response_model(
                 message="I can look for independent installers.",
                 proposal=search_planning.BuyerSearchProposal(
@@ -347,15 +349,33 @@ def test_product_search_chat_clarifies_scope_and_keeps_history_separate(monkeypa
         assert calls[1]["website_excerpt"] == "Scheduling product"
         assert all(call == ("vetting", product.workspace_id, product.id) for call in ai_calls)
         assert chat.runs == []
+        status = search_planning.enqueue_chat_message(
+            session, product, "first", "status-before-run", "Did you find anything?",
+        )
+        answer(status.id)
+        chat = read_search_chat(session, product, "first", registry)
+        assert calls[-1]["search_run"] is None
+        assert chat.turns[-1].reply == "This chat hasn’t run a search yet."
+        assert chat.plan.status == "ready" and chat.plan.version_id == second.id
+
         request = RunPreparedSearch(version_id=second.id, request_id="run", result_limit=5)
         run = start_prepared_search(session, product, request, registry)
         stored_run = session.get(CampaignModel, run.id)
         assert stored_run.source_inputs["search_chat_id"] == "first"
         assert stored_run.source_inputs["discovery_tasks"][0]["query"] == "independent installers in Calgary"
         stored_run.status = "completed"
+        stored_run.source_inputs = {**stored_run.source_inputs, "buyer_progress": {"stage": "finished", "matched": 2}}
         session.commit()
         queue.complete(queue.claim_next().id)
         assert read_search_chat(session, product, "first", registry).default_location is None
+
+        status = search_planning.enqueue_chat_message(
+            session, product, "first", "status-after-run", "Did you find anything?", expected_version_id=second.id,
+        )
+        answer(status.id)
+        chat = read_search_chat(session, product, "first", registry)
+        assert chat.turns[-1].reply == "The last search finished. 2 leads matched."
+        assert chat.plan.version_id == second.id
 
         followup = search_planning.enqueue_chat_message(
             session, product, "first", "followup", "What other businesses might be a fit?",
@@ -364,7 +384,9 @@ def test_product_search_chat_clarifies_scope_and_keeps_history_separate(monkeypa
         assert calls[-1]["last_run_settings"]["geography"] == "Calgary"
         with pytest.raises(ValidationError, match="latest chat reply"):
             start_prepared_search(session, product, request.model_copy(update={"request_id": "stale"}), registry)
-        assert [item.id for item in read_search_chat(session, product, "first", registry).runs] == [run.id]
+        chat = read_search_chat(session, product, "first", registry)
+        assert chat.plan.scope is None and chat.turns[-1].reply.endswith("Would you like to explore them?")
+        assert [item.id for item in chat.runs] == [run.id]
 
         save_search_chat_preferences(session, product, SearchChatPreferences(location="Calgary"))
         separate = search_planning.enqueue_chat_message(
@@ -701,7 +723,7 @@ def test_confirming_markets_completes_an_unfinished_discovery_plan(source_availa
             ), registry)
             assert run.scope.city_ids == city_ids
         else:
-            assert chat.turns[-1].reply == "A suitable directory is needed."
+            assert chat.turns[-1].reply == "The connected sources couldn’t prepare a search for the selected scope."
 
 
 def test_user_can_relax_unverifiable_requirement_before_searching_available_sources():

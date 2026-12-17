@@ -91,17 +91,20 @@ def read_search_chat(
     if not jobs:
         raise NotFoundError("Search chat not found.")
     turns = []
+    scope_job = None
     for job in jobs:
         content = search_plan_content(session, job)
         reply = content.payload.get("assistant_reply")
         pending = content.status in {JobStatus.RUNNING.value, JobStatus.QUEUED.value}
+        if pending or not job.payload.get("status_only"):
+            scope_job = job
         turns.append(SearchChatTurn(
             id=job.id, message=job.payload["search_prompt"], reply=reply,
             status="pending" if pending else "answered" if reply else "failed",
             error=content.payload.get("public_error") if not pending and not reply else None,
         ))
     plan = read_prepared_search(
-        session, product, registry, version_id=jobs[-1].id, chat_id=chat_id, google_budget=google_budget,
+        session, product, registry, version_id=(scope_job or jobs[-1]).id, chat_id=chat_id, google_budget=google_budget,
     )
     runs = session.scalars(select(CampaignModel).where(
         CampaignModel.product_id == product.id,
