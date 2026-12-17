@@ -65,7 +65,7 @@ type AppDataContextValue = {
   refreshAll: (options?: RefreshAllOptions) => Promise<void>;
   refreshDiscoveryRuns: () => Promise<void>;
   refreshWorkspaceOverview: () => Promise<WorkspaceAudienceOverview>;
-  loadWorkspaceLeads: (view: string, offset?: number, search?: string, contacted?: import("../types/domain").ContactedFilters, productId?: string, createdAfter?: string) => Promise<WorkspaceLeadPage>;
+  loadWorkspaceLeads: (view: string, offset?: number, search?: string, contacted?: import("../types/domain").ContactedFilters, productId?: string, createdAfter?: string, runId?: string) => Promise<WorkspaceLeadPage>;
   refreshSnapshot: (runId?: string) => Promise<void>;
   refreshProfileBatch: (profileId?: string) => Promise<ProfileBatch | null>;
   refreshGmailConnection: (productId?: string) => Promise<void>;
@@ -281,12 +281,20 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
     contacted?: import("../types/domain").ContactedFilters,
     productId?: string,
     createdAfter?: string,
+    runId?: string,
   ) => {
     const request = ++leadPageRequest.current;
     const page = await api.getWorkspaceLeads({
-      view, limit: 25, offset, search, contacted, productId, createdAfter, includeEvaluations: view === "inbox",
+      view, limit: 25, offset, search, contacted, productId, createdAfter, runId, includeEvaluations: view === "inbox",
     });
     if (request !== leadPageRequest.current) return page;
+    if (runId) {
+      // One run's counts are not the product's: keep them out of the sidebar and overview totals.
+      setWorkspaceLeadPage(page);
+      setWorkspaceLeadPageProductId(`run:${runId}`);
+      setProductContacts(page.items);
+      return page;
+    }
     latestLeadCounts.current.set(productId ?? "", page.counts);
     setWorkspaceLeadPage(page);
     setWorkspaceLeadPageProductId(productId ?? "");

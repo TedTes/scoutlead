@@ -185,6 +185,11 @@ def test_product_research_runs_registered_queries_and_persists_lead_evidence(mon
         assert len(adapter.calls) == 1
         assert not refresh.campaigns.results(repeat.id)
         assert read_prepared_search(session, product, registry).latest_run.progress.already_seen == 1
+        # A run's page lists only that run's leads, with counts for just those.
+        service = WorkspaceLeadService(session, workspace_id=workspace_id)
+        assert [item.id for item in service.page(product_id=product_id, run_id=run.id).items] == [lead.id]
+        repeat_page = service.page(product_id=product_id, run_id=repeat.id)
+        assert not repeat_page.items and repeat_page.counts.leads == 0
 
         other = products.create(BasicProductCreate(product_name="Contract Inventory"))
         with pytest.raises(ValidationError, match="unavailable"):

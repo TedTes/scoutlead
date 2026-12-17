@@ -199,8 +199,13 @@ class WorkspaceLeadService:
         website: WorkspaceLeadWebsiteFilter = "all",
         product_id: str | None = None,
         created_after: datetime | None = None,
+        run_id: str | None = None,
     ) -> WorkspaceLeadPage:
         canonical = self._visible_candidates(product_id=product_id)
+        if run_id is not None:
+            # One search's leads: the businesses its leads point at, with counts for just those.
+            keys = self._run_keys(run_id)
+            canonical = [item for item in canonical if item.key in keys]
         filtered = self._filter(canonical, view, search)
         if created_after is not None:
             filtered = [item for item in filtered if _datetime_key(item.created_at) > _datetime_key(created_after)]
@@ -414,6 +419,14 @@ class WorkspaceLeadService:
             ):
                 ranked.add(item.model_id)
         return ranked
+
+    def _run_keys(self, run_id: str) -> set[str]:
+        rows = self.session.execute(
+            select(LeadModel.id, LeadModel.business_id)
+            .join(ProductModel, ProductModel.id == LeadModel.product_id)
+            .where(ProductModel.workspace_id == self.workspace_id, LeadModel.campaign_id == run_id)
+        ).all()
+        return {f"business:{row.business_id}" if row.business_id else f"lead:{row.id}" for row in rows}
 
     def _visible_candidates(self, *, product_id: str | None = None) -> list[_Candidate]:
         canonical = self._canonical_candidates(product_id=product_id)

@@ -506,10 +506,12 @@ export class ApiClient {
     includeEvaluations?: boolean;
     productId?: string;
     createdAfter?: string;
+    runId?: string;
   } = {}) {
     const params = new URLSearchParams();
     if (input.view) params.set("view", input.view);
     if (input.productId) params.set("product_id", input.productId);
+    if (input.runId) params.set("run_id", input.runId);
     if (input.createdAfter) params.set("created_after", input.createdAfter);
     if (input.limit !== undefined) params.set("limit", String(input.limit));
     if (input.offset !== undefined) params.set("offset", String(input.offset));

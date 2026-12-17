@@ -16,6 +16,8 @@ export function renderScreen(
     onViewChange: (view: LeadWorkflowView) => void;
     accountControl?: ReactNode;
     toolbarHost?: HTMLDivElement | null;
+    runId?: string;
+    runHeader?: ReactNode;
   } = {
     listRequestId: 0,
     view: "this_week",
@@ -31,6 +33,7 @@ export function renderScreen(
     onOpenLeads?: () => void;
     onOpenAudience: (id: string, productId: string) => void;
     onOpenRun?: (runId: string, productId: string) => void;
+    onRunStarted?: (runId: string) => void;
   } = {
     onOpenAudience: () => undefined,
   },
@@ -51,11 +54,13 @@ export function renderScreen(
           onWorkflowViewChange={resultsNavigation.onViewChange}
           accountControl={resultsNavigation.accountControl}
           toolbarHost={resultsNavigation.toolbarHost}
+          runId={resultsNavigation.runId}
+          runHeader={resultsNavigation.runHeader}
         />
       );
     default:
       return <AudienceProfileScreen defaultFolderId={audienceNavigation.defaultFolderId}
-        onOpenLeads={audienceNavigation.onOpenLeads} savedRunId={audienceNavigation.savedRunId}
+        onOpenLeads={audienceNavigation.onOpenLeads} onRunStarted={audienceNavigation.onRunStarted}
         savedChatId={audienceNavigation.savedChatId} searchViewKey={audienceNavigation.searchViewKey}
         onSearchChatChange={audienceNavigation.onSearchChatChange} />;
   }

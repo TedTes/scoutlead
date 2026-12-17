@@ -21,11 +21,11 @@ const MAX_GOOGLE_REVIEWS = 500;
 type FormMode = "create" | "edit" | "clone";
 
 export function AudienceProfileScreen({
-  defaultFolderId = "", onOpenLeads, searchViewKey, savedRunId,
+  defaultFolderId = "", onOpenLeads, onRunStarted, searchViewKey,
 }: {
   defaultFolderId?: string;
   onOpenLeads?: () => void;
-  savedRunId?: string;
+  onRunStarted?: (runId: string) => void;
   savedChatId?: string;
   searchViewKey?: number;
   onSearchChatChange?: () => void;
@@ -33,7 +33,7 @@ export function AudienceProfileScreen({
   const { selectedProductId, selectedProfile } = useAppData();
   return selectedProfile || defaultFolderId
     ? <ProductAudienceProfile key={selectedProductId} defaultFolderId={defaultFolderId} />
-    : <FindLeadsScreen key={`${selectedProductId}:${searchViewKey ?? 0}`} onOpenLeads={onOpenLeads} runId={savedRunId} />;
+    : <FindLeadsScreen key={`${selectedProductId}:${searchViewKey ?? 0}`} onOpenLeads={onOpenLeads} onRunStarted={onRunStarted} />;
 }
 
 function ProductAudienceProfile({ defaultFolderId }: {

@@ -21072,3 +21072,231 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 }
 .lead-workspace-list .sidebar-pager button:disabled { opacity: .35; }
 .find-leads-buyers li > .find-leads-muted { flex: 0 0 auto; white-space: nowrap; }
+
+/* Find leads setup page: one compact row per part of the search */
+.sr-only {
+  border: 0;
+  clip: rect(0 0 0 0);
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  padding: 0;
+  position: absolute;
+  white-space: nowrap;
+  width: 1px;
+}
+
+.find-leads-section {
+  align-items: start;
+  gap: 8px 16px;
+  grid-template-columns: 72px minmax(0, 1fr);
+  padding: 14px 16px;
+}
+
+.find-leads-section > h2 {
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  padding-top: 8px;
+  text-transform: uppercase;
+}
+
+.find-leads-section > div {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+
+.find-leads-section > div > .find-leads-link {
+  align-items: center;
+  display: inline-flex;
+  gap: 4px;
+  justify-self: start;
+  padding-left: 0;
+}
+
+.find-leads-suggestions,
+details.find-leads-notes {
+  border-top: 1px dashed var(--line);
+  display: block;
+  font-size: 12px;
+  padding-top: 8px;
+}
+
+.find-leads-suggestions > summary,
+details.find-leads-notes > summary {
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  width: fit-content;
+}
+
+.find-leads-suggestions[open] > summary,
+details.find-leads-notes[open] > summary {
+  margin-bottom: 8px;
+}
+
+.find-leads-suggestions > p {
+  margin-top: 8px;
+}
+
+details.find-leads-notes > ul {
+  margin-top: 6px;
+}
+
+.find-leads-where {
+  grid-template-columns: 180px minmax(0, 1fr);
+}
+
+.find-leads-refine textarea {
+  min-height: 38px;
+  resize: none;
+}
+
+.find-leads .find-leads-run {
+  position: static;
+}
+
+.find-leads-run .find-leads-limit .find-leads-muted {
+  font-weight: 400;
+}
+
+.find-leads-run > button {
+  align-items: center;
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 6px;
+}
+
+/* A Find leads run's page: header above its leads */
+.search-run-header {
+  border-bottom: 1px solid var(--line);
+  display: grid;
+  flex: 0 0 auto;
+  gap: 10px;
+  padding: 14px 16px 0;
+}
+
+.search-run-title {
+  align-items: flex-start;
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.search-run-title > div:first-child {
+  min-width: 0;
+}
+
+.search-run-title h1 {
+  font-size: 16px;
+  margin: 0 0 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.search-run-title p {
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 12px;
+  gap: 2px 0;
+  margin: 0;
+}
+
+.search-run-title p > span + span::before {
+  content: "·";
+  margin: 0 6px;
+}
+
+.search-run-status {
+  align-items: center;
+  color: var(--text);
+  display: inline-flex;
+  font-weight: 600;
+  gap: 6px;
+}
+
+.search-run-status.is-failed { color: var(--red); }
+
+.search-run-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 6px;
+}
+
+.search-run-actions button {
+  align-items: center;
+  display: inline-flex;
+  font-size: 12px;
+  gap: 5px;
+  padding: 5px 10px;
+}
+
+.search-run-note {
+  color: var(--muted);
+  font-size: 12px;
+  margin: 0;
+}
+
+.search-run-views {
+  display: flex;
+  gap: 2px;
+  overflow-x: auto;
+}
+
+.search-run-views button {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: var(--muted);
+  cursor: pointer;
+  display: inline-flex;
+  font-size: 13px;
+  gap: 6px;
+  padding: 6px 10px 8px;
+}
+
+.search-run-views button.active {
+  border-bottom-color: var(--text);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.search-run-views em {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-style: normal;
+}
+
+.search-run-loading {
+  color: var(--muted);
+  font-size: 13px;
+  margin: 0;
+  padding: 14px 16px;
+}
+
+@media (max-width: 720px) {
+  .find-leads-section {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .find-leads-section > h2 {
+    padding-top: 0;
+  }
+
+  .search-run-title {
+    flex-direction: column;
+  }
+}
+
+.find-leads-where select,
+.find-leads-place-picker input {
+  width: 100%;
+}

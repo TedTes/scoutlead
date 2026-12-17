@@ -35,6 +35,7 @@ import {
 import { createPortal } from "react-dom";
 import { AccountMenu } from "../components/AccountMenu";
 import { ProductSwitcher } from "../components/ProductSwitcher";
+import { SearchRunHeader, specRunState } from "../components/SearchRunHeader";
 import { renderScreen } from "../routes/screen-router";
 import { AccountSettingsNavigation, AccountSettingsScreen, settingsSections, type SettingsSection } from "../screens/AccountSettingsScreen";
 import { TraceDebugScreen } from "../screens/TraceDebugScreen";
@@ -133,6 +134,7 @@ function AppShell({
   const [moveAudience, setMoveAudience] = useState<Territory | null>(null);
   const [newAudienceFolderId, setNewAudienceFolderId] = useState("");
   const [savedPromptRunId, setSavedPromptRunId] = useState<string>();
+  const [openRunId, setOpenRunId] = useState("");
   const [savedSearchChatId, setSavedSearchChatId] = useState<string>();
   const [searchViewKey, setSearchViewKey] = useState(0);
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
@@ -205,8 +207,11 @@ function AppShell({
   const settingsNavigationOpen = !isTraceRoute && accountSettingsOpen;
   const isGlobalResultsView = activeScreen === "results" && !isTraceRoute && (loading || activeProducts.length > 0)
     && !selectedProfileId && !selectedDiscoveryRunId;
+  // A Find leads run's page: the Leads screen narrowed to the leads that run produced.
+  const runPageId = isGlobalResultsView && openRunId ? openRunId : "";
+  const runPageRun = runPageId ? specRuns.find((run) => run.id === runPageId) : undefined;
   const isOverview = activeScreen === "audiences";
-  const canChooseAllProducts = isOverview || isGlobalResultsView;
+  const canChooseAllProducts = isOverview || (isGlobalResultsView && !runPageId);
   const allProductsSelected = canChooseAllProducts && showAllProducts;
   const leadProductId = allProductsSelected ? "" : selectedProductId;
   const countsByProduct = workspaceOverview?.counts_by_product;
@@ -290,8 +295,22 @@ function AppShell({
       showToast({ title: "Couldn’t load these settings", message: cause instanceof Error ? cause.message : String(cause), tone: "red" });
     }
   };
+  const bumpLeadList = useCallback(() => setLeadListRequestId((requestId) => requestId + 1), []);
+  const stopSpecRun = async (run: DiscoveryRun) => {
+    try {
+      await territoryApi.pauseDiscoveryRun(run.id);
+      await refreshDiscoveryRuns();
+    } catch (cause) {
+      showToast({ title: "Couldn’t stop this search", message: cause instanceof Error ? cause.message : String(cause), tone: "red" });
+    }
+  };
+  // A run opened from the Overview of another product may not be listed yet.
+  useEffect(() => {
+    if (runPageId && !runPageRun) void refreshDiscoveryRuns().catch(() => {});
+  }, [runPageId, runPageRun, refreshDiscoveryRuns]);
   const openWorkflowView = (nextView: LeadWorkflowView) => {
     visitHandled.current = true;
+    setOpenRunId("");
     setNewLeadsSince(undefined);
     setLeadWorkflowView(nextView);
     setLeadListRequestId((requestId) => requestId + 1);
@@ -301,8 +320,23 @@ function AppShell({
     setMobileRailOpen(false);
   };
 
+  const openSpecRun = (runId: string) => {
+    visitHandled.current = true;
+    setNewLeadsSince(undefined);
+    setShowAllProducts(false);
+    setRunMenuId("");
+    setLeadWorkflowView("inbox");
+    setLeadListRequestId((requestId) => requestId + 1);
+    setSelectedProfileId("");
+    setSelectedDiscoveryRunId("");
+    setOpenRunId(runId);
+    selectScreen("results");
+    setMobileRailOpen(false);
+  };
+
   const openAudienceOverview = () => {
     visitHandled.current = true;
+    setOpenRunId("");
     setSelectedProfileId("");
     setSelectedDiscoveryRunId("");
     setViewMode("audiences");
@@ -311,6 +345,7 @@ function AppShell({
 
   const openAudienceProfile = (profile: Territory) => {
     visitHandled.current = true;
+    setOpenRunId("");
     setShowAllProducts(false);
     setAudienceMenuId("");
     setFolderMenuId("");
@@ -332,6 +367,7 @@ function AppShell({
 
   const startNewAudience = (folderId = "", savedRunId?: string, chatId?: string) => {
     visitHandled.current = true;
+    setOpenRunId("");
     setNewLeadsSince(undefined);
     if (isTraceRoute) returnToApp();
     setShowAllProducts(false);
@@ -425,6 +461,7 @@ function AppShell({
     setNewLeadsSince(undefined);
     setShowAllProducts(false);
     if (productId === selectedProductId) return;
+    setOpenRunId("");
     setSelectedProductId(productId);
     setSelectedProfileId("");
     setSelectedDiscoveryRunId("");
@@ -625,10 +662,10 @@ function AppShell({
                 </button>
                 {leadWorkflowItems.map((item) => (
                   <button
-                    className={activeScreen === "results" && leadWorkflowView === item.id ? "active" : ""}
+                    className={activeScreen === "results" && !runPageId && leadWorkflowView === item.id ? "active" : ""}
                     key={item.id}
                     aria-label={item.count === undefined ? item.label : `${item.label}, ${item.count}`}
-                    aria-current={activeScreen === "results" && leadWorkflowView === item.id ? "page" : undefined}
+                    aria-current={activeScreen === "results" && !runPageId && leadWorkflowView === item.id ? "page" : undefined}
                     title={item.count === undefined ? item.label : `${item.label} (${item.count})`}
                     type="button"
                     onClick={() => openWorkflowView(item.id)}
@@ -647,7 +684,7 @@ function AppShell({
                   </div>
                   {sidebarFolders.slice(shownFolderPage * SIDEBAR_PAGE_SIZE, (shownFolderPage + 1) * SIDEBAR_PAGE_SIZE).map((group) => {
                     const containsSelected = group.profiles.some((profile) => profile.id === selectedProfileId)
-                      || group.runs.some((run) => run.id === savedPromptRunId && activeScreen === "overview");
+                      || group.runs.some((run) => run.id === runPageId);
                     const explicitlySet = expandedFolders[group.id];
                     const open = explicitlySet === undefined ? containsSelected : explicitlySet;
                     const folder = group.folder;
@@ -662,10 +699,10 @@ function AppShell({
                         {group.runs.map((run) => {
                           const menuKey = `folder:${group.id}:${run.id}`;
                           return <SpecRunSidebarRow key={run.id} run={run} inFolder
-                            selected={activeScreen === "overview" && savedPromptRunId === run.id}
+                            selected={runPageId === run.id}
                             menuOpen={runMenuId === menuKey}
                             onMenuToggle={() => { setAudienceMenuId(""); setFolderMenuId(""); setRunMenuId((current) => current === menuKey ? "" : menuKey); }}
-                            onOpen={() => startNewAudience("", run.id)}
+                            onOpen={() => openSpecRun(run.id)}
                             onRename={() => { setRunMenuId(""); setRenameRun(run); }}
                             onReuse={() => void reuseRunSettings(run)} />;
                         })}
@@ -686,10 +723,10 @@ function AppShell({
                   const menuKey = `history:${item.key}`;
                   if (item.kind === "run") {
                     return <SpecRunSidebarRow key={item.key} run={item.run}
-                      selected={activeScreen === "overview" && savedPromptRunId === item.run.id}
+                      selected={runPageId === item.run.id}
                       menuOpen={runMenuId === menuKey}
                       onMenuToggle={() => { setAudienceMenuId(""); setFolderMenuId(""); setRunMenuId((current) => current === menuKey ? "" : menuKey); }}
-                      onOpen={() => startNewAudience("", item.run.id)}
+                      onOpen={() => openSpecRun(item.run.id)}
                       onRename={() => { setRunMenuId(""); setRenameRun(item.run); }}
                       onReuse={() => void reuseRunSettings(item.run)} />;
                   }
@@ -745,10 +782,12 @@ function AppShell({
                   <strong>Overview</strong>
                 </div>
               ) : (
-                <nav aria-label="Saved search context" className="results-breadcrumb desktop-audience-context">
-                  <span>Saved searches</span>
-                  <span aria-hidden="true">/</span>
-                  <strong>{savedSearchChatId ? "Search chat" : "New search"}</strong>
+                <nav aria-label="Search context" className="results-breadcrumb desktop-audience-context">
+                  {newAudienceFolderId || selectedProfileId ? <>
+                    <span>Saved searches</span>
+                    <span aria-hidden="true">/</span>
+                    <strong>New search</strong>
+                  </> : <strong>Find leads</strong>}
                 </nav>
               )
             ) : null}
@@ -785,6 +824,15 @@ function AppShell({
                 onViewChange: setLeadWorkflowView,
                 accountControl: isGlobalResultsView ? undefined : productControl,
                 toolbarHost: isGlobalResultsView ? workflowToolbarHost : undefined,
+                runId: runPageId || undefined,
+                runHeader: runPageId ? (runPageRun ? <SearchRunHeader run={runPageRun}
+                  counts={workspaceLeadPageProductId === `run:${runPageId}` ? workspaceLeadPage?.counts : undefined}
+                  view={leadWorkflowView} onViewChange={setLeadWorkflowView}
+                  onPoll={refreshDiscoveryRuns} onMatchedChange={bumpLeadList}
+                  onStop={() => stopSpecRun(runPageRun)}
+                  onEditAndRun={() => reuseRunSettings(runPageRun)}
+                  onRename={() => setRenameRun(runPageRun)} />
+                  : <p className="search-run-loading" role="status">Loading this search…</p>) : undefined,
               },
               {
                 defaultFolderId: newAudienceFolderId,
@@ -795,8 +843,9 @@ function AppShell({
                 onOpenLeads: () => openWorkflowView("inbox"),
                 onOpenRun: (runId, productId) => {
                   changeActiveProduct(productId);
-                  startNewAudience("", runId);
+                  openSpecRun(runId);
                 },
+                onRunStarted: openSpecRun,
                 onOpenAudience: (audienceId, productId) => {
                   changeActiveProduct(productId);
                   setLeadWorkflowView("inbox");
@@ -1006,22 +1055,6 @@ function useSidebarMenu(menuOpen: boolean, onMenuToggle: () => void) {
     };
   }, [menuOpen, onMenuToggle]);
   return { menuButtonRef, menuRef, menuStyle };
-}
-
-const RUN_STATE: Record<string, { label: string; tone: string }> = {
-  running: { label: "Searching", tone: "running" },
-  completed: { label: "Finished", tone: "done" },
-  no_matches: { label: "No matches", tone: "empty" },
-  failed: { label: "Failed", tone: "failed" },
-  stopped: { label: "Stopped", tone: "empty" },
-};
-
-function specRunState(run: DiscoveryRun) {
-  const progress = (run.source_inputs?.buyer_progress ?? {}) as { matched?: number };
-  const matched = Number(progress.matched ?? 0);
-  const state = run.status === "completed" ? (matched ? "completed" : "no_matches")
-    : run.status === "failed" ? "failed" : run.status === "paused" ? "stopped" : "running";
-  return { matched, ...RUN_STATE[state], state };
 }
 
 const SIDEBAR_PAGE_SIZE = 6;

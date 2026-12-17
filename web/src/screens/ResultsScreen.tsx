@@ -160,6 +160,8 @@ export function ResultsScreen({
   listRequestId = 0,
   onShowAllLeads,
   onWorkflowViewChange,
+  runHeader,
+  runId,
   toolbarHost,
   workflowView,
 }: {
@@ -169,6 +171,10 @@ export function ResultsScreen({
   listRequestId?: number;
   onShowAllLeads?: () => void;
   onWorkflowViewChange: (view: LeadWorkflowView) => void;
+  /** Shown above the list when it is scoped to one Find leads run. */
+  runHeader?: ReactNode;
+  /** Limits the list and its counts to the leads one Find leads run produced. */
+  runId?: string;
   toolbarHost?: HTMLDivElement | null;
   workflowView: LeadWorkflowView;
 }) {
@@ -214,8 +220,11 @@ export function ResultsScreen({
   const [leadSearch, setLeadSearch] = useState("");
   const loadWorkspaceLeads = useCallback((
     view: string, offset?: number, search?: string, filters?: ContactedFilters,
-  ) => fetchWorkspaceLeadPage(view, offset, search, filters, leadProductId, view === "inbox" ? newLeadsSince : undefined),
-  [fetchWorkspaceLeadPage, leadProductId, newLeadsSince]);
+  ) => fetchWorkspaceLeadPage(
+    view, offset, search, filters, leadProductId,
+    view === "inbox" && !runId ? newLeadsSince : undefined, runId,
+  ),
+  [fetchWorkspaceLeadPage, leadProductId, newLeadsSince, runId]);
   const [contactedFilters, setContactedFilters] = useState<ContactedFilters>({});
   const [workspaceLeadsLoading, setWorkspaceLeadsLoading] = useState(true);
   const [workspaceLeadsError, setWorkspaceLeadsError] = useState("");
@@ -258,7 +267,7 @@ export function ResultsScreen({
     activeProfile && (isProfileAggregate || (!selectedDiscoveryRun && selectedProfileId)),
   );
   const isGlobalView = !selectedProfileId && !selectedDiscoveryRunId;
-  const workspaceLeadRequest = `${workflowView}\u0000${leadProductId ?? ""}\u0000${newLeadsSince ?? ""}\u0000${leadSearch}\u0000${listRequestId}\u0000${JSON.stringify(contactedFilters)}`;
+  const workspaceLeadRequest = `${workflowView}\u0000${leadProductId ?? ""}\u0000${runId ?? ""}\u0000${runId ? "" : newLeadsSince ?? ""}\u0000${leadSearch}\u0000${listRequestId}\u0000${JSON.stringify(contactedFilters)}`;
   const workspaceLeadsPending = isGlobalView
     && (workspaceLeadsLoading || loadedWorkspaceLeadRequest !== workspaceLeadRequest);
   const profileLeadsPending = Boolean(switchingProfileId);
@@ -902,7 +911,8 @@ export function ResultsScreen({
 
       <div className={detailContact ? "results-body has-detail" : "results-body"}>
         <section className="lead-feed-pane" aria-label="Lead list">
-          {isGlobalView && workflowView === "inbox" && newLeadsSince ? (
+          {runHeader}
+          {isGlobalView && workflowView === "inbox" && newLeadsSince && !runId ? (
             <div className="new-leads-banner">
               <strong>New since your last visit</strong>
               <button type="button" className="secondary" onClick={onShowAllLeads}>Show all leads</button>
