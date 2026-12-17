@@ -450,6 +450,6 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
 
 function StepMark({ done, optional = false, step }: { done: boolean; optional?: boolean; step: number }) {
   return <span className={`find-leads-step ${done ? "is-done" : optional ? "is-optional" : ""}`} aria-hidden="true">
-    {done ? <Check size={10} strokeWidth={3} /> : step}
+    {done ? <Check size={8} strokeWidth={3} /> : step}
   </span>;
 }

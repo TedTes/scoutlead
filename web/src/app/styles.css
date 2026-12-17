@@ -22233,3 +22233,33 @@ details.find-leads-notes ul {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Border labels: smaller and quieter still. */
+.find-leads-step {
+  font-size: 7.5px;
+  height: 13px;
+  width: 13px;
+}
+
+.find-leads-legend {
+  gap: 5px;
+}
+
+.find-leads-section-head h2 {
+  font-size: 9px;
+  letter-spacing: 0.09em;
+}
+
+/* Bring the bottom bar closer to the last card: ~26px instead of ~42px. */
+.find-leads-composer {
+  margin-top: -14px;
+  padding-top: 20px;
+}
+
+/* Border labels in sentence case: "Who", "Where", "Filters". */
+.find-leads-section-head h2 {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+}
