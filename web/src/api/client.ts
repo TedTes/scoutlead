@@ -309,6 +309,12 @@ export class ApiClient {
     });
   }
 
+  restoreSearchSpec(productId: string, baseVersion: number, runId: string) {
+    return this.request<import("../types/domain").SearchSpecView>(`/products/${productId}/search-spec/restore`, {
+      method: "POST", body: { base_version: baseVersion, run_id: runId },
+    });
+  }
+
   runSearchSpec(productId: string, baseVersion: number, requestId: string) {
     return this.request<import("../types/domain").SearchSpecView>(`/products/${productId}/search-spec/runs`, {
       method: "POST", body: { base_version: baseVersion, request_id: requestId },

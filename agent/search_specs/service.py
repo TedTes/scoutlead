@@ -233,7 +233,7 @@ def _run_status(run: CampaignModel) -> str:
     return "running"
 
 
-def list_runs(session: Session, product: ProductModel, limit: int = 10) -> list[SpecRunRead]:
+def list_runs(session: Session, product: ProductModel, limit: int = 30) -> list[SpecRunRead]:
     runs = session.scalars(select(CampaignModel).where(
         CampaignModel.product_id == product.id,
         CampaignModel.source_inputs[RUN_MARKER].as_string().is_not(None),
@@ -248,6 +248,32 @@ def list_runs(session: Session, product: ProductModel, limit: int = 10) -> list[
             matched=int(progress.get("matched") or 0), places=inputs.get("search_places") or [],
         ))
     return rows
+
+
+def restore_run_settings(
+    session: Session, product: ProductModel, base_version: int, run_id: str, registry: SourceProviderRegistry,
+) -> SearchSpecRead:
+    """Load a past run's audiences, places and signals back into the search, ready to run again."""
+    session.refresh(product, with_for_update=True)
+    if product.archived_at:
+        raise ValidationError("Archived products cannot change their search.")
+    run = session.scalar(select(CampaignModel).where(
+        CampaignModel.id == run_id, CampaignModel.product_id == product.id,
+        CampaignModel.source_inputs[RUN_MARKER].as_string().is_not(None),
+    ))
+    saved = (run.source_inputs or {}).get("search_spec") if run is not None else None
+    if not saved:
+        raise ValidationError("This search's settings weren't saved, so they can't be reused.")
+    row = get_spec_row(session, product, lock=True)
+    recover_stuck_jobs(session, row)
+    if row.version != base_version:
+        raise ConflictError("This search changed in another window. Reload it first.")
+    if row.refine_status == "pending":
+        raise ConflictError("Wait for ScoutLead to finish the previous change.")
+    row.spec = _normalized(SearchSpec.model_validate(saved)).model_dump(mode="json")
+    row.version += 1
+    session.commit()
+    return read_spec(session, product, registry, start_suggestions=False)
 
 
 def _compile_search(

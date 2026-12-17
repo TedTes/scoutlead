@@ -395,3 +395,27 @@ def test_refine_stops_waiting_on_a_dead_job(engine):
         assert not view.refine_pending and view.refine_error
         # The user can edit again straight away.
         save_spec(session, product, SearchSpecSave(base_version=0, spec=SearchSpec(country_code="CA")), reg)
+
+
+def test_a_past_run_settings_can_be_reused(engine):
+    from search_specs.service import restore_run_settings
+
+    reg = registry()
+    with Session(engine, expire_on_commit=False) as session:
+        product = _product(session)
+        read_spec(session, product, reg)
+        ran = SearchSpec(country_code="CA", places=[toronto()], audiences=[
+            SpecAudience(id="gc", label="General contractors", keywords="general contractor")])
+        save_spec(session, product, SearchSpecSave(base_version=0, spec=ran), reg)
+        view = start_spec_search(session, product, SearchSpecRun(base_version=1, request_id="request-0003"), reg)
+        run_id = view.runs[0].id
+        save_spec(session, product, SearchSpecSave(base_version=1, spec=ran.model_copy(update={"places": []})), reg)
+
+        with pytest.raises(ConflictError):
+            restore_run_settings(session, product, 1, run_id, reg)
+        with pytest.raises(ValidationError):
+            restore_run_settings(session, product, 2, "missing-run", reg)
+        view = restore_run_settings(session, product, 2, run_id, reg)
+        assert view.version == 3
+        assert [place.label for place in view.spec.places] == [toronto().label]
+        assert view.check.runnable

@@ -49,7 +49,7 @@ function slug(text: string) {
   return text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || crypto.randomUUID().slice(0, 8);
 }
 
-export function FindLeadsScreen({ onOpenLeads }: { onOpenLeads?: () => void }) {
+export function FindLeadsScreen({ onOpenLeads, runId: pickedRunId }: { onOpenLeads?: () => void; runId?: string }) {
   const { selectedProductId, selectedProduct, territoryApi, refreshDiscoveryRuns, refreshWorkspaceOverview } = useAppData();
   const [view, setView] = useState<SearchSpecView>();
   const [error, setError] = useState("");
@@ -64,6 +64,9 @@ export function FindLeadsScreen({ onOpenLeads }: { onOpenLeads?: () => void }) {
   const [reviewing, setReviewing] = useState("");
   const [stopping, setStopping] = useState(false);
   const runRequest = useRef<string>();
+  const runCard = useRef<HTMLElement>(null);
+  const [shownRunId, setShownRunId] = useState(pickedRunId);
+  const [restoring, setRestoring] = useState(false);
   const productId = selectedProductId;
 
   const load = useCallback(async () => {
@@ -78,6 +81,8 @@ export function FindLeadsScreen({ onOpenLeads }: { onOpenLeads?: () => void }) {
   useEffect(() => { void load(); }, [load]);
 
   const latestRun = view?.runs[0];
+  const shownRun = view?.runs.find(({ id }) => id === shownRunId) ?? latestRun;
+  const pastRun = Boolean(shownRun && latestRun && shownRun.id !== latestRun.id);
   const waiting = view?.suggestions_status === "pending" || view?.refine_pending || latestRun?.status === "running";
   useEffect(() => {
     if (!waiting) return;
@@ -95,9 +100,9 @@ export function FindLeadsScreen({ onOpenLeads }: { onOpenLeads?: () => void }) {
     return () => { active = false; };
   }, [country, territoryApi]);
 
-  const runId = latestRun?.id;
-  const runStatus = latestRun?.status;
-  const matched = latestRun?.matched ?? 0;
+  const runId = shownRun?.id;
+  const runStatus = shownRun?.status;
+  const matched = shownRun?.matched ?? 0;
   useEffect(() => {
     if (!runId || !matched) { setResults([]); return; }
     let active = true;
@@ -108,6 +113,30 @@ export function FindLeadsScreen({ onOpenLeads }: { onOpenLeads?: () => void }) {
     if (runStatus === "completed") void refreshWorkspaceOverview().catch(() => {});
     return () => { active = false; };
   }, [runId, runStatus, matched, territoryApi, refreshWorkspaceOverview]);
+
+  const latestStatus = latestRun?.status;
+  useEffect(() => {
+    if (latestStatus) void refreshDiscoveryRuns().catch(() => {});
+  }, [latestStatus, refreshDiscoveryRuns]);
+
+  const hasView = Boolean(view);
+  useEffect(() => {
+    if (pickedRunId && hasView) runCard.current?.scrollIntoView({ block: "start" });
+  }, [pickedRunId, hasView]);
+
+  const applyRunSettings = async () => {
+    if (!productId || !view || !shownRun) return;
+    setRestoring(true);
+    setError("");
+    try {
+      setView(await territoryApi.restoreSearchSpec(productId, view.version, shownRun.id));
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Couldn’t load these settings.");
+    } finally {
+      setRestoring(false);
+    }
+  };
 
   const save = async (next: SearchSpec) => {
     if (!productId || !view) return;
@@ -151,6 +180,7 @@ export function FindLeadsScreen({ onOpenLeads }: { onOpenLeads?: () => void }) {
     try {
       setView(await territoryApi.runSearchSpec(productId, view.version, runRequest.current));
       runRequest.current = undefined;
+      setShownRunId(undefined);
       void refreshDiscoveryRuns().catch(() => {});
     } catch (cause) {
       runRequest.current = undefined;
@@ -419,18 +449,22 @@ export function FindLeadsScreen({ onOpenLeads }: { onOpenLeads?: () => void }) {
 
     {error ? <p role="alert" className="audience-row-error">{error}</p> : null}
 
-    {latestRun ? <section className="find-leads-card" aria-live="polite">
+    {shownRun ? <section className="find-leads-card" aria-live="polite" ref={runCard}>
       <header className="find-leads-run-header">
         <div>
-          <h2>{RUN_LABEL[latestRun.status]}</h2>
-          <p className="find-leads-muted" title={[latestRun.name, ...latestRun.places].join(" · ")}>
-            {latestRun.matched} matched of {latestRun.found} found
-            {latestRun.places.length ? ` · ${latestRun.places.map((place) => place.split(",")[0]).join(", ")}` : ""}</p>
+          <h2>{pastRun ? `Earlier search · ${new Date(shownRun.created_at).toLocaleDateString()}` : RUN_LABEL[shownRun.status]}</h2>
+          <p className="find-leads-muted" title={[shownRun.name, ...shownRun.places].join(" · ")}>
+            {shownRun.matched} matched of {shownRun.found} found
+            {shownRun.places.length ? ` · ${shownRun.places.map((place) => place.split(",")[0]).join(", ")}` : ""}</p>
         </div>
-        {onOpenLeads && latestRun.matched ? <button type="button" className="secondary find-leads-small" onClick={onOpenLeads}>View leads</button> : null}
+        <div className="find-leads-result-actions">
+          {pastRun ? <button type="button" className="secondary find-leads-small" disabled={restoring || busy}
+            onClick={() => void applyRunSettings()}>{restoring ? "Loading…" : "Use these settings"}</button> : null}
+          {onOpenLeads && shownRun.matched ? <button type="button" className="secondary find-leads-small" onClick={onOpenLeads}>View leads</button> : null}
+        </div>
       </header>
-      {latestRun.status === "no_matches" ? <p className="find-leads-muted">No businesses matched. Try more places, another audience, or fewer “Must have” signals.</p> : null}
-      {latestRun.status === "failed" ? <p className="find-leads-muted">The sources couldn’t finish this search. Your choices are kept; run it again or change the places.</p> : null}
+      {shownRun.status === "no_matches" ? <p className="find-leads-muted">No businesses matched. Try more places, another audience, or fewer “Must have” signals.</p> : null}
+      {shownRun.status === "failed" ? <p className="find-leads-muted">The sources couldn’t finish this search. Your choices are kept; run it again or change the places.</p> : null}
       {results.length ? <ul className="find-leads-results">
         {results.map((lead) => {
           const supported = lead.buyer_match?.filter(({ status }) => status === "verified") ?? [];

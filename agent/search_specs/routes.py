@@ -6,9 +6,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.dependencies import AppServices, CurrentAuth, DbSession, get_services
 from app.service_factory import source_provider_registry
 from products.service import ProductService
-from search_specs.schemas import SearchSpecRead, SearchSpecRefine, SearchSpecRun, SearchSpecSave
+from search_specs.schemas import SearchSpecRead, SearchSpecRefine, SearchSpecRestore, SearchSpecRun, SearchSpecSave
 from source_providers.catalog import GOOGLE_PLACES_PROVIDER_ID
-from search_specs.service import read_spec, request_refine, request_suggestions, save_spec, start_spec_search
+from search_specs.service import (
+    read_spec, request_refine, request_suggestions, restore_run_settings, save_spec, start_spec_search,
+)
 
 router = APIRouter(prefix="/products", tags=["search-specs"])
 Services = Annotated[AppServices, Depends(get_services)]
@@ -66,3 +68,11 @@ def refine_search_spec(product_id: str, request: SearchSpecRefine, session: DbSe
 def run_search_spec(product_id: str, request: SearchSpecRun, session: DbSession, services: Services, auth: CurrentAuth):
     product = _load(product_id, session, services, auth)
     return _with_notices(start_spec_search(session, product, request, source_provider_registry(services)), services)
+
+
+@router.post("/{product_id}/search-spec/restore", response_model=SearchSpecRead)
+def restore_search_spec(product_id: str, request: SearchSpecRestore, session: DbSession, services: Services, auth: CurrentAuth):
+    product = _load(product_id, session, services, auth)
+    return _with_notices(restore_run_settings(
+        session, product, request.base_version, request.run_id, source_provider_registry(services),
+    ), services)

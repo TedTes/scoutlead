@@ -12,6 +12,7 @@ import {
   MoreVertical,
   Pencil,
   PlayCircle,
+  RotateCcw,
   Plus,
   Send,
   Star,
@@ -40,6 +41,7 @@ import { ExportBusinessesDialog, Modal, ToastProvider, useToast } from "../share
 import { AppDataProvider, useAppData } from "../state/app-data";
 import type {
   AudienceFolder,
+  DiscoveryRun,
   Product,
   Territory,
   WorkspaceLeadCounts,
@@ -133,6 +135,10 @@ function AppShell({
   const [savedSearchChatId, setSavedSearchChatId] = useState<string>();
   const [searchViewKey, setSearchViewKey] = useState(0);
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
+  const [olderSearchesOpen, setOlderSearchesOpen] = useState<boolean>();
+  const [showAllRuns, setShowAllRuns] = useState(false);
+  const [runMenuId, setRunMenuId] = useState("");
+  const [renameRun, setRenameRun] = useState<DiscoveryRun | null>(null);
   const [audienceMenuId, setAudienceMenuId] = useState("");
   const [folderMenuId, setFolderMenuId] = useState("");
   const [mobileRailOpen, setMobileRailOpen] = useState(false);
@@ -161,6 +167,7 @@ function AppShell({
     switchingProfileId,
     profileBatch,
     productDiscoveryRuns,
+    refreshDiscoveryRuns,
     territoryApi,
     workspaceOverview,
     workspaceLeadPage,
@@ -182,8 +189,12 @@ function AppShell({
     routePath === "/app/trace" ||
     routePath === "/app/debug/trace";
   const productProfiles = territories.filter((profile) => profile.product_id === selectedProductId);
+  const specRuns = productDiscoveryRuns
+    .filter((run) => run.source_inputs?.search_spec_version != null)
+    .sort((left, right) => Date.parse(right.created_at) - Date.parse(left.created_at));
   const savedPromptSearches = productDiscoveryRuns.filter((run) =>
-    run.source_inputs?.buyer_search_prompt && !run.source_inputs.search_chat_id);
+    run.source_inputs?.buyer_search_prompt && !run.source_inputs.search_chat_id
+    && run.source_inputs.search_spec_version == null);
   const selectedRun = productDiscoveryRuns.find((run) => run.id === selectedDiscoveryRunId);
   const selectedRunExists = Boolean(
     selectedProfileId && selectedRun?.territory_id === selectedProfileId,
@@ -237,16 +248,33 @@ function AppShell({
       icon: <CircleX size={17} />,
     },
   ];
-  const recentProfiles = useMemo(() => {
-    const profiles = [...productProfiles].sort(
-      (left, right) => Date.parse(right.updated_at) - Date.parse(left.updated_at),
-    );
+  const unfiledProfiles = useMemo(() => {
+    const folderIds = new Set(audienceFolders.map(({ id }) => id));
+    const profiles = productProfiles
+      .filter((profile) => !profile.folder_id || !folderIds.has(profile.folder_id))
+      .sort((left, right) => Date.parse(right.updated_at) - Date.parse(left.updated_at));
     if (profiles.length <= 5) return profiles;
     const recent = profiles.slice(0, 5);
     const selected = profiles.find((profile) => profile.id === selectedProfileId);
     if (!selected || recent.some((profile) => profile.id === selected.id)) return recent;
     return [...recent.slice(0, 4), selected];
-  }, [productProfiles, selectedProfileId]);
+  }, [audienceFolders, productProfiles, selectedProfileId]);
+  const hasOlderSearches = Boolean(audienceFolders.length || productProfiles.length || savedPromptSearches.length);
+  const olderOpen = olderSearchesOpen ?? (
+    !specRuns.length || productProfiles.some((profile) => profile.id === selectedProfileId)
+  );
+  const reuseRunSettings = async (run: DiscoveryRun) => {
+    setRunMenuId("");
+    if (!selectedProductId) return;
+    try {
+      const current = await territoryApi.getSearchSpec(selectedProductId);
+      await territoryApi.restoreSearchSpec(selectedProductId, current.version, run.id);
+      startNewAudience();
+      showToast({ title: "Search settings loaded", message: "Review them in Find leads, then run the search.", tone: "green" });
+    } catch (cause) {
+      showToast({ title: "Couldn’t load these settings", message: cause instanceof Error ? cause.message : String(cause), tone: "red" });
+    }
+  };
   const openWorkflowView = (nextView: LeadWorkflowView) => {
     visitHandled.current = true;
     setNewLeadsSince(undefined);
@@ -597,11 +625,30 @@ function AppShell({
                 ))}
               </div>
               <div className="lead-workspace-heading">
-                <span>Saved searches</span>
-                <button className="audience-new-folder" aria-label="New folder" title="New folder" type="button" onClick={() => setEditFolder("new")}><Plus size={15} /></button>
+                <span>Searches</span>
               </div>
               <div className="lead-workspace-list">
-                <>
+                {(showAllRuns ? specRuns : specRuns.slice(0, 5)).map((run) =>
+                  <SpecRunSidebarRow key={run.id} run={run}
+                    selected={activeScreen === "overview" && savedPromptRunId === run.id}
+                    menuOpen={runMenuId === run.id}
+                    onMenuToggle={() => { setAudienceMenuId(""); setFolderMenuId(""); setRunMenuId((current) => current === run.id ? "" : run.id); }}
+                    onOpen={() => startNewAudience("", run.id)}
+                    onRename={() => { setRunMenuId(""); setRenameRun(run); }}
+                    onReuse={() => void reuseRunSettings(run)} />)}
+                {specRuns.length > 5 ? <button className="workspace-more" type="button" onClick={() => setShowAllRuns((value) => !value)}>
+                  <span>{showAllRuns ? "Show fewer" : `Show all (${specRuns.length})`}</span>
+                </button> : null}
+                {!specRuns.length ? <p className="lead-workspace-empty">Searches you run from Find leads appear here.</p> : null}
+                {hasOlderSearches ? <section className="audience-older">
+                  <div className="audience-recents-heading audience-older-heading">
+                    <button aria-expanded={olderOpen} type="button" onClick={() => setOlderSearchesOpen(!olderOpen)}>
+                      <ChevronDown className={olderOpen ? "audience-folder-chevron is-open" : "audience-folder-chevron"} size={13} />
+                      <span>Older searches</span>
+                    </button>
+                    <em>{productProfiles.length + savedPromptSearches.length}</em>
+                  </div>
+                  {olderOpen ? <>
                     {audienceFolders.map((folder) => {
                       const profiles = productProfiles.filter((profile) => profile.folder_id === folder.id);
                       const containsSelected = profiles.some((profile) => profile.id === selectedProfileId);
@@ -613,42 +660,33 @@ function AppShell({
                             <ChevronDown className="audience-folder-chevron" size={13} />
                             {open ? <FolderOpen size={15} /> : <Folder size={15} />}<span>{folder.name}</span><em>{profiles.length}</em>
                           </button>
-                          <div className="audience-folder-actions"><button aria-expanded={folderMenuId === folder.id} aria-label={`Actions for ${folder.name}`} type="button" onClick={() => { setAudienceMenuId(""); setFolderMenuId((current) => current === folder.id ? "" : folder.id); }}><MoreVertical size={15} /></button>{folderMenuId === folder.id ? <div className="audience-sidebar-menu"><button type="button" onClick={() => { setFolderMenuId(""); startNewAudience(folder.id); }}><Plus size={13} />New search</button><button type="button" onClick={() => { setFolderMenuId(""); setEditFolder(folder); }}><Pencil size={13} />Rename</button><button className="is-danger" type="button" onClick={() => { setFolderMenuId(""); setDeleteFolder(folder); }}><Trash2 size={13} />Delete</button></div> : null}</div>
+                          <div className="audience-folder-actions"><button aria-expanded={folderMenuId === folder.id} aria-label={`Actions for ${folder.name}`} type="button" onClick={() => { setAudienceMenuId(""); setRunMenuId(""); setFolderMenuId((current) => current === folder.id ? "" : folder.id); }}><MoreVertical size={15} /></button>{folderMenuId === folder.id ? <div className="audience-sidebar-menu"><button type="button" onClick={() => { setFolderMenuId(""); setEditFolder(folder); }}><Pencil size={13} />Rename</button><button className="is-danger" type="button" onClick={() => { setFolderMenuId(""); setDeleteFolder(folder); }}><Trash2 size={13} />Delete</button></div> : null}</div>
                         </div>
                         <div className={open ? "audience-folder-children is-open" : "audience-folder-children"}><div className="audience-folder-children-inner">{profiles.length ? profiles.map((profile) => {
                           const menuKey = `folder:${folder.id}:${profile.id}`;
-                          return <AudienceSidebarRow key={profile.id} menuOpen={audienceMenuId === menuKey} profile={profile} selected={profile.id === selectedProfileId} switching={switchingProfileId === profile.id} onDelete={() => { setAudienceMenuId(""); setDeleteAudience(profile); }} onMenuToggle={() => { setFolderMenuId(""); setAudienceMenuId((current) => current === menuKey ? "" : menuKey); }} onMove={() => { setAudienceMenuId(""); setMoveAudience(profile); }} onOpen={() => openAudienceProfile(profile)} onRename={() => { setAudienceMenuId(""); setRenameAudience(profile); }} />;
+                          return <AudienceSidebarRow key={profile.id} menuOpen={audienceMenuId === menuKey} profile={profile} selected={profile.id === selectedProfileId} switching={switchingProfileId === profile.id} onDelete={() => { setAudienceMenuId(""); setDeleteAudience(profile); }} onMenuToggle={() => { setFolderMenuId(""); setRunMenuId(""); setAudienceMenuId((current) => current === menuKey ? "" : menuKey); }} onMove={() => { setAudienceMenuId(""); setMoveAudience(profile); }} onOpen={() => openAudienceProfile(profile)} onRename={() => { setAudienceMenuId(""); setRenameAudience(profile); }} />;
                         }) : <small className="audience-folder-empty">No saved searches</small>}</div></div>
                       </section>;
                     })}
-                    {recentProfiles.length ? <div className="audience-recents-heading"><span>Recents</span><em>{recentProfiles.length}</em></div> : null}
-                    {recentProfiles.map((profile) => {
-                      const menuKey = `recent:${profile.id}`;
-                      return <AudienceSidebarRow key={profile.id} menuOpen={audienceMenuId === menuKey} profile={profile} selected={profile.id === selectedProfileId} switching={switchingProfileId === profile.id} onDelete={() => { setAudienceMenuId(""); setDeleteAudience(profile); }} onMenuToggle={() => { setFolderMenuId(""); setAudienceMenuId((current) => current === menuKey ? "" : menuKey); }} onMove={() => { setAudienceMenuId(""); setMoveAudience(profile); }} onOpen={() => openAudienceProfile(profile)} onRename={() => { setAudienceMenuId(""); setRenameAudience(profile); }} />;
+                    {unfiledProfiles.map((profile) => {
+                      const menuKey = `unfiled:${profile.id}`;
+                      return <AudienceSidebarRow key={profile.id} menuOpen={audienceMenuId === menuKey} profile={profile} selected={profile.id === selectedProfileId} switching={switchingProfileId === profile.id} onDelete={() => { setAudienceMenuId(""); setDeleteAudience(profile); }} onMenuToggle={() => { setFolderMenuId(""); setRunMenuId(""); setAudienceMenuId((current) => current === menuKey ? "" : menuKey); }} onMove={() => { setAudienceMenuId(""); setMoveAudience(profile); }} onOpen={() => openAudienceProfile(profile)} onRename={() => { setAudienceMenuId(""); setRenameAudience(profile); }} />;
                     })}
-                </>
-                {productProfiles.length > 5 ? (
-                  <button
-                    className="workspace-more"
-                    type="button"
-                    onClick={openAudienceOverview}
-                  >
-                    <span>{`View all (${productProfiles.length})`}</span>
-                  </button>
-                ) : null}
-                {savedPromptSearches.map((run) => (
-                  <div className="audience-list-row" key={run.id}>
-                    <button className={activeScreen === "overview" && savedPromptRunId === run.id
-                      ? "audience-list-main active" : "audience-list-main"} type="button" title={run.name ?? undefined}
-                      onClick={() => startNewAudience("", run.id)}>
-                      <Users className="lead-workspace-icon" size={15} />
-                      <span className="audience-list-copy"><strong>{run.name || "Saved search"}</strong><small>Prompt search</small></span>
-                    </button>
-                  </div>
-                ))}
-                {!productProfiles.length && !savedPromptSearches.length ? (
-                  <p className="lead-workspace-empty">Create a lead search to start receiving leads.</p>
-                ) : null}
+                    {productProfiles.length > 5 ? <button className="workspace-more" type="button" onClick={openAudienceOverview}>
+                      <span>{`View all (${productProfiles.length})`}</span>
+                    </button> : null}
+                    {savedPromptSearches.map((run) => (
+                      <div className="audience-list-row" key={run.id}>
+                        <button className={activeScreen === "overview" && savedPromptRunId === run.id
+                          ? "audience-list-main active" : "audience-list-main"} type="button" title={run.name ?? undefined}
+                          onClick={() => startNewAudience("", run.id)}>
+                          <Users className="lead-workspace-icon" size={15} />
+                          <span className="audience-list-copy"><strong>{run.name || "Saved search"}</strong><small>Prompt search</small></span>
+                        </button>
+                      </div>
+                    ))}
+                  </> : null}
+                </section> : null}
               </div>
             </nav>
           </>
@@ -788,6 +826,18 @@ function AppShell({
           onClose={() => setExportDialogOpen(false)}
         />
       ) : null}
+      {renameRun ? (
+        <RenameRunDialog
+          run={renameRun}
+          onClose={() => setRenameRun(null)}
+          onRename={async (name) => {
+            await territoryApi.updateDiscoveryRun(renameRun.id, { name });
+            await refreshDiscoveryRuns();
+            setRenameRun(null);
+            showToast({ title: "Search renamed", tone: "green" });
+          }}
+        />
+      ) : null}
       {renameAudience ? (
         <RenameAudienceDialog
           audience={renameAudience}
@@ -865,6 +915,28 @@ function AudienceSidebarRow({
   selected: boolean;
   switching: boolean;
 }) {
+  const { menuButtonRef, menuRef, menuStyle } = useSidebarMenu(menuOpen, onMenuToggle);
+
+  return <div className="audience-list-row">
+    <button className={`audience-list-main ${selected ? "active" : ""}`} aria-label={profile.label} title={profile.label} type="button" onClick={onOpen}>
+      {switching ? <LoaderCircle className="lead-workspace-icon sl-spin-icon" size={15} /> : <Users className="lead-workspace-icon" size={15} />}
+      <span className="audience-list-copy"><strong>{profile.label}</strong><small>{profile.locations?.length ? (profile.locations.length === 1 ? profile.locations[0].label : `${profile.locations.length} cities`) : `${profile.place_label || profile.city} · ${profile.radius_km} km`}</small></span>
+    </button>
+    <div className="audience-row-actions">
+      <button ref={menuButtonRef} aria-expanded={menuOpen} aria-label={`Actions for ${profile.label}`} type="button" onClick={onMenuToggle}><MoreVertical size={15} /></button>
+      {menuOpen ? createPortal(
+        <div ref={menuRef} className="audience-sidebar-menu" style={menuStyle}>
+          <button aria-label={`Move ${profile.label}`} type="button" onClick={onMove}><Folder size={13} />Move</button>
+          <button aria-label={`Rename ${profile.label}`} type="button" onClick={onRename}><Pencil size={13} />Rename</button>
+          <button aria-label={`Delete ${profile.label}`} className="is-danger" type="button" onClick={onDelete}><Trash2 size={13} />Delete</button>
+        </div>,
+        document.body,
+      ) : null}
+    </div>
+  </div>;
+}
+
+function useSidebarMenu(menuOpen: boolean, onMenuToggle: () => void) {
   const menuButtonRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [menuStyle, setMenuStyle] = useState<CSSProperties>({});
@@ -908,24 +980,100 @@ function AudienceSidebarRow({
       window.removeEventListener("resize", positionMenu);
     };
   }, [menuOpen, onMenuToggle]);
+  return { menuButtonRef, menuRef, menuStyle };
+}
 
-  return <div className="audience-list-row">
-    <button className={`audience-list-main ${selected ? "active" : ""}`} aria-label={profile.label} title={profile.label} type="button" onClick={onOpen}>
-      {switching ? <LoaderCircle className="lead-workspace-icon sl-spin-icon" size={15} /> : <Users className="lead-workspace-icon" size={15} />}
-      <span className="audience-list-copy"><strong>{profile.label}</strong><small>{profile.locations?.length ? (profile.locations.length === 1 ? profile.locations[0].label : `${profile.locations.length} cities`) : `${profile.place_label || profile.city} · ${profile.radius_km} km`}</small></span>
+const RUN_STATE: Record<string, { label: string; tone: string }> = {
+  running: { label: "Searching", tone: "running" },
+  completed: { label: "Finished", tone: "done" },
+  no_matches: { label: "No matches", tone: "empty" },
+  failed: { label: "Failed", tone: "failed" },
+  stopped: { label: "Stopped", tone: "empty" },
+};
+
+function specRunState(run: DiscoveryRun) {
+  const progress = (run.source_inputs?.buyer_progress ?? {}) as { matched?: number };
+  const matched = Number(progress.matched ?? 0);
+  const state = run.status === "completed" ? (matched ? "completed" : "no_matches")
+    : run.status === "failed" ? "failed" : run.status === "paused" ? "stopped" : "running";
+  return { matched, ...RUN_STATE[state], state };
+}
+
+function SpecRunSidebarRow({
+  menuOpen, onMenuToggle, onOpen, onRename, onReuse, run, selected,
+}: {
+  menuOpen: boolean;
+  onMenuToggle: () => void;
+  onOpen: () => void;
+  onRename: () => void;
+  onReuse: () => void;
+  run: DiscoveryRun;
+  selected: boolean;
+}) {
+  const { menuButtonRef, menuRef, menuStyle } = useSidebarMenu(menuOpen, onMenuToggle);
+  const { matched, label, tone, state } = specRunState(run);
+  const places = Array.isArray(run.source_inputs?.search_places)
+    ? (run.source_inputs.search_places as string[]).map((place) => place.split(",")[0]) : [];
+  const when = new Date(run.created_at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  const name = run.name || "Search";
+  const detail = [places.slice(0, 2).join(", ") + (places.length > 2 ? ` +${places.length - 2}` : ""), when]
+    .filter(Boolean).join(" · ");
+  return <div className="audience-list-row spec-run-row">
+    <button className={`audience-list-main ${selected ? "active" : ""}`} aria-label={`${name}, ${label}, ${matched} matched`}
+      title={`${name}\n${label} · ${matched} matched`} type="button" onClick={onOpen}>
+      {state === "running" ? <LoaderCircle className="lead-workspace-icon sl-spin-icon" size={15} />
+        : <span className={`spec-run-dot is-${tone}`} aria-hidden="true" />}
+      <span className="audience-list-copy"><strong>{name}</strong><small>{detail}</small></span>
+      <em className="spec-run-count" aria-hidden="true">{matched}</em>
     </button>
     <div className="audience-row-actions">
-      <button ref={menuButtonRef} aria-expanded={menuOpen} aria-label={`Actions for ${profile.label}`} type="button" onClick={onMenuToggle}><MoreVertical size={15} /></button>
+      <button ref={menuButtonRef} aria-expanded={menuOpen} aria-label={`Actions for ${name}`} type="button" onClick={onMenuToggle}><MoreVertical size={15} /></button>
       {menuOpen ? createPortal(
         <div ref={menuRef} className="audience-sidebar-menu" style={menuStyle}>
-          <button aria-label={`Move ${profile.label}`} type="button" onClick={onMove}><Folder size={13} />Move</button>
-          <button aria-label={`Rename ${profile.label}`} type="button" onClick={onRename}><Pencil size={13} />Rename</button>
-          <button aria-label={`Delete ${profile.label}`} className="is-danger" type="button" onClick={onDelete}><Trash2 size={13} />Delete</button>
+          <button type="button" onClick={onReuse}><RotateCcw size={13} />Use these settings</button>
+          <button type="button" onClick={onRename}><Pencil size={13} />Rename</button>
         </div>,
         document.body,
       ) : null}
     </div>
   </div>;
+}
+
+function RenameRunDialog({ run, onClose, onRename }: {
+  run: DiscoveryRun;
+  onClose: () => void;
+  onRename: (name: string) => Promise<void>;
+}) {
+  const [name, setName] = useState(run.name ?? "");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const cleaned = name.trim();
+  return <Modal title="Rename search" onClose={onClose}>
+    <form className="audience-dialog-form" onSubmit={async (event) => {
+      event.preventDefault();
+      if (!cleaned || cleaned === run.name || saving) return;
+      setSaving(true);
+      setError("");
+      try {
+        await onRename(cleaned);
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : "Couldn’t rename this search.");
+      } finally {
+        setSaving(false);
+      }
+    }}>
+      <label className="field">
+        <span>Search name</span>
+        <input autoFocus maxLength={230} value={name} onChange={(event) => setName(event.target.value)} />
+      </label>
+      {error ? <p role="alert" className="audience-row-error">{error}</p> : null}
+      <div className="dialog-actions">
+        <button className="secondary" type="button" onClick={onClose}>Cancel</button>
+        <button className="runbtn" disabled={!cleaned || cleaned === run.name || saving} type="submit">
+          {saving ? "Saving…" : "Rename"}</button>
+      </div>
+    </form>
+  </Modal>;
 }
 
 function FirstRunWorkspace({
