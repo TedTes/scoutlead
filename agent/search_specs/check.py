@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 
 from business_index.contracts import compile_fact_predicate
@@ -16,6 +17,7 @@ from territories.location_catalog import cities, regions
 
 COUNTRY_NAMES = {"CA": "Canada", "US": "United States"}
 MAX_PLANNED_SEARCHES = 24
+MAX_TERMS_PER_AUDIENCE = 3
 CHANNEL_CAPABILITY = {"local": "local_business", "web": "public_web"}
 CHANNEL_ADAPTERS = {
     "local": {"google_places", "openstreetmap", "apify_actor"},
@@ -92,6 +94,16 @@ def signal_predicate(signal: SpecSignal, registry: SourceProviderRegistry) -> Fa
     return compile_fact_predicate(criterion, registry)
 
 
+def search_terms(keywords: str) -> list[str]:
+    """Separate search terms: "plumbers, electricians" runs two searches, not one long query."""
+    terms: list[str] = []
+    for part in re.split(r"[,;\n]|\s+/\s+|\s+or\s+", keywords, flags=re.IGNORECASE):
+        term = " ".join(part.split()).strip(" .")
+        if len(term) >= 3 and term.casefold() not in {item.casefold() for item in terms}:
+            terms.append(term)
+    return terms[:MAX_TERMS_PER_AUDIENCE]
+
+
 def audience_query(keywords: str, channel: Channel, place: str | None, country: str | None) -> str:
     where = place or COUNTRY_NAMES.get(country or "", "")
     if channel == "local":
@@ -128,8 +140,8 @@ def check_spec(spec: SearchSpec, registry: SourceProviderRegistry) -> SpecCheck:
     searches: list[PlannedSearch] = []
     needs_place_sources: set[str] = set()
     for audience in selected:
-        keywords = " ".join(audience.keywords.split())
-        if len(keywords) < 3:
+        terms = search_terms(audience.keywords)
+        if not terms:
             issues.append(SpecIssue(
                 field="audiences", code="missing_keywords", target_id=audience.id,
                 message=f"Add search words for “{audience.label}”, such as the type of business to look for.",
@@ -157,11 +169,12 @@ def check_spec(spec: SearchSpec, registry: SourceProviderRegistry) -> SpecCheck:
             continue
         places: list[str | None] = [label for _, label in place_labels] or [None]
         for source in sources:
-            for place in places:
-                searches.append(PlannedSearch(
-                    source_id=source.id, source_label=source.label, audience_id=audience.id,
-                    query=audience_query(keywords, audience.channel, place, country), place=place,
-                ))
+            for term in terms:
+                for place in places:
+                    searches.append(PlannedSearch(
+                        source_id=source.id, source_label=source.label, audience_id=audience.id,
+                        query=audience_query(term, audience.channel, place, country), place=place, term=term,
+                    ))
     if needs_place_sources:
         issues.append(SpecIssue(
             field="places", code="needs_place",

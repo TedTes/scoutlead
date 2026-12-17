@@ -190,3 +190,23 @@ def _campaign() -> dict:
         "created_at": "2026-10-01T00:00:00Z",
         "updated_at": "2026-10-01T00:00:00Z",
     }
+
+
+def test_openstreetmap_name_match_rejects_business_of_another_type() -> None:
+    from tools.discovery.openstreetmap import result_from_osm_element
+
+    def element(name: str, **tags: str) -> dict:
+        return {"type": "node", "id": 7, "lat": 43.6, "lon": -79.4, "tags": {"name": name, **tags}}
+
+    assert result_from_osm_element(
+        element("Yes Electric Tattoo", shop="tattoo"), category="electrician", location="Toronto",
+    ) is None
+    assert result_from_osm_element(
+        element("Star Electric Co.", office="company"), category="electrician", location="Toronto",
+    ) is not None
+    assert result_from_osm_element(
+        element("Volt Electric", craft="electrician"), category="electrician", location="Toronto",
+    ) is not None
+    assert result_from_osm_element(
+        element("North Snow Removal", shop="hardware"), category="snow removal", location="Ottawa",
+    ) is None

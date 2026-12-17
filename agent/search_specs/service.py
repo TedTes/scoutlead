@@ -205,16 +205,13 @@ def request_refine(
 
 
 def seed_from_suggestions(spec: SearchSpec, suggestions: BuyerSuggestions) -> SearchSpec:
-    """First draft: the suggested audiences, with the first reachable one selected."""
-    audiences: list[SpecAudience] = []
-    chosen = False
-    for buyer in suggestions.buyer_types[:5]:
-        select_it = not chosen and buyer.reach != "none"
-        chosen = chosen or select_it
-        audiences.append(SpecAudience(
-            id=stable_id(buyer.label), label=buyer.label, keywords=buyer.keywords, channel=buyer.channel,
-            selected=select_it,
-        ))
+    """First draft: the suggested audiences, with the most findable one selected."""
+    buyers = suggestions.buyer_types[:5]
+    best = next((buyer for reach in ("good", "weak") for buyer in buyers if buyer.reach == reach), None)
+    audiences = [SpecAudience(
+        id=stable_id(buyer.label), label=buyer.label, keywords=buyer.keywords, channel=buyer.channel,
+        selected=buyer is best,
+    ) for buyer in buyers]
     signals = [signal.model_copy(update={"mode": "preferred"}) for signal in suggestions.signals]
     return spec.model_copy(update={
         "audiences": audiences, "signals": signals,
@@ -261,7 +258,7 @@ def _compile_search(
     if provider is None:
         return []
     country = spec.country_code or ""
-    keywords = " ".join(audience.keywords.split())
+    keywords = planned.term or " ".join(audience.keywords.split())
     intent = SourceRequestIntent(
         business_category=keywords[:120], location=planned.place or COUNTRY_NAMES.get(country, ""),
         country=country, search_query=planned.query, rationale=audience.label,

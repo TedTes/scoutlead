@@ -72,6 +72,7 @@ class PlannedSearch(BaseModel):
     audience_id: str
     query: str
     place: str | None = None
+    term: str = ""
 
 
 class SignalCheck(BaseModel):
@@ -131,6 +132,7 @@ class SearchSpecRead(BaseModel):
     refine_pending: bool = False
     refine_error: str | None = None
     runs: list[SpecRunRead] = Field(default_factory=list)
+    source_notices: list[str] = Field(default_factory=list)
 
 
 class SearchSpecSave(SpecModel):

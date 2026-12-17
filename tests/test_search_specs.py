@@ -21,9 +21,9 @@ from search_specs.assistant import (
     AIBuyerType, AIRefine, AISignal, AISuggestions, apply_refine, generate_refine, generate_suggestions,
     validate_suggestions,
 )
-from search_specs.check import check_spec, resolve_place
-from search_specs.schemas import SearchSpec, SearchSpecRun, SearchSpecSave, SpecAudience, SpecSignal
-from search_specs.service import read_spec, request_refine, save_spec, start_spec_search
+from search_specs.check import check_spec, resolve_place, search_terms
+from search_specs.schemas import BuyerSuggestions, BuyerType, SearchSpec, SearchSpecRun, SearchSpecSave, SpecAudience, SpecSignal
+from search_specs.service import read_spec, seed_from_suggestions, request_refine, save_spec, start_spec_search
 from shared.errors import ConflictError, ValidationError
 from source_providers.registry import SourceProviderRegistry
 
@@ -103,6 +103,32 @@ def test_payroll_saas_buyers_outside_local_listings_are_explained():
     assert check.runnable
     assert check.searches[0].source_id == "configured_search"
     assert check.searches[0].query == "seed stage software startup United States"
+
+
+def test_each_search_term_is_its_own_query():
+    assert search_terms("plumber, electrician; roofing contractor, plumber") == [
+        "plumber", "electrician", "roofing contractor",
+    ]
+    assert search_terms("snow removal or landscaping") == ["snow removal", "landscaping"]
+    spec = SearchSpec(country_code="CA", places=[toronto()], audiences=[
+        SpecAudience(id="t", label="Trades", keywords="plumber, electrician"),
+    ])
+    check = check_spec(spec, registry())
+    assert [(search.term, search.query) for search in check.searches] == [
+        ("plumber", "plumber in Toronto, Ontario"), ("electrician", "electrician in Toronto, Ontario"),
+    ]
+
+
+def test_seed_selects_the_most_findable_buyer_type():
+    def buyer(label, reach):
+        return BuyerType(label=label, keywords="word", channel="local" if reach == "good" else "web", reach=reach)
+    suggestions = BuyerSuggestions(buyer_types=[
+        buyer("Trainers", "weak"), buyer("Nobody", "none"), buyer("Contractors", "good"),
+    ])
+    spec = seed_from_suggestions(SearchSpec(), suggestions)
+    assert [(audience.label, audience.selected) for audience in spec.audiences] == [
+        ("Trainers", False), ("Nobody", False), ("Contractors", True),
+    ]
 
 
 def test_required_signal_must_be_checkable():

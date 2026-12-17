@@ -170,6 +170,8 @@ def result_from_osm_element(
     tag_match = bool(tag and normalize_text(tags.get(tag[0])).lower() == tag[1])
     if not tag_match and not _name_matches_category(name, category, fallback_pattern=pattern):
         return None
+    if not tag_match and _has_unrelated_type(tags, category, tag):
+        return None
     website = normalize_url(tags.get("contact:website") or tags.get("website") or tags.get("url"))
     phone = normalize_text(tags.get("contact:phone") or tags.get("phone"))
     email = normalize_text(tags.get("contact:email") or tags.get("email"))
@@ -262,6 +264,30 @@ def _name_matches_category(
         for term in terms
         if term and term.strip()
     )
+
+
+_TYPE_KEYS = ("shop", "amenity", "craft", "office", "healthcare", "tourism", "leisure", "club")
+_GENERIC_TYPES = {"yes", "company", "commercial", "office", "retail", "trade", "general", "business", "services"}
+
+
+def _stems(text: str) -> set[str]:
+    return {word[:5] for word in re.findall(r"[a-z]+", text.lower()) if len(word) >= 4}
+
+
+def _has_unrelated_type(
+    tags: dict[str, Any],
+    category: str,
+    tag: tuple[str, str] | None,
+) -> bool:
+    """A name-only match whose map type is something else, e.g. "Yes Electric Tattoo" (shop=tattoo)."""
+    wanted = _stems(category) | (_stems(tag[1]) if tag else set())
+    for key in _TYPE_KEYS:
+        value = normalize_text(tags.get(key)).lower()
+        if not value or value in _GENERIC_TYPES:
+            continue
+        if not (_stems(value.replace("_", " ")) & wanted):
+            return True
+    return False
 
 
 def _matches_website_policy(result: SearchResult, website_policy: str) -> bool:

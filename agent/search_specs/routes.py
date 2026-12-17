@@ -1,11 +1,13 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, status
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.dependencies import AppServices, CurrentAuth, DbSession, get_services
 from app.service_factory import source_provider_registry
 from products.service import ProductService
 from search_specs.schemas import SearchSpecRead, SearchSpecRefine, SearchSpecRun, SearchSpecSave
+from source_providers.catalog import GOOGLE_PLACES_PROVIDER_ID
 from search_specs.service import read_spec, request_refine, request_suggestions, save_spec, start_spec_search
 
 router = APIRouter(prefix="/products", tags=["search-specs"])
@@ -19,31 +21,47 @@ def _load(product_id: str, session, services: AppServices, auth):
     return service.get(product_id)
 
 
+def _with_notices(view: SearchSpecRead, services: AppServices) -> SearchSpecRead:
+    """Say up front when a planned source can't run today, instead of a run that quietly skips it."""
+    notices = []
+    if any(search.source_id == GOOGLE_PLACES_PROVIDER_ID for search in view.check.searches):
+        try:
+            today, month = services.google_places_budget.remaining()
+        except SQLAlchemyError:  # The notice is advisory; never fail the page over it.
+            today, month = 1, 1
+        if not today:
+            notices.append(
+                "Google Places has used its request allowance for "
+                f"{'this month' if not month else 'today'}, so this search will only use the other sources."
+            )
+    return view.model_copy(update={"source_notices": notices})
+
+
 @router.get("/{product_id}/search-spec", response_model=SearchSpecRead)
 def get_search_spec(product_id: str, session: DbSession, services: Services, auth: CurrentAuth):
     product = _load(product_id, session, services, auth)
-    return read_spec(session, product, source_provider_registry(services))
+    return _with_notices(read_spec(session, product, source_provider_registry(services)), services)
 
 
 @router.put("/{product_id}/search-spec", response_model=SearchSpecRead)
 def put_search_spec(product_id: str, request: SearchSpecSave, session: DbSession, services: Services, auth: CurrentAuth):
     product = _load(product_id, session, services, auth)
-    return save_spec(session, product, request, source_provider_registry(services))
+    return _with_notices(save_spec(session, product, request, source_provider_registry(services)), services)
 
 
 @router.post("/{product_id}/search-spec/suggestions", response_model=SearchSpecRead, status_code=status.HTTP_202_ACCEPTED)
 def refresh_search_suggestions(product_id: str, session: DbSession, services: Services, auth: CurrentAuth):
     product = _load(product_id, session, services, auth)
-    return request_suggestions(session, product, source_provider_registry(services))
+    return _with_notices(request_suggestions(session, product, source_provider_registry(services)), services)
 
 
 @router.post("/{product_id}/search-spec/refine", response_model=SearchSpecRead, status_code=status.HTTP_202_ACCEPTED)
 def refine_search_spec(product_id: str, request: SearchSpecRefine, session: DbSession, services: Services, auth: CurrentAuth):
     product = _load(product_id, session, services, auth)
-    return request_refine(session, product, request.base_version, request.message, source_provider_registry(services))
+    return _with_notices(request_refine(session, product, request.base_version, request.message, source_provider_registry(services)), services)
 
 
 @router.post("/{product_id}/search-spec/runs", response_model=SearchSpecRead, status_code=status.HTTP_202_ACCEPTED)
 def run_search_spec(product_id: str, request: SearchSpecRun, session: DbSession, services: Services, auth: CurrentAuth):
     product = _load(product_id, session, services, auth)
-    return start_spec_search(session, product, request, source_provider_registry(services))
+    return _with_notices(start_spec_search(session, product, request, source_provider_registry(services)), services)
