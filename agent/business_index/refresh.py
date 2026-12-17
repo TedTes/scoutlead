@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import logging
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from agents.embeddings import EmbeddingClient
@@ -46,6 +48,8 @@ from territories.opportunity_audit import (
 from tools.search import SearchResult
 from tools.source_registry import SourceAdapterRegistry
 from tools.google_places_budget import GooglePlacesRequestLimitReached
+
+logger = logging.getLogger(__name__)
 
 
 class BusinessIndexRefreshService:
@@ -555,11 +559,25 @@ class BusinessIndexRefreshService:
             CampaignModel.id == campaign.id, CampaignModel.status == CampaignStatus.EXPANDING.value,
         ).values(status=CampaignStatus.COMPLETED.value, completed_at=utcnow(), stage=CampaignStage.COMPLETE.value))
         self.session.commit()
+        self._file_in_folder(campaign.id)
         return {
             "segment_id": segment.id, "source_count": len(tasks), "successful_source_count": successful_sources,
             "business_count": len(checked | already_seen), "audited_business_count": len(audited),
             "filled_campaign_count": int(active),
         }
+
+    def _file_in_folder(self, campaign_id: str) -> None:
+        """Filing is bookkeeping: the run already finished, so a failure here must not fail it."""
+        from search_specs.service import file_run_in_folder
+
+        try:
+            run = self.session.get(CampaignModel, campaign_id, populate_existing=True)
+            if run is not None:
+                file_run_in_folder(self.session, run)
+                self.session.commit()
+        except SQLAlchemyError:
+            self.session.rollback()
+            logger.exception("search_run_folder_failed campaign_id=%s", campaign_id)
 
     @staticmethod
     def _record_pipeline_events(

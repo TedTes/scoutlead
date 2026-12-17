@@ -7,7 +7,7 @@ import json
 import re
 from urllib.parse import urlsplit
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from business_index.contracts import search_contract_hash
@@ -15,7 +15,7 @@ from business_index.repository import BusinessIndexRepository
 from business_index.schemas import OpportunityType, SearchContract
 from campaigns.repository import CampaignRepository
 from campaigns.schemas import CampaignCreate, CampaignStatus
-from db.models import CampaignModel, ProductModel, ProductSearchSpecModel, QueueJobModel
+from db.models import AudienceFolderModel, CampaignModel, ProductModel, ProductSearchSpecModel, QueueJobModel
 from job_queue.repository import QueueRepository
 from job_queue.schemas import JobStatus, JobType
 from products.discovery_policy import validate_google_places_query
@@ -248,6 +248,71 @@ def list_runs(session: Session, product: ProductModel, limit: int = 30) -> list[
             matched=int(progress.get("matched") or 0), places=inputs.get("search_places") or [],
         ))
     return rows
+
+
+FOLDER_NAME_LIMIT = 100
+
+
+def run_group(inputs: dict) -> str:
+    """Runs that searched the same audiences are related: they share a folder."""
+    audiences = (inputs.get("search_spec") or {}).get("audiences") or []
+    return " + ".join(
+        str(audience["label"]) for audience in audiences
+        if audience.get("selected", True) and audience.get("label")
+    )
+
+
+def _folder_name(group: str) -> str:
+    if len(group) <= FOLDER_NAME_LIMIT:
+        return group
+    return group[:FOLDER_NAME_LIMIT - 1].rsplit(" ", 1)[0].rstrip(" +") + "…"
+
+
+def file_run_in_folder(session: Session, run: CampaignModel) -> None:
+    """Put a finished run that found leads in its audiences' folder, like trade folders.
+
+    The folder a related run already uses wins, so a renamed folder keeps collecting
+    its runs; then a folder of the same name; else a new folder. Does not commit.
+    """
+    inputs = run.source_inputs or {}
+    matched = int((inputs.get("buyer_progress") or {}).get("matched") or 0)
+    if inputs.get(RUN_MARKER) is None or inputs.get("folder_id") or not matched:
+        return
+    group = run_group(inputs) or run.name
+    key = group.casefold()
+    product = session.get(ProductModel, run.product_id)
+    if product is None:
+        return
+    folder = None
+    related = session.scalars(select(CampaignModel).where(
+        CampaignModel.product_id == product.id, CampaignModel.id != run.id,
+        CampaignModel.source_inputs["folder_group"].as_string() == key,
+    ).order_by(CampaignModel.created_at.desc()))
+    for earlier in related:
+        folder_id = (earlier.source_inputs or {}).get("folder_id")
+        folder = session.get(AudienceFolderModel, folder_id) if folder_id else None
+        if folder is not None:
+            break
+    name = _folder_name(group)
+    if folder is None:
+        folder = session.scalar(select(AudienceFolderModel).where(
+            AudienceFolderModel.workspace_id == product.workspace_id,
+            AudienceFolderModel.product_id == product.id,
+            func.lower(AudienceFolderModel.name) == name.lower(),
+        ))
+    if folder is None:
+        from shared.utils import new_id
+        max_order = session.scalar(select(func.max(AudienceFolderModel.sort_order)).where(
+            AudienceFolderModel.workspace_id == product.workspace_id,
+            AudienceFolderModel.product_id == product.id,
+        ))
+        folder = AudienceFolderModel(
+            id=new_id("audience_folder"), workspace_id=product.workspace_id, product_id=product.id,
+            name=name, sort_order=int(max_order or 0) + 1,
+        )
+        session.add(folder)
+        session.flush()
+    run.source_inputs = {**inputs, "folder_id": folder.id, "folder_group": key}
 
 
 def restore_run_settings(

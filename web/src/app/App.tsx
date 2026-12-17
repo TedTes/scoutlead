@@ -257,17 +257,11 @@ function AppShell({
       id: folder.id, name: folder.name, folder, runs: [],
       profiles: productProfiles.filter((profile) => profile.folder_id === folder.id),
     }));
-    const byName = new Map(groups.map((group) => [group.name.toLowerCase(), group]));
+    // The server files a run that found leads into its audiences' folder when it finishes.
+    const byId = new Map(groups.map((group) => [group.id, group]));
     for (const run of specRuns) {
-      if (!specRunState(run).matched) continue;  // Like trade folders: only searches that found leads.
-      const name = runGroupName(run);
-      let group = byName.get(name.toLowerCase());
-      if (!group) {
-        group = { id: `runs:${name.toLowerCase()}`, name, profiles: [], runs: [] };
-        groups.push(group);
-        byName.set(name.toLowerCase(), group);
-      }
-      group.runs.push(run);
+      const folderId = run.source_inputs?.folder_id;
+      if (typeof folderId === "string") byId.get(folderId)?.runs.push(run);
     }
     const latest = (group: SidebarFolder) => Math.max(0,
       ...group.runs.map((run) => Date.parse(run.created_at)),
@@ -662,7 +656,7 @@ function AppShell({
                         <button aria-expanded={open} className={open ? "audience-folder-main is-open" : "audience-folder-main"} type="button" title={group.name} onClick={() => setExpandedFolders((current) => ({ ...current, [group.id]: !open }))}>
                           {open ? <FolderOpen size={15} /> : <Folder size={15} />}<span>{group.name}</span><em>{group.profiles.length + group.runs.length}</em>
                         </button>
-                        {folder ? <div className="audience-folder-actions"><button aria-expanded={folderMenuId === folder.id} aria-label={`Actions for ${folder.name}`} type="button" onClick={() => { setAudienceMenuId(""); setRunMenuId(""); setFolderMenuId((current) => current === folder.id ? "" : folder.id); }}><MoreVertical size={15} /></button>{folderMenuId === folder.id ? <div className="audience-sidebar-menu"><button type="button" onClick={() => { setFolderMenuId(""); setEditFolder(folder); }}><Pencil size={13} />Rename</button><button className="is-danger" type="button" onClick={() => { setFolderMenuId(""); setDeleteFolder(folder); }}><Trash2 size={13} />Delete</button></div> : null}</div> : null}
+                        <div className="audience-folder-actions"><button aria-expanded={folderMenuId === folder.id} aria-label={`Actions for ${folder.name}`} type="button" onClick={() => { setAudienceMenuId(""); setRunMenuId(""); setFolderMenuId((current) => current === folder.id ? "" : folder.id); }}><MoreVertical size={15} /></button>{folderMenuId === folder.id ? <div className="audience-sidebar-menu"><button type="button" onClick={() => { setFolderMenuId(""); setEditFolder(folder); }}><Pencil size={13} />Rename</button><button className="is-danger" type="button" onClick={() => { setFolderMenuId(""); setDeleteFolder(folder); }}><Trash2 size={13} />Delete</button></div> : null}</div>
                       </div>
                       <div className={open ? "audience-folder-children is-open" : "audience-folder-children"}><div className="audience-folder-children-inner">
                         {group.runs.map((run) => {
@@ -1035,17 +1029,10 @@ const SIDEBAR_PAGE_SIZE = 6;
 type SidebarFolder = {
   id: string;
   name: string;
-  folder?: AudienceFolder;
+  folder: AudienceFolder;
   profiles: Territory[];
   runs: DiscoveryRun[];
 };
-
-/** Runs that searched the same audiences are related, so they share a folder. */
-function runGroupName(run: DiscoveryRun) {
-  const spec = run.source_inputs?.search_spec as { audiences?: { label: string; selected?: boolean }[] } | undefined;
-  const labels = (spec?.audiences ?? []).filter((audience) => audience.selected !== false).map(({ label }) => label);
-  return labels.join(" + ") || run.name || "Search";
-}
 
 function SidebarPager({ label, page, pages, onPage }: {
   label: string;

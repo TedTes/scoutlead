@@ -270,7 +270,9 @@ export function AppDataProvider({ approverLabel, children, getAuthToken }: AppDa
 
   const refreshDiscoveryRuns = useCallback(async () => {
     setDiscoveryRuns(await api.getDiscoveryRuns());
-  }, [api]);
+    // A finished run may have been filed into a new folder.
+    if (selectedProductIdState) setAudienceFolders(await api.getAudienceFolders(selectedProductIdState));
+  }, [api, selectedProductIdState]);
 
   const loadWorkspaceLeads = useCallback(async (
     view: string,

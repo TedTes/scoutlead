@@ -9,7 +9,7 @@ Three deliberately different products keep the design honest:
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
 
 from db.models import CampaignModel, ProductSearchSpecModel, QueueJobModel
@@ -439,3 +439,81 @@ def test_overview_reports_find_leads_runs(engine):
         ]
         assert rows[0].places == ["Toronto, Ontario"]
         assert run_performance(session, workspace_id="another-workspace") == []
+
+
+def _finish(session, run, matched):
+    run.status = "completed"
+    run.source_inputs = {**run.source_inputs, "buyer_progress": {"stage": "finished", "matched": matched}}
+    session.flush()
+
+
+def test_finished_runs_are_filed_by_audiences_and_renamed_folders_keep_them(engine):
+    from db.models import AudienceFolderModel
+    from search_specs.service import file_run_in_folder
+    from territories.folders import AudienceFolderService
+
+    reg = registry()
+    with Session(engine, expire_on_commit=False) as session:
+        product = _product(session)
+        read_spec(session, product, reg)
+        save_spec(session, product, SearchSpecSave(base_version=0, spec=SearchSpec(
+            country_code="CA", places=[toronto()],
+            audiences=[SpecAudience(id="gc", label="General contractors", keywords="general contractor")],
+        )), reg)
+
+        def run(request_id, matched):
+            start_spec_search(session, product, SearchSpecRun(base_version=1, request_id=request_id), reg)
+            created = session.scalar(select(CampaignModel).where(
+                CampaignModel.source_inputs["spec_request_id"].as_string() == request_id))
+            _finish(session, created, matched)
+            file_run_in_folder(session, created)
+            session.commit()
+            return created
+
+        first = run("request-0101", 3)
+        folder = session.get(AudienceFolderModel, first.source_inputs["folder_id"])
+        assert folder.name == "General contractors"
+
+        AudienceFolderService(session, workspace_id=product.workspace_id).rename(folder.id, "Contractor leads")
+        second = run("request-0102", 2)
+        assert second.source_inputs["folder_id"] == folder.id  # The renamed folder keeps collecting.
+
+        empty = run("request-0103", 0)
+        assert "folder_id" not in empty.source_inputs  # Like trade folders: only runs that found leads.
+
+
+def test_migration_files_existing_runs_into_folders(engine, monkeypatch):
+    from importlib import import_module
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    from db.models import AudienceFolderModel
+    from territories.folders import AudienceFolderService
+    from territories.schemas import AudienceFolderCreate
+
+    reg = registry()
+    with Session(engine, expire_on_commit=False) as session:
+        product = _product(session)
+        read_spec(session, product, reg)
+        save_spec(session, product, SearchSpecSave(base_version=0, spec=SearchSpec(
+            country_code="CA", places=[toronto()],
+            audiences=[SpecAudience(id="gc", label="General contractors", keywords="general contractor")],
+        )), reg)
+        start_spec_search(session, product, SearchSpecRun(base_version=1, request_id="request-0201"), reg)
+        run = session.scalar(select(CampaignModel).where(CampaignModel.product_id == product.id))
+        _finish(session, run, 4)
+        existing = AudienceFolderService(session, workspace_id=product.workspace_id).create(
+            AudienceFolderCreate(product_id=product.id, name="general contractors"))
+        session.commit()
+
+        migration = import_module("db.migrations.versions.20261218_0118_file_search_runs_in_folders")
+        monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(session.connection())))
+        migration.upgrade()
+        session.commit()
+        session.expire_all()
+
+        run = session.get(CampaignModel, run.id)
+        assert run.source_inputs["folder_id"] == existing.id
+        assert run.source_inputs["folder_group"] == "general contractors"
+        assert session.scalar(select(func.count()).select_from(AudienceFolderModel)) == 1
