@@ -21,8 +21,14 @@ from admin.schemas import (
 )
 from admin.service import AdminDataService
 from admin.rejections import RejectionState, list_rejected_businesses
+from admin.sources import list_searches, source_health
 from ai_controls.service import AISettingsUpdate
-from app.dependencies import AdminAuth, AIControls, DbSession
+from typing import Annotated
+
+from fastapi import Depends
+
+from app.dependencies import AdminAuth, AIControls, AppServices, DbSession, get_services
+from app.service_factory import source_provider_registry
 from db.models import QueueJobModel
 from job_queue.schemas import JobStatus, QueueJobRead
 from outreach_packages.schemas import (
@@ -59,6 +65,21 @@ def read_sms_settings(session: DbSession, auth: AdminAuth):
 def update_sms_settings(data: SmsSettingsUpdate, session: DbSession, auth: AdminAuth):
     _service(session, auth).update_sms_pause(data.sending_paused)
     return data
+
+
+@router.get("/sources")
+def read_source_health(
+    session: DbSession, auth: AdminAuth, services: Annotated[AppServices, Depends(get_services)],
+):
+    return source_health(
+        session, source_provider_registry(services),
+        google_budget=services.google_places_budget, search_provider=services.settings.search_provider,
+    )
+
+
+@router.get("/searches")
+def read_searches(session: DbSession, auth: AdminAuth, limit: int = Query(default=50, ge=1, le=200)):
+    return list_searches(session, limit=limit)
 
 
 @router.get("/jobs/failures")

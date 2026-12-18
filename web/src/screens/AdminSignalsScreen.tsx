@@ -1,4 +1,4 @@
-import { Activity, CheckCircle2, CircleAlert, Copy, Pause, Play, Plus, RefreshCw, X } from "lucide-react";
+import { CheckCircle2, CircleAlert, Copy, Pause, Play, Plus, RefreshCw, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ApiClient } from "../api/client";
 import type { AdminSignalDefinition, AdminSignalDefinitionInput } from "../types/domain";
@@ -52,25 +52,6 @@ export function AdminSignalsScreen({ api }: { api: ApiClient }) {
     finally { setBusy(false); }
   };
 
-  const collect = async () => {
-    if (!selected) return;
-    const reason = window.prompt("Reason for collecting this signal across existing businesses");
-    if (!reason?.trim()) return;
-    setBusy(true); setError("");
-    try { await api.collectAdminSignal(selected.id, reason); await load(); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
-    finally { setBusy(false); }
-  };
-
-  const collectActive = async () => {
-    const reason = window.prompt("Reason for collecting every active signal across existing businesses");
-    if (!reason?.trim()) return;
-    setBusy(true); setError("");
-    try { await api.collectActiveAdminSignals(reason); await load(); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
-    finally { setBusy(false); }
-  };
-
   const validateStaged = async () => {
     if (!selected) return;
     const reason = window.prompt("Reason for approving all staged values for this signal");
@@ -89,7 +70,6 @@ export function AdminSignalsScreen({ api }: { api: ApiClient }) {
         <Metric label="Draft" value={totals.draft} />
       </div>
       <div className="admin-header-actions">
-        <button disabled={busy || !totals.active} type="button" onClick={() => void collectActive()}><Activity size={15} /> Collect active</button>
         <button className="admin-primary-button" type="button" onClick={() => setShowCreate(true)}><Plus size={15} /> Add attribute</button>
       </div>
     </header>
@@ -115,7 +95,7 @@ export function AdminSignalsScreen({ api }: { api: ApiClient }) {
           </nav>
           {inspectorTab === "definition" ? <>
             <div className="admin-inspector-actions">
-              {selected.status === "active" ? <button disabled={busy} type="button" onClick={() => void collect()}><Activity size={14} /> Collect all</button> : <button disabled={busy || !selected.collector_key || !selected.extractor_key} type="button" onClick={() => void changeStatus("active")}><Play size={14} /> Activate and collect</button>}
+              {selected.status === "active" ? null : <button disabled={busy || !selected.collector_key || !selected.extractor_key} type="button" onClick={() => void changeStatus("active")}><Play size={14} /> Activate and collect</button>}
               {selected.status === "active" ? <button disabled={busy} type="button" onClick={() => void validateStaged()}><CheckCircle2 size={14} /> Approve staged</button> : null}
               {selected.status === "active" ? <button disabled={busy} type="button" onClick={() => void changeStatus("inactive")}><Pause size={14} /> Deactivate</button> : null}
             </div>

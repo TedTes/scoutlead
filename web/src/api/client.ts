@@ -54,6 +54,8 @@ import type {
   LeadOutcomeValue,
   SenderProfile,
   QueueJob,
+  AdminSearchRun,
+  AdminSourceHealth,
 } from "../types/domain";
 
 type ApiOptions = {
@@ -88,6 +90,14 @@ export class ApiClient {
     return this.request<{ items: AdminRejection[]; total: number; page: number; page_size: number }>(
       `/admin/businesses/rejected?${query}`,
     );
+  }
+
+  getAdminSources() {
+    return this.request<AdminSourceHealth>("/admin/sources");
+  }
+
+  getAdminSearches() {
+    return this.request<AdminSearchRun[]>("/admin/searches");
   }
 
   getAdminWorkerFailures() {

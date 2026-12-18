@@ -98,6 +98,10 @@ def test_daily_allowance_does_not_roll_over(places_budget, monkeypatch) -> None:
     table = GooglePlacesMonthlyUsageModel.__table__
     with places_budget.engine.connect() as conn:
         assert conn.execute(select(table.c.requests_used, table.c.requests_used_today)).one() == (2, 1)
+    assert budget.usage() == {
+        "used_today": 1, "daily_limit": 1, "used_month": 2, "monthly_limit": 31,
+        "resets_at": datetime(2026, 12, 13, 8, tzinfo=timezone.utc),
+    }
 
 
 def test_pacing_migration_preserves_requests_already_spent(monkeypatch) -> None:

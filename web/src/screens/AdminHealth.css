@@ -1,0 +1,312 @@
+/* Admin Sources, Searches, Settings and the Businesses tabs. */
+.admin-health {
+  color: #20242a;
+  display: grid;
+  gap: 16px;
+  padding: 26px 28px 36px;
+}
+
+.admin-health-header {
+  align-items: flex-start;
+  display: flex;
+  gap: 16px;
+  justify-content: space-between;
+}
+
+.admin-health-header h1 {
+  font-size: 20px;
+  margin: 0 0 4px;
+}
+
+.admin-health-header p {
+  color: #667085;
+  font-size: 13px;
+  margin: 0;
+}
+
+.admin-health-empty,
+.admin-health-footnote {
+  color: #667085;
+  font-size: 12px;
+  margin: 0;
+}
+
+.admin-health-muted {
+  color: #8a94a3;
+  font-size: 12px;
+}
+
+.admin-health-pill {
+  border: 1px solid #d9dee6;
+  border-radius: 999px;
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  padding: 1px 8px;
+  white-space: nowrap;
+}
+
+.admin-health-pill.is-good { background: #eaf8f1; border-color: #a9e1c5; color: #078a56; }
+.admin-health-pill.is-warn { background: #fff7e8; border-color: #efd19d; color: #9a620b; }
+.admin-health-pill.is-bad { background: #fff0f0; border-color: #efb7b7; color: #b32b2b; }
+.admin-health-pill.is-muted { background: #f4f6f8; color: #667085; }
+
+.admin-health-toggle {
+  align-items: center;
+  color: #4b5563;
+  display: inline-flex;
+  font-size: 12px;
+  gap: 6px;
+}
+
+/* Sources */
+.admin-source-list {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+}
+
+.admin-source-card {
+  background: #fff;
+  border: 1px solid #e4e7ec;
+  border-left-width: 3px;
+  border-radius: 10px;
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px;
+}
+
+.admin-source-card.is-good { border-left-color: #2fb37a; }
+.admin-source-card.is-warn { border-left-color: #e0a43a; }
+.admin-source-card.is-bad { border-left-color: #d64545; }
+.admin-source-card.is-muted { border-left-color: #d0d5dd; }
+
+.admin-source-card header {
+  align-items: flex-start;
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+}
+
+.admin-source-card header strong {
+  display: block;
+  font-size: 14px;
+}
+
+.admin-source-card header span:not(.admin-health-pill) {
+  color: #8a94a3;
+  display: block;
+  font-size: 11px;
+  margin-top: 2px;
+}
+
+.admin-source-advice {
+  color: #344054;
+  font-size: 12px;
+  margin: 0;
+}
+
+.admin-source-facts {
+  display: grid;
+  gap: 8px 16px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0;
+}
+
+.admin-source-facts dt {
+  color: #8a94a3;
+  font-size: 10px;
+  text-transform: uppercase;
+}
+
+.admin-source-facts dd {
+  font-size: 12px;
+  margin: 2px 0 0;
+}
+
+.admin-source-usage {
+  background: #f8f9fb;
+  border-radius: 8px;
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.admin-source-usage small {
+  color: #667085;
+  font-size: 11px;
+}
+
+.admin-meter {
+  align-items: center;
+  display: grid;
+  font-size: 12px;
+  gap: 10px;
+  grid-template-columns: 74px 1fr auto;
+}
+
+.admin-meter span { color: #667085; }
+
+.admin-meter-track {
+  background: #e4e7ec;
+  border-radius: 999px;
+  height: 6px;
+  overflow: hidden;
+}
+
+.admin-meter-track div {
+  background: #2fb37a;
+  border-radius: 999px;
+  height: 100%;
+}
+
+.admin-meter-track div.is-full { background: #d64545; }
+
+.admin-source-error {
+  background: #fff6f6;
+  border-radius: 6px;
+  color: #8f2d2d;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  margin: 0;
+  overflow: hidden;
+  padding: 8px 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.admin-source-link {
+  align-items: center;
+  color: #2563eb;
+  display: inline-flex;
+  font-size: 12px;
+  gap: 4px;
+  text-decoration: none;
+  width: fit-content;
+}
+
+.admin-source-link:hover { text-decoration: underline; }
+
+/* Searches */
+.admin-search-table-wrap {
+  background: #fff;
+  border: 1px solid #e4e7ec;
+  border-radius: 10px;
+  overflow-x: auto;
+}
+
+.admin-search-table {
+  border-collapse: collapse;
+  font-size: 12px;
+  width: 100%;
+}
+
+.admin-search-table th {
+  background: #f8f9fb;
+  border-bottom: 1px solid #e4e7ec;
+  color: #667085;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 9px 12px;
+  text-align: left;
+  text-transform: uppercase;
+}
+
+.admin-search-table td {
+  border-bottom: 1px solid #f0f2f5;
+  padding: 10px 12px;
+  vertical-align: top;
+}
+
+.admin-search-table tr:last-child td { border-bottom: 0; }
+
+.admin-search-table td > strong {
+  display: block;
+  max-width: 380px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.admin-search-table td > span:not(.admin-health-pill) {
+  color: #8a94a3;
+  display: block;
+  font-size: 11px;
+  margin-top: 2px;
+}
+
+.admin-search-table td > em {
+  color: #b32b2b;
+  display: block;
+  font-size: 11px;
+  font-style: normal;
+  margin-top: 4px;
+}
+
+.admin-search-counts strong { display: block; font-size: 13px; }
+
+.admin-search-counts span {
+  color: #8a94a3;
+  display: block;
+  font-size: 11px;
+  margin-top: 2px;
+}
+
+.admin-search-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-width: 340px;
+}
+
+.admin-search-sources .admin-health-pill { text-transform: capitalize; }
+
+/* Settings */
+.admin-setting-row {
+  align-items: center;
+  background: #fff;
+  border: 1px solid #e4e7ec;
+  border-radius: 10px;
+  display: flex;
+  gap: 16px;
+  justify-content: space-between;
+  max-width: 720px;
+  padding: 14px 16px;
+}
+
+.admin-setting-row strong { display: block; font-size: 14px; }
+
+.admin-setting-row span {
+  color: #667085;
+  display: block;
+  font-size: 12px;
+  margin-top: 2px;
+}
+
+/* Businesses tabs */
+.admin-businesses-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 18px 28px 0;
+}
+
+.admin-businesses-tabs button {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: #667085;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  padding: 6px 12px;
+}
+
+.admin-businesses-tabs button:hover { color: #20242a; }
+
+.admin-businesses-tabs button.is-active {
+  background: #fff;
+  border-color: #e4e7ec;
+  color: #20242a;
+  font-weight: 600;
+}

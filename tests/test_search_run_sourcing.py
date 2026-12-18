@@ -139,3 +139,59 @@ def test_a_run_rejects_other_kinds_of_listing_and_the_next_run_reuses_what_was_f
         assert adapter.calls == []
         progress = run.source_inputs["buyer_progress"]
         assert progress["reused"] == 1 and progress["matched"] == 1
+
+
+# --- admin views of sources and searches --------------------------------------------------------------
+
+
+def test_failures_are_named_by_what_to_do():
+    from admin.sources import classify_failure
+
+    assert classify_failure("Google Places daily request limit reached.")["status"] == "cap"
+    assert classify_failure("Client error '432 ' for url 'https://api.tavily.com/search'")["status"] == "out_of_credits"
+    assert classify_failure("Client error '429 Too Many Requests' for url 'https://overpass-api.de'")["status"] == "rate_limited"
+    assert classify_failure("Server error '502 Bad Gateway' for url 'https://overpass-api.de'")["status"] == "provider_down"
+    assert classify_failure("Client error '401 Unauthorized'")["status"] == "bad_key"
+    assert classify_failure("something odd")["status"] == "failing"
+
+
+class FailingListings:
+    def run(self, source, context):
+        raise RuntimeError("Client error '432 ' for url 'https://api.tavily.com/search'")
+
+
+def test_admin_sees_each_source_and_each_search(monkeypatch):
+    from admin.sources import list_searches, source_health
+
+    engine = create_engine("sqlite:///:memory:")
+    create_database(engine)
+    providers = SourceProviderRegistry.configured(
+        google_places_configured=True, search_configured=False, openstreetmap_enabled=False,
+    )
+    monkeypatch.setattr(worker, "source_provider_registry", lambda _: providers)
+    with Session(engine, expire_on_commit=False) as session:
+        products = ProductService(session, workspace_id="workspace:admin-sources")
+        working = products.create(BasicProductCreate(product_name="Clinic booking app"))
+        _run_search(monkeypatch, session, working, MapListings(), providers, limit=10)
+        failing = products.create(BasicProductCreate(product_name="Payroll for clinics"))
+        try:
+            _run_search(monkeypatch, session, failing, FailingListings(), providers, limit=10)
+        except RuntimeError:
+            pass  # Every source failed: the worker marks the run failed.
+        session.rollback()
+
+        searches = list_searches(session)
+        assert [search["product"] for search in searches] == ["Payroll for clinics", "Clinic booking app"]
+        failed, found = searches
+        assert found["matched"] == 1 and found["sources"] == [
+            {"id": "google_places", "ok": 1, "failed": 0, "problem": None}]
+        assert failed["sources"][0]["failed"] == 1 and failed["sources"][0]["problem"] == "Out of credits"
+        assert failed["problem"].startswith("Every source failed")
+
+        health = {row["id"]: row for row in source_health(
+            session, providers, google_budget=None, search_provider="tavily")["sources"]}
+        google = health["google_places"]
+        assert google["label"] == "Google Places" and google["status_label"] == "Out of credits"
+        assert google["status"] == "out_of_credits" and google["last_week"]["searches"] == {"ok": 1, "failed": 1}
+        assert google["billing"]["url"].startswith("https://console.cloud.google.com")
+        assert health["openstreetmap"]["status"] == "not_set_up"

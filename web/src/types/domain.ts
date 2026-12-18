@@ -1903,3 +1903,55 @@ export type SearchSpecView = {
   source_notices?: string[];
   paused_sources?: string[];
 };
+
+/** One lead source as the admin Sources page shows it. */
+export type AdminSourceStatus =
+  | "working" | "cap" | "bad_key" | "out_of_credits" | "rate_limited" | "provider_down"
+  | "not_configured" | "failing" | "not_set_up" | "idle";
+
+export type AdminSourceCounts = { ok: number; failed: number };
+
+export type AdminSource = {
+  id: string;
+  label: string;
+  detail: string;
+  enabled: boolean;
+  status: AdminSourceStatus;
+  status_label: string;
+  advice: string;
+  last_success_at: string | null;
+  last_failure_at: string | null;
+  last_error: string | null;
+  last_day: AdminSourceCounts;
+  last_week: { searches: AdminSourceCounts; background: AdminSourceCounts };
+  billing: { label: string; url: string } | null;
+  usage: {
+    used_today: number;
+    daily_limit: number;
+    used_month: number;
+    monthly_limit: number;
+    resets_at: string;
+  } | null;
+};
+
+export type AdminSourceHealth = { sources: AdminSource[]; checked_at: string };
+
+/** One lead search as the admin Searches page shows it. */
+export type AdminSearchRun = {
+  id: string;
+  name: string;
+  product: string;
+  workspace: string | null;
+  status: "running" | "completed" | "no_matches" | "failed" | "stopped";
+  created_at: string;
+  completed_at: string | null;
+  places: string[];
+  found: number;
+  reused: number;
+  checked: number;
+  matched: number;
+  already_seen: number;
+  limit: number;
+  sources: Array<{ id: string; ok: number; failed: number; problem: string | null }>;
+  problem: string | null;
+};

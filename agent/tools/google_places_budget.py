@@ -85,6 +85,24 @@ class GooglePlacesRequestBudget:
     def _daily_limit(self, today: date, days_in_month: int) -> int:
         return self.limit * today.day // days_in_month - self.limit * (today.day - 1) // days_in_month
 
+    def usage(self) -> dict:
+        """Requests used and allowed today and this month, in Google's billing day."""
+        today = utcnow().astimezone(GOOGLE_BILLING_ZONE).date()
+        table = GooglePlacesMonthlyUsageModel.__table__
+        with self.engine.connect() as connection:
+            usage = connection.execute(select(
+                table.c.requests_used, table.c.request_day, table.c.requests_used_today,
+            ).where(table.c.month_start == today.replace(day=1))).first()
+        days = monthrange(today.year, today.month)[1]
+        tomorrow = today + timedelta(days=1)
+        return {
+            "used_today": usage.requests_used_today if usage and usage.request_day == today else 0,
+            "daily_limit": self._daily_limit(today, days),
+            "used_month": usage.requests_used if usage else 0,
+            "monthly_limit": self.limit,
+            "resets_at": datetime.combine(tomorrow, time.min, GOOGLE_BILLING_ZONE).astimezone(timezone.utc),
+        }
+
     def remaining(self) -> tuple[int, int]:
         today = utcnow().astimezone(GOOGLE_BILLING_ZONE).date()
         table = GooglePlacesMonthlyUsageModel.__table__

@@ -1,13 +1,13 @@
-import { Activity, Database, ListChecks, ListX, MessageSquareText, ShieldCheck, Sparkles } from "lucide-react";
+import { Building2, PlugZap, Search, Settings, ShieldCheck, Sparkles, Tags, type LucideIcon } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
 import { ApiClient } from "../api/client";
 import { getApiBaseUrl, getStaticApiToken } from "../config/env";
-import { AdminDataScreen } from "../screens/AdminDataScreen";
-import { AdminDataJobsScreen } from "../screens/AdminDataJobsScreen";
 import { AdminAISettingsScreen } from "../screens/AdminAISettingsScreen";
+import { AdminBusinessesScreen } from "../screens/AdminBusinessesScreen";
+import { AdminSearchesScreen } from "../screens/AdminSearchesScreen";
+import { AdminSettingsScreen } from "../screens/AdminSettingsScreen";
 import { AdminSignalsScreen } from "../screens/AdminSignalsScreen";
-import { AdminOutreachPlaybooksScreen } from "../screens/AdminOutreachPlaybooksScreen";
-import { AdminRejectionsScreen } from "../screens/AdminRejectionsScreen";
+import { AdminSourcesScreen } from "../screens/AdminSourcesScreen";
 import { ToastProvider } from "../shared-ui";
 
 type AdminAppProps = {
@@ -16,8 +16,19 @@ type AdminAppProps = {
   getAuthToken?: () => Promise<string | null>;
 };
 
+type AdminView = "sources" | "searches" | "businesses" | "attributes" | "ai" | "settings";
+
+const SECTIONS: Array<{ id: AdminView; label: string; icon: LucideIcon }> = [
+  { id: "sources", label: "Sources", icon: PlugZap },
+  { id: "searches", label: "Searches", icon: Search },
+  { id: "businesses", label: "Businesses", icon: Building2 },
+  { id: "attributes", label: "Attributes", icon: Tags },
+  { id: "ai", label: "AI spending", icon: Sparkles },
+  { id: "settings", label: "Settings", icon: Settings },
+];
+
 export function AdminApp({ accountSlot, adminEmail, getAuthToken }: AdminAppProps) {
-  const [view, setView] = useState<"businesses" | "rejected" | "jobs" | "signals" | "outreach" | "ai">("businesses");
+  const [view, setView] = useState<AdminView>("sources");
   const api = useMemo(
     () => new ApiClient({
       baseUrl: getApiBaseUrl(),
@@ -42,24 +53,23 @@ export function AdminApp({ accountSlot, adminEmail, getAuthToken }: AdminAppProp
         </header>
         <div className="admin-shell-layout">
           <nav className="admin-section-nav" aria-label="Admin sections">
-            <button className={view === "businesses" ? "active" : ""} title="Leads" type="button" onClick={() => setView("businesses")}><ListChecks size={15} /><span>Leads</span></button>
-            <button className={view === "rejected" ? "active" : ""} title="Rejected" type="button" onClick={() => setView("rejected")}><ListX size={15} /><span>Rejected</span></button>
-            <button className={view === "jobs" ? "active" : ""} title="Collection" type="button" onClick={() => setView("jobs")}><Database size={15} /><span>Collection</span></button>
-            <button className={view === "signals" ? "active" : ""} title="Attributes" type="button" onClick={() => setView("signals")}><Activity size={15} /><span>Attributes</span></button>
-            <button className={view === "outreach" ? "active" : ""} title="Outreach" type="button" onClick={() => setView("outreach")}><MessageSquareText size={15} /><span>Outreach</span></button>
-            <button className={view === "ai" ? "active" : ""} title="AI spending" type="button" onClick={() => setView("ai")}><Sparkles size={15} /><span>AI spending</span></button>
+            {SECTIONS.map(({ id, label, icon: Icon }) => (
+              <button className={view === id ? "active" : ""} key={id} title={label} type="button" onClick={() => setView(id)}>
+                <Icon size={15} /><span>{label}</span>
+              </button>
+            ))}
             <div className="admin-sidebar-account">
               {accountSlot}
               {adminEmail ? <span title={adminEmail}>{adminEmail}</span> : null}
             </div>
           </nav>
           <main className="admin-shell-main">
-            {view === "businesses" && <AdminDataScreen api={api} />}
-            {view === "rejected" && <AdminRejectionsScreen api={api} />}
-            {view === "jobs" && <AdminDataJobsScreen api={api} />}
-            {view === "signals" && <AdminSignalsScreen api={api} />}
-            {view === "outreach" && <AdminOutreachPlaybooksScreen api={api} />}
+            {view === "sources" && <AdminSourcesScreen api={api} />}
+            {view === "searches" && <AdminSearchesScreen api={api} />}
+            {view === "businesses" && <AdminBusinessesScreen api={api} />}
+            {view === "attributes" && <AdminSignalsScreen api={api} />}
             {view === "ai" && <AdminAISettingsScreen api={api} />}
+            {view === "settings" && <AdminSettingsScreen api={api} />}
           </main>
         </div>
       </div>

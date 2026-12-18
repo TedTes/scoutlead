@@ -61,7 +61,7 @@ class Settings(BaseSettings):
     structured_sources: str | None = None
     google_places_api_key: str | None = None
     google_places_api_endpoint: str | None = None
-    google_places_monthly_request_limit: int = Field(default=1000, ge=0, le=1000)
+    google_places_monthly_request_limit: int = Field(default=1000, ge=0, le=1_000_000)
     google_places_budget_database_url: str | None = None
     pagespeed_api_key: str | None = None
     pagespeed_api_endpoint: str = (
