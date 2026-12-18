@@ -4047,19 +4047,36 @@ function RunLeadCard({
   selected: boolean;
   selectionChecked: boolean;
 }) {
-  const [reasonsOpen, setReasonsOpen] = useState(false);
+  // The menu floats over the page (fixed), so the run page's panel can't cut it off;
+  // it opens upward when there isn't room below the button.
+  const [reasonsAt, setReasonsAt] = useState<CSSProperties | null>(null);
+  const reasonsOpen = reasonsAt !== null;
   const reasonsMenu = useRef<HTMLDivElement>(null);
+  const reasonsButton = useRef<HTMLButtonElement>(null);
+  const openReasons = (button: HTMLElement) => {
+    const box = button.getBoundingClientRect();
+    const right = window.innerWidth - box.right;
+    setReasonsAt(window.innerHeight - box.bottom < 280
+      ? { bottom: window.innerHeight - box.top + 4, right }
+      : { top: box.bottom + 4, right });
+  };
   useEffect(() => {
     if (!reasonsOpen) return;
     const close = (event: MouseEvent) => {
-      if (!reasonsMenu.current?.contains(event.target as Node)) setReasonsOpen(false);
+      const target = event.target as Node;
+      if (!reasonsMenu.current?.contains(target) && !reasonsButton.current?.contains(target)) setReasonsAt(null);
     };
-    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") setReasonsOpen(false); };
+    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") setReasonsAt(null); };
+    const dismissMenu = () => setReasonsAt(null);
     document.addEventListener("mousedown", close);
     document.addEventListener("keydown", escape);
+    window.addEventListener("scroll", dismissMenu, true);
+    window.addEventListener("resize", dismissMenu);
     return () => {
       document.removeEventListener("mousedown", close);
       document.removeEventListener("keydown", escape);
+      window.removeEventListener("scroll", dismissMenu, true);
+      window.removeEventListener("resize", dismissMenu);
     };
   }, [reasonsOpen]);
   const category = contactListCategoryLabel(contact);
@@ -4122,20 +4139,23 @@ function RunLeadCard({
               <Star size={14} fill={contact.shortlisted_at ? "currentColor" : "none"} />
             </button>
             {contact.last_contacted_at ? null : (
-              <div className="run-lead-dismiss" ref={reasonsMenu} onClick={(event) => event.stopPropagation()}>
-                <button type="button" aria-label="Dismiss" aria-expanded={reasonsOpen} aria-haspopup="menu" title="Dismiss"
+              <div className="run-lead-dismiss" onClick={(event) => event.stopPropagation()}>
+                <button ref={reasonsButton} type="button" aria-label="Dismiss" aria-expanded={reasonsOpen} aria-haspopup="menu" title="Dismiss"
                   className={reasonsOpen ? "run-lead-action is-dismiss is-open" : "run-lead-action is-dismiss"}
-                  onClick={() => setReasonsOpen((open) => !open)}>
+                  onClick={(event) => (reasonsOpen ? setReasonsAt(null) : openReasons(event.currentTarget))}>
                   <X size={14} />
                 </button>
-                {reasonsOpen ? (
-                  <div className="run-lead-reasons" role="menu" aria-label="Why dismiss this lead?">
+                {reasonsOpen ? createPortal(
+                  // Rendered on <body>: the run page's panels clip and transform their content.
+                  <div className="run-lead-reasons" ref={reasonsMenu} role="menu" aria-label="Why dismiss this lead?"
+                    style={reasonsAt ?? undefined} onClick={(event) => event.stopPropagation()}>
                     <span className="run-lead-reasons-title">Why dismiss it?</span>
                     {DISMISS_REASONS.map((reason) => (
                       <button key={reason} type="button" role="menuitem"
-                        onClick={() => { setReasonsOpen(false); onDismiss(reason); }}>{reason}</button>
+                        onClick={() => { setReasonsAt(null); onDismiss(reason); }}>{reason}</button>
                     ))}
-                  </div>
+                  </div>,
+                  document.body,
                 ) : null}
               </div>
             )}

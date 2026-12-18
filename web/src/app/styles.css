@@ -22469,10 +22469,8 @@ details.find-leads-notes ul {
   flex-direction: column;
   min-width: 210px;
   padding: 6px;
-  position: absolute;
-  right: 0;
-  top: calc(100% + 4px);
-  z-index: 30;
+  position: fixed;
+  z-index: 60;
 }
 
 .run-lead-reasons-title {
@@ -22501,4 +22499,39 @@ details.find-leads-notes ul {
 .run-lead-dismiss-note {
   color: var(--muted);
   font-style: italic;
+}
+
+/* Run lead actions appear on hover or keyboard focus; a shortlisted star always shows
+   (it's the lead's state), and touch screens, which can't hover, always show them. */
+.run-lead-actions {
+  opacity: 1;
+}
+
+.run-lead-action {
+  opacity: 0;
+  transition: opacity 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.run-lead-card:hover .run-lead-action,
+.run-lead-card:focus-within .run-lead-action,
+.run-lead-card.is-selected .run-lead-action,
+.run-lead-action.is-starred,
+.run-lead-action.is-open {
+  opacity: 1;
+}
+
+.run-lead-card:hover .run-lead-action:disabled,
+.run-lead-card:focus-within .run-lead-action:disabled,
+.run-lead-card.is-selected .run-lead-action:disabled {
+  opacity: 0.4;
+}
+
+@media (hover: none), (max-width: 720px) {
+  .run-lead-action {
+    opacity: 1;
+  }
+
+  .run-lead-action:disabled {
+    opacity: 0.4;
+  }
 }

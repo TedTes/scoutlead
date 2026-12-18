@@ -50,6 +50,13 @@ def test_listing_of_another_kind_conflicts():
     assert check_type_fit("electricians", **osm).status == "conflict"
 
 
+def test_a_supplier_to_the_trade_is_not_the_trade():
+    osm = {"name": "torbram electric supply", "provider_id": "openstreetmap", "raw": {"tags": {"office": "company"}}}
+    assert check_type_fit("electrician", **osm).status == "conflict"
+    assert check_type_fit("electrical supply stores", **osm).status == "fits"
+    assert check_type_fit("plumbers", **google("Supreme Plumbing", "plumber")).status == "fits"
+
+
 def test_vague_types_and_generic_searches_never_reject():
     # Google lists many real firms only as "consultant" or "supplier".
     assert check_type_fit("law firms", **google("Addelman Baum Gilbert", "consultant")).status == "unknown"

@@ -82,6 +82,13 @@ ALIASES: tuple[frozenset[str], ...] = tuple(frozenset(group) for group in (
 
 WORD = re.compile(r"[a-z0-9]+")
 
+# A name like "Torbram Electric Supply" is a supplier to the trade, not the trade itself,
+# unless the search asks for suppliers.
+SUPPLIER_WORDS = frozenset({
+    "supply", "supplies", "supplier", "suppliers", "wholesale", "wholesaler", "wholesalers",
+    "distributor", "distributors", "distribution", "distributing",
+})
+
 
 @dataclass(frozen=True)
 class TypeFit:
@@ -154,6 +161,10 @@ def check_type_fit(term: str, *, name: str, provider_id: str, raw: dict[str, Any
     if not wanted_words:
         return TypeFit("unknown", "The search words don't name a kind of business.", types=tuple(types))
     wanted = _expanded(wanted_words)
+    raw_name_words = set(WORD.findall(name.casefold()))
+    if raw_name_words & SUPPLIER_WORDS and not set(WORD.findall(term.casefold())) & SUPPLIER_WORDS:
+        return TypeFit("conflict", "The name says it's a supplier, not the kind of business the search asked for.",
+                       types=tuple(types))
     type_words = set(_expanded(_words(" ".join(label.replace("_", " ") for label in types))))
     name_words = set(_expanded(_words(name)))
     matched = _shared(wanted, type_words | name_words)
