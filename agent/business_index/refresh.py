@@ -25,9 +25,12 @@ from campaigns.service import CampaignService
 from canonical.repository import CanonicalRepository
 from canonical.normalization import normalize_business_name, normalize_domain, phone_from_raw
 from canonical.website_enrichment import SOURCE_NAME as WEBSITE_AUDIT_SOURCE
-from db.models import BusinessModel, CampaignModel, BusinessAttributeModel, LeadModel, RunPipelineEventModel
+from db.models import (
+    BusinessAttributeModel, BusinessModel, CampaignModel, LeadModel, RunPipelineEventModel, SourceItemModel,
+)
 from products.schemas import ProductRead, QualificationCriterion
 from run_diagnostics.repository import RunPipelineEventRepository
+from search_specs.type_fit import check_type_fit
 from shared.utils import new_id, utcnow
 from source_items.repository import SourceItemRepository
 from source_items.schemas import (
@@ -50,6 +53,14 @@ from tools.source_registry import SourceAdapterRegistry
 from tools.google_places_budget import GooglePlacesRequestLimitReached
 
 logger = logging.getLogger(__name__)
+
+# A search run first reuses businesses that the same source search found this recently.
+INDEX_REUSE_DAYS = 30
+# Source results that resolved to a business and weren't excluded later.
+REUSABLE_SOURCE_STATES = (
+    SourceItemState.AUDIT_PENDING.value, SourceItemState.AUDITED.value,
+    SourceItemState.ELIGIBLE.value, SourceItemState.RELEVANT.value,
+)
 
 
 class BusinessIndexRefreshService:
@@ -117,6 +128,19 @@ class BusinessIndexRefreshService:
                     checked=checked, already_seen=already_seen, audited=audited,
                 )
                 progress_active = matched < prepared_run.max_leads
+            # Index first: businesses the same searches found recently need no new source calls.
+            reused = self._indexed_candidates(segment, tasks) if progress_active else []
+            reused = [business_id for business_id in reused if business_id not in set(retained_overflow)]
+            if reused:
+                provider_business_ids.append(reused)
+                self._set_search_progress(
+                    prepared_run.id, found=len(_round_robin_unique(provider_business_ids, [])), reused=len(reused),
+                )
+                matched = self._match_prepared_batch(
+                    prepared_run, segment, reused, tasks, pipeline_events, job_id,
+                    checked=checked, already_seen=already_seen, audited=audited,
+                )
+                progress_active = matched < prepared_run.max_leads and self._prepared_run_active(prepared_run.id)
 
         sources = self._fetch_sources(
             tasks, segment.source_state or {} if prepared_run is None else {},
@@ -185,7 +209,34 @@ class BusinessIndexRefreshService:
                 source_business_ids: list[str] = []
                 if prepared_run is not None:
                     self._lock_batch_identities(task.provider_id, [result for _, _, result in persisted_rows])
+                search_term = str(task.input.get("business_category") or "") if prepared_run is not None else ""
                 for source_item, normalized, search_result in persisted_rows:
+                    if search_term:
+                        fit = check_type_fit(
+                            search_term, name=search_result.title, provider_id=task.provider_id,
+                            raw=search_result.raw,
+                        )
+                        if fit.status == "conflict":
+                            source_items.add_decision(
+                                source_item.id,
+                                SourceItemDecisionCreate(
+                                    stage=SourceItemStage.RELEVANCE,
+                                    decision=SourceItemDecisionValue.REJECTED,
+                                    reason=fit.reason,
+                                    details={"search_term": search_term, "listing_types": list(fit.types)},
+                                ),
+                                next_state=SourceItemState.REJECTED,
+                                commit=False,
+                            )
+                            self._record_pipeline_events(
+                                pipeline_events, campaigns, segment_id=segment.id, job_id=job_id,
+                                stage="type_check", event_type="type_conflict", status="rejected",
+                                provider_id=task.provider_id, item_key=search_result.url or search_result.title,
+                                request_payload={"search_term": search_term},
+                                response_payload={"title": search_result.title, "listing_types": list(fit.types)},
+                                reason=fit.reason, commit=False,
+                            )
+                            continue
                     link = canonical.upsert_from_discovery_result(
                         company_name=search_result.title,
                         website_url=_canonical_website_url(
@@ -426,6 +477,43 @@ class BusinessIndexRefreshService:
             "audited_business_count": len(audit_business_ids),
             "filled_campaign_count": filled,
         }
+
+    def _indexed_candidates(self, segment, tasks: list[dict[str, Any]]) -> list[str]:
+        """Businesses the run's own source searches found within the reuse window.
+
+        Only results of the same provider and the same query count, so a reused
+        business was found for this kind of business in this place. Each still
+        goes through the type check and the run's matching like a fresh result.
+        """
+        cutoff = utcnow() - timedelta(days=INDEX_REUSE_DAYS)
+        business_ids: list[str] = []
+        for task_data in tasks:
+            task = SourceTask.model_validate(task_data)
+            term = str(task.input.get("business_category") or "")
+            rows = self.session.execute(
+                select(SourceItemModel.business_id, SourceItemModel.title, SourceItemModel.raw_payload)
+                .where(
+                    SourceItemModel.provider_id == task.provider_id,
+                    SourceItemModel.query == task.query,
+                    SourceItemModel.fetched_at >= cutoff,
+                    SourceItemModel.business_id.is_not(None),
+                    SourceItemModel.state.in_(REUSABLE_SOURCE_STATES),
+                )
+                .order_by(SourceItemModel.fetched_at.desc())
+                .limit(max(task.max_results, 1) * 2)
+            )
+            for business_id, title, payload in rows:
+                raw = (payload or {}).get("raw") if isinstance(payload, dict) else None
+                if term and check_type_fit(
+                    term, name=title or "", provider_id=task.provider_id, raw=raw,
+                ).status == "conflict":
+                    continue
+                business_ids.append(business_id)
+        business_ids = list(dict.fromkeys(business_ids))
+        for business_id in business_ids:
+            self.segments.assign_business(segment, business_id=business_id, source_evidence_id=None)
+        self.session.commit()
+        return business_ids
 
     def _set_search_progress(self, campaign_id: str, **changes: int | str) -> None:
         campaign = self.campaigns.campaigns.get(campaign_id)
