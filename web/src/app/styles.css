@@ -22449,3 +22449,56 @@ details.find-leads-notes ul {
     opacity: 1;
   }
 }
+
+/* Dismiss with a reason: a small menu under the run lead's ✕. */
+.run-lead-dismiss {
+  position: relative;
+}
+
+.run-lead-action.is-dismiss.is-open {
+  background: var(--red-bg);
+  color: var(--red);
+}
+
+.run-lead-reasons {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
+  display: flex;
+  flex-direction: column;
+  min-width: 210px;
+  padding: 6px;
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 30;
+}
+
+.run-lead-reasons-title {
+  color: var(--muted);
+  font-size: 11px;
+  padding: 4px 8px 6px;
+}
+
+.run-lead-reasons button {
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  padding: 7px 8px;
+  text-align: left;
+}
+
+.run-lead-reasons button:hover,
+.run-lead-reasons button:focus-visible {
+  background: var(--panel-muted);
+}
+
+.run-lead-dismiss-note {
+  color: var(--muted);
+  font-style: italic;
+}

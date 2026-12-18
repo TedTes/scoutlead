@@ -852,8 +852,9 @@ export function ResultsScreen({
         ? current.filter((id) => id !== contact.id) : [...current, contact.id])}
       onToggleShortlist={() => void changeRunLeadStage(contact, { shortlisted: !contact.shortlisted_at },
         contact.shortlisted_at ? "Removed from Shortlisted" : "Added to Shortlisted")}
-      onDismiss={() => void changeRunLeadStage(contact, { review_status: "not_fit", shortlisted: false }, "Lead dismissed")}
-      onRestore={() => void changeRunLeadStage(contact, { review_status: "unreviewed" }, "Lead restored")}
+      onDismiss={(reason) => void changeRunLeadStage(contact, { review_status: "not_fit", shortlisted: false, review_note: reason },
+        "Lead dismissed")}
+      onRestore={() => void changeRunLeadStage(contact, { review_status: "unreviewed", review_note: null }, "Lead restored")}
     />
   ) : (
 
@@ -4022,13 +4023,23 @@ async function prepareApproveAndSend({
   }
 }
 
+/** Why a lead was dismissed, in one tap. The reasons tell later searches what to skip. */
+const DISMISS_REASONS = [
+  "Wrong kind of business",
+  "Too big or a chain",
+  "Outside my area",
+  "Already a customer or contact",
+  "Closed or unreachable",
+  "Other reason",
+];
+
 /** A lead on a Find leads run's page: what it is, why it matched, its stage, and quick triage. */
 function RunLeadCard({
   contact, dismissedView, onDismiss, onOpen, onRestore, onToggleSelection, onToggleShortlist, selected, selectionChecked,
 }: {
   contact: DiscoveryResult;
   dismissedView: boolean;
-  onDismiss: () => void;
+  onDismiss: (reason: string) => void;
   onOpen: () => void;
   onRestore: () => void;
   onToggleSelection: () => void;
@@ -4036,6 +4047,21 @@ function RunLeadCard({
   selected: boolean;
   selectionChecked: boolean;
 }) {
+  const [reasonsOpen, setReasonsOpen] = useState(false);
+  const reasonsMenu = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!reasonsOpen) return;
+    const close = (event: MouseEvent) => {
+      if (!reasonsMenu.current?.contains(event.target as Node)) setReasonsOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") setReasonsOpen(false); };
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [reasonsOpen]);
   const category = contactListCategoryLabel(contact);
   // Generic labels say nothing about the business, so leave them out.
   const type = /^(?:local (?:service provider|business)|service contractor|business)$/i.test(category) ? "" : category;
@@ -4078,7 +4104,9 @@ function RunLeadCard({
             </span> : <span className="run-lead-noreach">No contact found</span>}
           </span>
           <span className="run-lead-facts">
-            {facts.map((fact) => <span key={fact} title={fact}>{found.length ? <Check size={11} aria-hidden="true" /> : null}{fact}</span>)}
+            {dismissedView && contact.review_note
+              ? <span className="run-lead-dismiss-note" title={contact.review_note}>{contact.review_note}</span>
+              : facts.map((fact) => <span key={fact} title={fact}>{found.length ? <Check size={11} aria-hidden="true" /> : null}{fact}</span>)}
           </span>
         </div>
         <div className="run-lead-actions">
@@ -4093,10 +4121,24 @@ function RunLeadCard({
               onClick={(event) => { event.stopPropagation(); onToggleShortlist(); }}>
               <Star size={14} fill={contact.shortlisted_at ? "currentColor" : "none"} />
             </button>
-            {contact.last_contacted_at ? null : <button type="button" aria-label="Dismiss" title="Dismiss"
-              className="run-lead-action is-dismiss" onClick={(event) => { event.stopPropagation(); onDismiss(); }}>
-              <X size={14} />
-            </button>}
+            {contact.last_contacted_at ? null : (
+              <div className="run-lead-dismiss" ref={reasonsMenu} onClick={(event) => event.stopPropagation()}>
+                <button type="button" aria-label="Dismiss" aria-expanded={reasonsOpen} aria-haspopup="menu" title="Dismiss"
+                  className={reasonsOpen ? "run-lead-action is-dismiss is-open" : "run-lead-action is-dismiss"}
+                  onClick={() => setReasonsOpen((open) => !open)}>
+                  <X size={14} />
+                </button>
+                {reasonsOpen ? (
+                  <div className="run-lead-reasons" role="menu" aria-label="Why dismiss this lead?">
+                    <span className="run-lead-reasons-title">Why dismiss it?</span>
+                    {DISMISS_REASONS.map((reason) => (
+                      <button key={reason} type="button" role="menuitem"
+                        onClick={() => { setReasonsOpen(false); onDismiss(reason); }}>{reason}</button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            )}
           </>}
         </div>
       </article>
