@@ -54,12 +54,30 @@ class SpecSignal(SpecModel):
     enabled: bool = True
 
 
+EvidenceKind = Literal["need", "trigger", "fit_fact"]
+
+
+class SpecPublicSource(SpecModel):
+    """A public list where buyers appear, proposed by the AI and switched on by the user."""
+
+    id: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=160)
+    url: str = Field(min_length=8, max_length=1000)
+    shows: str = Field(default="", max_length=240)
+    filter: str = Field(default="", max_length=240)
+    enabled: bool = False
+
+
 class SearchSpec(SpecModel):
     audiences: list[SpecAudience] = Field(default_factory=list, max_length=8)
     country_code: Literal["CA", "US"] | None = None
     places: list[SpecPlace] = Field(default_factory=list, max_length=5)
     signals: list[SpecSignal] = Field(default_factory=list, max_length=12)
     limit: int = Field(default=25, ge=1, le=100)
+    # The kind of evidence this product's buyers show most; leads with it rank first.
+    evidence_main: EvidenceKind | None = None
+    evidence_second: EvidenceKind | None = None
+    sources: list[SpecPublicSource] = Field(default_factory=list, max_length=6)
 
     @field_validator("limit")
     @classmethod
@@ -116,6 +134,9 @@ class BuyerSuggestions(BaseModel):
     signals: list[SpecSignal] = Field(default_factory=list)
     missing_sources: list[MissingSource] = Field(default_factory=list)
     country_code: Literal["CA", "US"] | None = None
+    evidence_main: EvidenceKind | None = None
+    evidence_second: EvidenceKind | None = None
+    public_sources: list[SpecPublicSource] = Field(default_factory=list)
 
 
 class SpecRunRead(BaseModel):

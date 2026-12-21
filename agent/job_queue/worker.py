@@ -44,6 +44,7 @@ from signal_collection.scheduler import enqueue_due_signal_collections
 from products.repository import ProductRepository
 from products.search_planning import generate_search_plan, plan_sources
 from products.signal_suggestions import generate_product_signal_suggestions
+from business_index.public_lists import PublicListReader, extractor_from_ai
 from search_specs.assistant import generate_refine, generate_suggestions, mark_assistant_failed
 from source_requests.service import SourceRequestService
 from outcomes.follow_ups import OUTREACH_ZONE
@@ -200,7 +201,15 @@ def _execute_job(
         if not any(task["provider_id"] in configured_sources for task in run.source_inputs["discovery_tasks"]):
             _fail_product_search(session, run.id)
             return
-        business_index_refresh_service(session=session, services=services).refresh(
+        refresh = business_index_refresh_service(session=session, services=services)
+        listed = (run.source_inputs.get("search_spec") or {}).get("sources") or []
+        if refresh.public_lists is None and any(source.get("enabled") for source in listed):
+            refresh.public_lists = PublicListReader(
+                extractor_from_ai(get_ai_control(services), workspace_id=run.product.workspace_id,
+                                  product_id=run.product_id),
+                search=services.search,
+            )
+        refresh.refresh(
             run.source_inputs["business_index_segment_id"], job_id=job.id,
             prepared_run=CampaignRead.model_validate(run),
         )

@@ -540,7 +540,16 @@ export type LeadEvaluation = {
   } | null;
 };
 
+export type LeadEvidence = {
+  label: EvidenceKind | "category";
+  why: string;
+  source_url?: string | null;
+  observed_at?: string | null;
+  event_date?: string | null;
+  kinds?: string[];
+};
 export type DiscoveryResult = {
+  evidence?: LeadEvidence | null;
   lead_match?: LeadMatchEvidence[] | null;
   buyer_match?: Array<{
     label: string;
@@ -1852,12 +1861,24 @@ export type SpecSignal = {
   evidence_needed: string;
   enabled: boolean;
 };
+export type EvidenceKind = "need" | "trigger" | "fit_fact";
+export type SpecPublicSource = {
+  id: string;
+  name: string;
+  url: string;
+  shows: string;
+  filter: string;
+  enabled: boolean;
+};
 export type SearchSpec = {
   audiences: SpecAudience[];
   country_code: "CA" | "US" | null;
   places: SpecPlace[];
   signals: SpecSignal[];
   limit: number;
+  evidence_main?: EvidenceKind | null;
+  evidence_second?: EvidenceKind | null;
+  sources?: SpecPublicSource[];
 };
 export type SpecIssue = {
   field: "audiences" | "country" | "places" | "signals" | "limit" | "sources";
@@ -1877,6 +1898,9 @@ export type BuyerSuggestions = {
   signals: SpecSignal[];
   missing_sources: { label: string; why: string }[];
   country_code: "CA" | "US" | null;
+  evidence_main?: EvidenceKind | null;
+  evidence_second?: EvidenceKind | null;
+  public_sources?: SpecPublicSource[];
 };
 export type SpecRun = {
   id: string;

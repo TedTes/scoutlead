@@ -67,6 +67,7 @@ class AudienceLeadRead(BaseModel):
     source: str
     raw_sources: list[dict] = Field(default_factory=list)
     lead_match: list[LeadMatchEvidence] | None = None
+    evidence: dict | None = None
     status: str = "qualified"
     review_status: LeadReviewStatus = LeadReviewStatus.UNREVIEWED
     review_note: str | None = None

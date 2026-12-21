@@ -120,3 +120,4 @@ class BusinessIndexSearch:
     contract_hash: str = ""
     candidate_business_ids: frozenset[str] | None = None
     buyer_criteria: tuple[dict, ...] = ()
+    evidence_order: tuple[str, ...] = ("need", "trigger", "fit_fact")

@@ -1,4 +1,4 @@
-import { ArrowRight, ArrowUp, Check, ChevronDown, ChevronRight, LoaderCircle, MapPin, Plus, RefreshCw, X } from "lucide-react";
+import { ArrowRight, ArrowUp, Check, ChevronDown, ChevronRight, ExternalLink, LoaderCircle, MapPin, Plus, RefreshCw, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAppData } from "../state/app-data";
 import type {
@@ -391,6 +391,56 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
       </div>
     </section>
 
+    <section className="find-leads-card find-leads-section">
+      <div>
+        <header className="find-leads-section-head">
+          <span className="find-leads-legend">
+            <StepMark done={Boolean(spec.evidence_main) || (spec.sources ?? []).some(({ enabled }) => enabled)} optional step={4} />
+            <h2>Evidence</h2>
+          </span>
+          <span>Optional</span>
+        </header>
+        <div className="find-leads-evidence">
+          <label>
+            <span>Rank leads by</span>
+            <select aria-label="Main evidence type" value={spec.evidence_main ?? ""} disabled={busy}
+              onChange={(event) => {
+                const main = (event.target.value || null) as SearchSpec["evidence_main"];
+                update({ evidence_main: main, evidence_second: spec.evidence_second === main ? null : spec.evidence_second ?? null });
+              }}>
+              <option value="">Default order</option>
+              {EVIDENCE_CHOICES.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </label>
+          <label>
+            <span>Then</span>
+            <select aria-label="Second evidence type" value={spec.evidence_second ?? ""} disabled={busy || !spec.evidence_main}
+              onChange={(event) => update({ evidence_second: (event.target.value || null) as SearchSpec["evidence_second"] })}>
+              <option value="">Default order</option>
+              {EVIDENCE_CHOICES.filter(({ value }) => value !== spec.evidence_main).map(({ value, label }) =>
+                <option key={value} value={value}>{label}</option>)}
+            </select>
+          </label>
+        </div>
+        {(spec.sources ?? []).length ? <>
+          <p className="find-leads-muted">Public lists where these buyers appear. A run reads the ones you switch on
+            and keeps a lead’s listing only when the page shows it.</p>
+          <ul className="find-leads-signals find-leads-lists">{(spec.sources ?? []).map((source) =>
+            <li key={source.id} className={source.enabled ? "" : "is-off"}>
+              <label className="find-leads-check" title={source.filter || source.shows}>
+                <input type="checkbox" checked={source.enabled} disabled={busy}
+                  onChange={(event) => update({ sources: (spec.sources ?? []).map((item) =>
+                    item.id === source.id ? { ...item, enabled: event.target.checked } : item) })} />
+                <span>{source.name}{source.shows ? <small> {source.shows}</small> : null}</span>
+              </label>
+              <a href={source.url} target="_blank" rel="noreferrer noopener" className="find-leads-list-link">
+                {hostOf(source.url)} <ExternalLink size={11} aria-hidden="true" />
+              </a>
+            </li>)}</ul>
+        </> : <p className="find-leads-muted">No public lists suggested for this product.</p>}
+      </div>
+    </section>
+
     {error ? <p role="alert" className="audience-row-error">{error}</p> : null}
 
     <footer className="find-leads-composer">
@@ -452,4 +502,14 @@ function StepMark({ done, optional = false, step }: { done: boolean; optional?: 
   return <span className={`find-leads-step ${done ? "is-done" : optional ? "is-optional" : ""}`} aria-hidden="true">
     {done ? <Check size={8} strokeWidth={3} /> : step}
   </span>;
+}
+
+const EVIDENCE_CHOICES: { value: NonNullable<SearchSpec["evidence_main"]>; label: string }[] = [
+  { value: "need", label: "Visible need" },
+  { value: "trigger", label: "Recent event" },
+  { value: "fit_fact", label: "Specific fit" },
+];
+
+function hostOf(url: string) {
+  try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return url; }
 }

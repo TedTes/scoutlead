@@ -86,13 +86,19 @@ class MapListings:
         } for name, types, phone in listings])
 
 
-def _run_search(monkeypatch, session, product, adapter, providers, *, limit, signals=(), fact_collector=None):
-    read_spec(session, product, providers)
+def _run_search(monkeypatch, session, product, adapter, providers, *, limit, signals=(), fact_collector=None,
+                spec_extra=None, public_lists=None, request_id=None):
+    view = read_spec(session, product, providers)
     spec = SearchSpec(country_code="CA", places=[resolve_place("Toronto", "CA")], limit=limit, audiences=[
-        SpecAudience(id="dentists", label="Dentists", keywords="dentists")], signals=list(signals))
-    save_spec(session, product, SearchSpecSave(base_version=0, spec=spec), providers)
-    start_spec_search(session, product, SearchSpecRun(base_version=1, request_id=f"run-{product.id}"), providers)
-    run = session.scalar(select(CampaignModel).where(CampaignModel.product_id == product.id))
+        SpecAudience(id="dentists", label="Dentists", keywords="dentists")], signals=list(signals),
+        **(spec_extra or {}))
+    saved = save_spec(session, product, SearchSpecSave(base_version=view.version, spec=spec), providers)
+    request_id = request_id or f"run-{product.id}"
+    start_spec_search(session, product, SearchSpecRun(base_version=saved.version, request_id=request_id), providers)
+    run = session.scalar(select(CampaignModel).where(
+        CampaignModel.product_id == product.id,
+        CampaignModel.source_inputs["spec_request_id"].as_string() == request_id,
+    ))
     queue = QueueRepository(session)
     job = queue.claim_next()
     while job.type != JobType.PRODUCT_SEARCH_RUN.value:  # Suggestions aren't part of this test.
@@ -104,6 +110,7 @@ def _run_search(monkeypatch, session, product, adapter, providers, *, limit, sig
                                   search_tool=SearchTool(), embedding=FakeEmbeddingClient()),
     )
     refresh.fact_collector = fact_collector
+    refresh.public_lists = public_lists
     monkeypatch.setattr(worker, "business_index_refresh_service", lambda **_: refresh)
     worker._execute_job(session, SimpleNamespace(), job)
     queue.complete(job.id)
@@ -286,3 +293,122 @@ def test_admin_sees_each_source_and_each_search(monkeypatch):
         assert google["status"] == "out_of_credits" and google["last_week"]["searches"] == {"ok": 1, "failed": 1}
         assert google["billing"]["url"].startswith("https://console.cloud.google.com")
         assert health["openstreetmap"]["status"] == "not_set_up"
+
+
+# --- evidence labels, public lists ---------------------------------------------------------------------
+
+
+def _facts_registry(monkeypatch):
+    providers = SourceProviderRegistry.configured(
+        google_places_configured=True, search_configured=False, openstreetmap_enabled=False,
+    )
+    monkeypatch.setattr(worker, "source_provider_registry", lambda _: providers)
+    return providers
+
+
+def test_a_lead_shows_what_it_matched_on_and_the_label_is_kept_when_contacted(monkeypatch):
+    from leads.schemas import LeadRead
+    from outcomes.schemas import LeadOutcome, LeadOutcomeCreate, OutcomeChannel, OutcomeSource
+    from outcomes.service import OutcomeService
+    from search_specs.schemas import SpecSignal
+
+    engine = create_engine("sqlite:///:memory:")
+    create_database(engine)
+    providers = _facts_registry(monkeypatch)
+    with Session(engine, expire_on_commit=False) as session:
+        _booking_definition(session)
+        checker = BookingChecker(session, takes_bookings={"Bloor Smiles Dental"})
+        product = ProductService(session, workspace_id="workspace:labels").create(
+            BasicProductCreate(product_name="Online booking for clinics"))
+        no_booking = SpecSignal(id="no-booking", label="No online booking", mode="required",
+                                attribute_key="online_booking_present", operator="equals", value=False)
+        run = _run_search(monkeypatch, session, product, ClinicWebsites(), providers, limit=10,
+                          signals=[no_booking], fact_collector=checker)
+
+        lead = session.scalar(select(LeadModel).where(LeadModel.campaign_id == run.id))
+        assert lead.company_name == "Annex Family Dentistry"
+        evidence = LeadRead.model_validate(lead).evidence
+        assert evidence.label == "need" and evidence.why == "No online booking"
+
+        outcome = OutcomeService(session, workspace_id="workspace:labels").record(lead.id, LeadOutcomeCreate(
+            outcome=LeadOutcome.MESSAGE_SENT, channel=OutcomeChannel.EMAIL, source=OutcomeSource.MANUAL))
+        assert outcome.details["evidence_label"] == "need"
+
+
+def test_a_lead_found_by_type_alone_is_labelled_business_type_only(monkeypatch):
+    from leads.schemas import LeadRead
+
+    engine = create_engine("sqlite:///:memory:")
+    create_database(engine)
+    providers = _facts_registry(monkeypatch)
+    with Session(engine, expire_on_commit=False) as session:
+        product = ProductService(session, workspace_id="workspace:category").create(
+            BasicProductCreate(product_name="Dental supplies"))
+        run = _run_search(monkeypatch, session, product, ClinicWebsites(), providers, limit=10)
+        leads = session.scalars(select(LeadModel).where(LeadModel.campaign_id == run.id)).all()
+        assert leads and {LeadRead.model_validate(lead).evidence.label for lead in leads} == {"category"}
+
+
+class FakeListReader:
+    """Stands in for fetching and reading a public list: returns rows that passed the quote check."""
+
+    def __init__(self, rows):
+        self.rows, self.calls = rows, 0
+
+    def read(self, sources, context):
+        from business_index.public_lists import SourceReport
+
+        self.calls += 1
+        reports = [SourceReport(source_id=source["id"], name=source["name"], url=source["url"], status="read",
+                                rows=len(self.rows), pages=[source["url"]]) for source in sources]
+        return list(self.rows), reports
+
+
+def test_a_public_list_adds_evidence_only_for_firm_matches_and_is_reused(monkeypatch):
+    from datetime import date, timedelta
+
+    from business_index.public_lists import ListRow
+    from db.models import BusinessAttributeModel, RunPipelineEventModel
+    from leads.schemas import LeadRead
+    from search_specs.schemas import SpecPublicSource
+
+    engine = create_engine("sqlite:///:memory:")
+    create_database(engine)
+    providers = _facts_registry(monkeypatch)
+    source = SpecPublicSource(id="awards", name="City contract awards", url="https://awards.example/list",
+                              enabled=True)
+    recent = (date.today() - timedelta(days=20)).isoformat()
+    rows = [
+        ListRow(name="Bloor Smiles Dentistry Inc.", quote="Awarded dental services contract",
+                source_id="awards", source_name="City contract awards", source_url="https://awards.example/list",
+                website="https://www.bloorsmiles.example/", event_date=recent),
+        # Same name as a candidate but no address, website or phone: too weak to become a fact.
+        ListRow(name="Annex Family Dentistry", quote="Annex Family Dentistry, bidder",
+                source_id="awards", source_name="City contract awards", source_url="https://awards.example/list"),
+    ]
+    reader = FakeListReader(rows)
+    with Session(engine, expire_on_commit=False) as session:
+        product = ProductService(session, workspace_id="workspace:lists").create(
+            BasicProductCreate(product_name="Bid writing help"))
+        run = _run_search(monkeypatch, session, product, ClinicWebsites(), providers, limit=10,
+                          spec_extra={"sources": [source], "evidence_main": "trigger"}, public_lists=reader)
+
+        labels = {lead.company_name: LeadRead.model_validate(lead).evidence
+                  for lead in session.scalars(select(LeadModel).where(LeadModel.campaign_id == run.id))}
+        assert labels["Bloor Smiles Dental"].label == "trigger"
+        assert labels["Bloor Smiles Dental"].why == "Listed in City contract awards"
+        assert labels["Bloor Smiles Dental"].source_url == "https://awards.example/list"
+        assert labels["Annex Family Dentistry"].label == "category"
+        facts = session.scalars(select(BusinessAttributeModel).where(
+            BusinessAttributeModel.attribute_key == "public_list.awards")).all()
+        assert len(facts) == 1 and facts[0].raw_payload["quote"] == "Awarded dental services contract"
+        uncertain = session.scalars(select(RunPipelineEventModel).where(
+            RunPipelineEventModel.event_type == "list_match", RunPipelineEventModel.status == "uncertain")).all()
+        assert len(uncertain) == 1
+
+        # Another product's run within a few days reuses the rows without reading the list again.
+        other = ProductService(session, workspace_id="workspace:lists").create(
+            BasicProductCreate(product_name="Tender alerts"))
+        _run_search(monkeypatch, session, other, ClinicWebsites(), providers, limit=10,
+                    spec_extra={"sources": [source]}, public_lists=reader)
+        assert reader.calls == 1

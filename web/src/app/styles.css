@@ -22535,3 +22535,71 @@ details.find-leads-notes ul {
     opacity: 0.4;
   }
 }
+
+/* Evidence label on run leads: what the lead matched on. */
+.run-lead-facts > .run-lead-evidence {
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  margin-right: 6px;
+  padding: 0 7px;
+}
+.run-lead-facts > .run-lead-evidence + span::before { content: none; }
+.run-lead-evidence.is-need { background: var(--amber-bg); color: var(--amber); }
+.run-lead-evidence.is-trigger { background: var(--green-bg); color: var(--green); }
+.run-lead-evidence.is-fit_fact { background: var(--panel-muted); color: var(--text); }
+.run-lead-evidence.is-category { background: var(--panel-muted); color: var(--muted); }
+
+.run-lead-source {
+  align-items: center;
+  color: var(--muted);
+  display: inline-flex;
+  font-size: 11px;
+  gap: 3px;
+  margin-left: 8px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.run-lead-source:hover { color: var(--text); }
+
+.run-lead-type-only {
+  border-top: 1px dashed var(--line-strong);
+  margin-top: 16px;
+  padding-top: 12px;
+}
+.run-lead-type-only > header {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 8px;
+}
+.run-lead-type-only > header strong { font-size: 13px; }
+.run-lead-type-only > header span { color: var(--muted); font-size: 12px; }
+.run-lead-type-only .run-lead-card { opacity: 0.86; }
+
+/* Find leads: evidence ranking and public lists. */
+.find-leads-evidence {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin-bottom: 10px;
+}
+.find-leads-evidence label {
+  align-items: center;
+  display: inline-flex;
+  font-size: 13px;
+  gap: 8px;
+}
+.find-leads-evidence label > span { color: var(--muted); }
+.find-leads-lists small { color: var(--muted); margin-left: 4px; }
+.find-leads-list-link {
+  align-items: center;
+  color: var(--muted);
+  display: inline-flex;
+  font-size: 12px;
+  gap: 3px;
+  white-space: nowrap;
+}
+.find-leads-list-link:hover { color: var(--text); }
+

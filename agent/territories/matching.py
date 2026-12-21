@@ -15,6 +15,7 @@ from business_attributes.eligibility import (
 from business_attributes.repository import attribute_value
 from business_attributes.source_payloads import SOURCE_PAYLOAD_PREFIX
 from business_index.eligibility import lead_eligible_business_conditions
+from business_index.evidence import FIT_FACT, NEED, summarize as summarize_evidence
 from canonical.normalization import (
     email_from_raw,
     normalize_email,
@@ -539,7 +540,9 @@ class ProfileMatchService:
                 ),
             },
         }
+        evidence = _saved_search_evidence(matched_signals, workflow_evidence)
         return {
+            "evidence": evidence,
             "title": business.display_name,
             "url": business.website_url,
             "snippet": business.semantic_text,
@@ -549,6 +552,22 @@ class ProfileMatchService:
             **({"lead_match": workflow_evidence} if workflow_evidence is not None else {}),
             "raw": raw,
         }
+
+
+def _saved_search_evidence(matched_signals: list[dict], workflow_evidence: list[dict] | None) -> dict:
+    """Saved-search signals are opportunity gaps; offer rules are facts about the business."""
+    findings = [
+        {"status": "verified", "label": item.get("signal_key"), "key": item.get("attribute_key"),
+         "value": item.get("value"), "source_url": item.get("source_url"), "observed_at": item.get("observed_at"),
+         "kind": NEED}
+        for item in matched_signals
+    ]
+    findings += [
+        {"status": "verified", "label": str(item.get("label") or item.get("attribute") or ""),
+         "source_url": item.get("source_url"), "observed_at": item.get("observed_at"), "kind": FIT_FACT}
+        for item in workflow_evidence or [] if isinstance(item, dict)
+    ]
+    return summarize_evidence(findings)
 
 
 def _profile_location_market_keys(profile) -> list[str]:

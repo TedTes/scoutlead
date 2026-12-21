@@ -20,7 +20,7 @@ from products.signal_suggestions import _public_page_text
 from search_specs.check import CHANNEL_CAPABILITY, channel_sources, resolve_place, search_terms, signal_predicate
 from search_specs.schemas import (
     MAX_LEADS_PER_RUN,
-    BuyerSuggestions, BuyerType, MissingSource, SearchSpec, SpecAudience, SpecSignal,
+    BuyerSuggestions, BuyerType, MissingSource, SearchSpec, SpecAudience, SpecPublicSource, SpecSignal,
 )
 from search_specs.service import REFINE_FAILED, SUGGESTIONS_FAILED, clean_keywords, inputs_fingerprint, product_inputs, seed_from_suggestions, stable_id
 from source_providers.registry import SourceProviderRegistry
@@ -46,12 +46,22 @@ class AIMissingSource(BaseModel):
     why: str = Field(default="", max_length=240)
 
 
+class AIPublicSource(BaseModel):
+    name: str = Field(min_length=2, max_length=160)
+    url: str = Field(min_length=8, max_length=1000)
+    shows: str = Field(default="", max_length=240)
+    filter: str = Field(default="", max_length=240)
+
+
 class AISuggestions(BaseModel):
     summary: str = Field(default="", max_length=300)
     buyer_types: list[AIBuyerType] = Field(default_factory=list, max_length=5)
     signals: list[AISignal] = Field(default_factory=list, max_length=6)
     missing_sources: list[AIMissingSource] = Field(default_factory=list, max_length=3)
     country_code: Literal["CA", "US"] | None = None
+    evidence_main: Literal["need", "trigger", "fit_fact"] | None = None
+    evidence_second: Literal["need", "trigger", "fit_fact"] | None = None
+    public_sources: list[AIPublicSource] = Field(default_factory=list, max_length=4)
 
 
 class AIRefine(BaseModel):
@@ -89,7 +99,16 @@ SUGGEST_SYSTEM = (
     "value only from the supplied facts catalog when one truly fits; otherwise leave them null and describe the "
     "evidence a person would look for. When the best buyers need a source that is not connected, list it in "
     "missing_sources. Suggest a country only if the product states its market. Write a one-sentence summary of "
-    "who buys the product. Never invent product facts."
+    "who buys the product. Never invent product facts. "
+    "Say which kind of evidence best shows that a business would buy, as evidence_main, and optionally a "
+    "different evidence_second: 'need' (a problem visible on its website or listing, like no online booking), "
+    "'trigger' (a recent dated event, like a new opening, a contract award or an open tender) or 'fit_fact' "
+    "(something specific about the business beyond its type, like the services it lists). "
+    "From your own knowledge, list up to four public_sources where these buyers are listed by name: official "
+    "registries, licence lists, contract award or tender notices, association directories, open-data datasets. "
+    "For each give its name, a URL that lists or searches them (a page, a search URL with query parameters, or "
+    "an open-data API URL; only a URL you are confident exists, never one that needs a login or a form "
+    "submission), what it shows, and how to narrow it to this search. Leave public_sources empty rather than guess."
 )
 
 
@@ -135,9 +154,19 @@ def validate_suggestions(raw: AISuggestions, registry: SourceProviderRegistry) -
     if buyer_types and all(buyer.reach == "none" for buyer in buyer_types) and not missing:
         missing = [MissingSource(label="A source that lists these companies",
                                  why="None of the suggested buyers can be found with the connected sources.")]
+    sources = []
+    for item in raw.public_sources:
+        url = item.url.strip()
+        if not url.lower().startswith(("https://", "http://")) or any(source.url == url for source in sources):
+            continue
+        sources.append(SpecPublicSource(
+            id=stable_id(item.name + url), name=item.name, url=url, shows=item.shows, filter=item.filter,
+        ))
     return BuyerSuggestions(
         summary=raw.summary, buyer_types=buyer_types, signals=signals, missing_sources=missing,
-        country_code=raw.country_code,
+        country_code=raw.country_code, evidence_main=raw.evidence_main,
+        evidence_second=raw.evidence_second if raw.evidence_second != raw.evidence_main else None,
+        public_sources=sources,
     )
 
 

@@ -4,6 +4,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
+from business_index.evidence import lead_evidence
+
 
 class LeadStatus(StrEnum):
     DISCOVERED = "discovered"
@@ -212,6 +214,17 @@ class LeadVerification(BaseModel):
     details: dict[str, Any] = Field(default_factory=dict)
 
 
+class LeadEvidence(BaseModel):
+    """What a lead matched on: need, trigger, fit fact, or business type only."""
+
+    label: Literal["need", "trigger", "fit_fact", "category"]
+    why: str = ""
+    source_url: str | None = None
+    observed_at: str | None = None
+    event_date: str | None = None
+    kinds: list[str] = Field(default_factory=list)
+
+
 class BuyerMatchEvidence(BaseModel):
     label: str
     status: Literal["verified", "contradicted", "unknown"]
@@ -258,6 +271,12 @@ class LeadRead(LeadCreate):
     rank_score: float | None = None
     created_at: datetime
     updated_at: datetime
+
+    @computed_field
+    @property
+    def evidence(self) -> LeadEvidence | None:
+        summary = lead_evidence(self.raw_sources)
+        return LeadEvidence.model_validate(summary) if summary else None
 
     @computed_field
     @property

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -12,6 +13,10 @@ from sqlalchemy.orm import Session
 from agents.embeddings import EmbeddingClient
 from business_attributes.repository import BusinessAttributeRepository, BusinessAttributeValue
 from business_attributes.source_payloads import SOURCE_PAYLOAD_PREFIX
+from business_index.evidence import order_from_inputs
+from business_index.public_lists import (
+    MAX_SOURCES_PER_RUN, REUSE_DAYS, fact_for as list_fact_for, match_row, rows_from_payload, rows_to_payload,
+)
 from business_index.contracts import website_fact_keys
 from business_index.repository import BusinessIndexRepository
 from business_index.schemas import BusinessIndexSearch, OpportunityType, SearchContract
@@ -88,6 +93,10 @@ class BusinessIndexRefreshService:
         self.segments = BusinessIndexRepository(session)
         self.fact_collector = None
         self._fact_checked: dict[str, set[str]] = {}
+        # Reads the public lists a search switched on; the worker supplies it with the workspace's AI.
+        self.public_lists = None
+        self._list_rows: dict[str, list] = {}
+        self._list_applied: dict[str, set[tuple[str, str]]] = {}
 
     def refresh(self, segment_id: str, *, job_id: str | None = None,
                 prepared_run: CampaignRead | None = None) -> dict[str, Any]:
@@ -127,6 +136,8 @@ class BusinessIndexRefreshService:
         if prepared_run is not None:
             progress_active = self._prepared_run_active(prepared_run.id)
             self._set_search_progress(prepared_run.id, stage="finding", found=len(retained_overflow))
+            if progress_active:
+                self._read_public_lists(prepared_run, segment, pipeline_events, job_id)
             if retained_overflow and progress_active:
                 matched = self._match_prepared_batch(
                     prepared_run, segment, retained_overflow, tasks, pipeline_events, job_id,
@@ -620,6 +631,8 @@ class BusinessIndexRefreshService:
                 audited.update(audit_batch)
             if fact_keys:
                 self._collect_website_facts(campaign.id, batch, fact_keys, pipeline_events, segment.id, job_id)
+            if self._list_rows.get(campaign.id):
+                self._apply_list_rows(campaign.id, batch, pipeline_events, segment.id, job_id)
             if not self._prepared_run_active(campaign.id):
                 break
             self._fill_expanding_campaigns(
@@ -682,6 +695,80 @@ class BusinessIndexRefreshService:
                 status="failed" if summary.get("error") else "completed",
                 reason=definition.key, response_payload=summary,
             )
+
+    def _read_public_lists(self, campaign, segment, pipeline_events, job_id) -> None:
+        """Read the lists the search switched on, reusing any read in the last few days."""
+        inputs = campaign.source_inputs or {}
+        spec = inputs.get("search_spec") or {}
+        sources = [source for source in spec.get("sources") or [] if source.get("enabled")][:MAX_SOURCES_PER_RUN]
+        if not sources:
+            return
+        since = utcnow() - timedelta(days=REUSE_DAYS)
+        rows, to_read = [], []
+        for source in sources:
+            earlier = self.session.scalar(select(RunPipelineEventModel).where(
+                RunPipelineEventModel.stage == "public_list", RunPipelineEventModel.event_type == "source_read",
+                RunPipelineEventModel.status == "read", RunPipelineEventModel.item_key == source["url"],
+                RunPipelineEventModel.created_at >= since,
+            ).order_by(RunPipelineEventModel.created_at.desc()).limit(1))
+            if earlier is not None:
+                reused = rows_from_payload((earlier.response_payload or {}).get("rows"))
+                reused = [replace(row, source_id=source["id"], source_name=source["name"]) for row in reused]
+                rows.extend(reused)
+                pipeline_events.create(
+                    campaign_id=campaign.id, segment_id=segment.id, job_id=job_id, stage="public_list",
+                    event_type="source_read", status="reused", item_key=source["url"], reason=source["name"],
+                    response_payload={"rows": len(reused)},
+                )
+            else:
+                to_read.append(source)
+        if to_read and self.public_lists is not None:
+            context = {
+                "buyers": [audience.get("label") for audience in spec.get("audiences") or [] if audience.get("selected")],
+                "place": segment.market_label, "search": inputs.get("buyer_search_prompt"),
+            }
+            try:
+                found, reports = self.public_lists.read(to_read, context)
+            except Exception as exc:  # The run goes on with its other sources.
+                self.session.rollback()
+                logger.warning("public list read failed for run %s: %s", campaign.id, exc)
+                found, reports = [], []
+            rows.extend(found)
+            for report in reports:
+                pipeline_events.create(
+                    campaign_id=campaign.id, segment_id=segment.id, job_id=job_id, stage="public_list",
+                    event_type="source_read", status=report.status, item_key=report.url, reason=report.name,
+                    response_payload={
+                        "pages": report.pages, "rejected": report.rejected, "error": report.error,
+                        "rows": rows_to_payload([row for row in found if row.source_id == report.source_id]),
+                    },
+                )
+        self._list_rows[campaign.id] = rows
+
+    def _apply_list_rows(self, campaign_id, business_ids, pipeline_events, segment_id, job_id) -> None:
+        """Store a fact for each business a list row matches by website, phone, or name plus address."""
+        applied = self._list_applied.setdefault(campaign_id, set())
+        businesses = list(self.session.scalars(select(BusinessModel).where(BusinessModel.id.in_(business_ids))))
+        attributes = BusinessAttributeRepository(self.session)
+        now = utcnow()
+        for business in businesses:
+            for row in self._list_rows.get(campaign_id, []):
+                if (business.id, row.source_id) in applied:
+                    continue
+                strength = match_row(row, business)
+                if strength is None:
+                    continue
+                applied.add((business.id, row.source_id))
+                if strength == "strong":
+                    attributes.upsert(business.id, BusinessAttributeValue(
+                        **list_fact_for(row, now), expires_at=now + timedelta(days=30),
+                    ))
+                pipeline_events.create(
+                    campaign_id=campaign_id, segment_id=segment_id, job_id=job_id, stage="public_list",
+                    event_type="list_match", status=strength, business_id=business.id, reason=row.source_name,
+                    response_payload={"listed_name": row.name, "source_url": row.source_url}, commit=False,
+                )
+        self.session.commit()
 
     def _default_fact_collector(self):
         from signal_collection.service import SignalCollectionService
@@ -921,6 +1008,7 @@ class BusinessIndexRefreshService:
                     ),
                     candidate_business_ids=candidate_business_ids,
                     buyer_criteria=tuple((campaign.source_inputs or {}).get("buyer_criteria", [])),
+                    evidence_order=order_from_inputs(campaign.source_inputs),
                 )
             )
             if pipeline_events is not None:

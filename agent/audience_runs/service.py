@@ -561,6 +561,7 @@ class AudienceRunService:
             source=str(snapshot.get("source") or "business_index"),
             raw_sources=[raw] if raw else [],
             lead_match=snapshot.get("lead_match"),
+            evidence=snapshot.get("evidence"),
             review_status=LeadReviewStatus(lead.review_status) if lead else LeadReviewStatus.UNREVIEWED,
             review_note=lead.review_note if lead else None,
             reviewed_at=lead.reviewed_at if lead else None,

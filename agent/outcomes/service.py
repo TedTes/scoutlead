@@ -20,6 +20,7 @@ from demo_sites.attribution import find_tracked_demo_link, touch_token
 from outcomes.follow_ups import (
     CADENCE, CLOSED_STAGES, REPLYABLE, STAGES, apply_follow_up, display_stage, follow_up_suggestion,
 )
+from business_index.evidence import lead_evidence
 from outcomes.policy import CONTACT_ATTEMPT_OUTCOMES
 from outcomes.repository import OutcomeRepository
 from outcomes.schemas import (
@@ -142,6 +143,9 @@ class OutcomeService:
                 return existing
         occurred_at = data.occurred_at or utcnow()
         details = data.details.model_dump(exclude_none=True) if data.details else {}
+        if data.outcome in CONTACT_ATTEMPT_OUTCOMES and (evidence := lead_evidence(lead.raw_sources)):
+            # Freeze what the lead matched on when it was contacted; later evidence must not rewrite it.
+            details["evidence_label"] = evidence["label"]
         if token := touch_token(details.get("demo_url")):
             details["touch_token"] = token
         if data.outcome == LeadOutcome.NO_RESPONSE and data.source == OutcomeSource.MANUAL:

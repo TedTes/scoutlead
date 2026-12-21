@@ -831,6 +831,9 @@ export function ResultsScreen({
     }
   };
 
+  // Leads with evidence first; type-and-place-only leads are listed apart, never as matches.
+  const typeOnlyContacts = visibleContacts.filter((contact) => contact.evidence?.label === "category");
+  const matchedContacts = visibleContacts.filter((contact) => contact.evidence?.label !== "category");
   const renderLeadCard = (contact: DiscoveryResult) => runId ? (
     <RunLeadCard
       contact={contact}
@@ -1019,7 +1022,16 @@ export function ResultsScreen({
               </div>
             </section>
           ) : visibleContacts.length ? (
-            <ul className="contact-card-list">
+            runId ? <>
+              {matchedContacts.length ? <ul className="contact-card-list">{matchedContacts.map(renderLeadCard)}</ul> : null}
+              {typeOnlyContacts.length ? <section className="run-lead-type-only" aria-label="Business type only">
+                <header>
+                  <strong>Business type only</strong>
+                  <span>These match the business type and place, with no other evidence yet. A plain list, not matches.</span>
+                </header>
+                <ul className="contact-card-list">{typeOnlyContacts.map(renderLeadCard)}</ul>
+              </section> : null}
+            </> : <ul className="contact-card-list">
               {visibleContacts.map(renderLeadCard)}
             </ul>
           ) : (
@@ -4024,6 +4036,16 @@ async function prepareApproveAndSend({
 }
 
 /** Why a lead was dismissed, in one tap. The reasons tell later searches what to skip. */
+const EVIDENCE_LABELS: Record<NonNullable<DiscoveryResult["evidence"]>["label"], string> = {
+  need: "Need", trigger: "Recent event", fit_fact: "Fit", category: "Type only",
+};
+const EVIDENCE_HINTS: Record<NonNullable<DiscoveryResult["evidence"]>["label"], string> = {
+  need: "A problem you can see on their website or listing",
+  trigger: "A recent, dated event",
+  fit_fact: "Something specific about the business beyond its type",
+  category: "Business type and place only",
+};
+
 const DISMISS_REASONS = [
   "Wrong kind of business",
   "Too big or a chain",
@@ -4088,7 +4110,8 @@ function RunLeadCard({
   const email = Boolean(bulkOutreachEmail(contact));
   const phone = Boolean(getPhone(contact));
   const found = (contact.buyer_match ?? []).filter(({ status }) => status === "verified").map(({ label }) => label);
-  const facts = found.length ? found.slice(0, 2) : [contactListPrimarySignal(contact)];
+  const evidence = contact.evidence ?? null;
+  const facts = found.length ? found.slice(0, 2) : evidence?.label === "category" ? [] : [contactListPrimarySignal(contact)];
   const stage = dismissedView ? "Dismissed" : contact.last_contacted_at ? "Contacted" : contact.shortlisted_at ? "Shortlisted" : "";
   const needsVerification = searchMatchStatus(contact) === "unknown";
   return (
@@ -4123,7 +4146,19 @@ function RunLeadCard({
           <span className="run-lead-facts">
             {dismissedView && contact.review_note
               ? <span className="run-lead-dismiss-note" title={contact.review_note}>{contact.review_note}</span>
-              : facts.map((fact) => <span key={fact} title={fact}>{found.length ? <Check size={11} aria-hidden="true" /> : null}{fact}</span>)}
+              : <>
+                {evidence ? <span className={`run-lead-evidence is-${evidence.label}`} title={EVIDENCE_HINTS[evidence.label]}>
+                  {EVIDENCE_LABELS[evidence.label]}
+                </span> : null}
+                {evidence?.why && !found.includes(evidence.why) ? <span title={evidence.why}>
+                  <Check size={11} aria-hidden="true" />{evidence.why}
+                </span> : null}
+                {facts.map((fact) => <span key={fact} title={fact}>{found.length ? <Check size={11} aria-hidden="true" /> : null}{fact}</span>)}
+                {evidence?.source_url ? <a className="run-lead-source" href={evidence.source_url} target="_blank"
+                  rel="noreferrer noopener" title="Open the source" onClick={(event) => event.stopPropagation()}>
+                  Source <ExternalLink size={10} aria-hidden="true" />
+                </a> : null}
+              </>}
           </span>
         </div>
         <div className="run-lead-actions">

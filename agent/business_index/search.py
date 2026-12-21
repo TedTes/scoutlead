@@ -11,6 +11,8 @@ from business_attributes.eligibility import DEFAULT_MINIMUM_FACT_CONFIDENCE, fac
 from business_attributes.source_payloads import SOURCE_PAYLOAD_PREFIX
 from business_attributes.service import reconcile_business_attributes
 from business_index.eligibility import searchable_business_conditions
+from business_index.public_lists import is_recent_event
+from business_index.evidence import rank_key as evidence_rank, summarize as summarize_evidence
 from business_index.schemas import (
     BusinessIndexSearch,
     FactOperator,
@@ -238,7 +240,9 @@ class BusinessIndexSearchService:
             }
             if request.candidate_business_ids is not None:
                 row["buyer_match"] = _buyer_findings(business_attributes, request)
+                row["evidence"] = summarize_evidence(row["buyer_match"], request.evidence_order)
             rank = (
+                -evidence_rank(row.get("evidence"), request.evidence_order) if "evidence" in row else 0,
                 opportunity_score,
                 100,
                 _contact_rank(contact, business),
@@ -461,14 +465,28 @@ def _buyer_findings(facts: dict, request: BusinessIndexSearch) -> list[dict]:
             if result != "unknown":
                 agrees = (result == "matched") != (criterion["effect"] == "excluded")
                 status = "verified" if agrees else "contradicted"
+        known = status != "unknown"
         findings.append({
             "label": criterion["label"], "status": status,
-            "value": attribute_value(fact) if status != "unknown" else None,
-            "source": fact.source_provider if status != "unknown" else None,
-            "source_url": fact.source_url if status != "unknown" else None,
+            "value": attribute_value(fact) if known else None,
+            "source": fact.source_provider if known else None,
+            "source_url": fact.source_url if known else None,
             "evidence_needed": criterion["evidence_needed"],
+            "key": predicate.key if predicate else None,
+            "operator": predicate.operator.value if predicate else None,
+            "effect": criterion.get("effect"),
+            "observed_at": fact.observed_at.isoformat() if known else None,
+            "event_date": _event_date(fact) if known else None,
         })
     return findings
+
+
+def _event_date(fact) -> str | None:
+    """The date of the event a fact records, when it records one (a listed award or tender)."""
+    payload = fact.raw_payload if isinstance(getattr(fact, "raw_payload", None), dict) else {}
+    value = payload.get("event_date")
+    # Only a recent event is a reason to reach out now; an old one is just a fact about the business.
+    return str(value) if value and is_recent_event(str(value), datetime.now(timezone.utc)) else None
 
 
 def _contacts_match(

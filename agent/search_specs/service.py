@@ -20,6 +20,7 @@ from job_queue.repository import QueueRepository
 from job_queue.schemas import JobStatus, JobType
 from products.discovery_policy import validate_google_places_query
 from products.schemas import ProductRead
+from business_index.public_lists import source_criteria
 from search_specs.check import COUNTRY_NAMES, check_spec, place_query_label, signal_predicate
 from search_specs.schemas import (
     BuyerSuggestions, PlannedSearch, SearchSpec, SearchSpecRead, SearchSpecRun, SearchSpecSave, SpecAudience,
@@ -213,9 +214,14 @@ def seed_from_suggestions(spec: SearchSpec, suggestions: BuyerSuggestions) -> Se
         selected=buyer is best,
     ) for buyer in buyers]
     signals = [signal.model_copy(update={"mode": "preferred"}) for signal in suggestions.signals]
+    second = suggestions.evidence_second if suggestions.evidence_second != suggestions.evidence_main else None
     return spec.model_copy(update={
         "audiences": audiences, "signals": signals,
         "country_code": spec.country_code or suggestions.country_code,
+        "evidence_main": spec.evidence_main or suggestions.evidence_main,
+        "evidence_second": spec.evidence_second or second,
+        # Suggested lists start switched off: the user decides which ones a run reads.
+        "sources": spec.sources or [source.model_copy(update={"enabled": False}) for source in suggestions.public_sources],
     })
 
 
@@ -437,6 +443,7 @@ def start_spec_search(
             "effect": "excluded" if signal.mode == "excluded" else "required" if signal.mode == "required" else "alternative",
             "required": enforced, "predicate": predicate.as_dict() if predicate is not None else None,
         })
+    criteria.extend(source_criteria(spec.model_dump(mode="json")))
     contract = SearchContract(all_of=tuple(all_of), none_of=tuple(none_of), any_of=(), prefer_website_gaps=False)
 
     selected = [audience for audience in spec.audiences if audience.selected]
