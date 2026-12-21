@@ -115,62 +115,62 @@ function useRevealOnScroll<T extends HTMLElement>(rootMargin = "0px") {
   return [ref, active] as const;
 }
 
-const HERO_HIGHLIGHT_TEXT = "a better website";
+// What a business can show: a need, a recent event, or a specific fit.
+const HERO_PHRASES = [
+  "need a better website",
+  "just won a city contract",
+  "opened this month",
+  "still take bookings by phone",
+];
+const HERO_LONGEST = HERO_PHRASES.reduce((longest, phrase) => (phrase.length > longest.length ? phrase : longest), "");
 
 function TypewriterHighlight({ active }: { active: boolean }) {
-  const [typed, setTyped] = useState(() => (prefersReducedMotion() ? HERO_HIGHLIGHT_TEXT.length : 0));
-  const [caretDone, setCaretDone] = useState(() => prefersReducedMotion());
+  const [phrase, setPhrase] = useState(0);
+  const [typed, setTyped] = useState(() => (prefersReducedMotion() ? HERO_PHRASES[0].length : 0));
 
   useEffect(() => {
-    if (!active) return;
-
-    if (prefersReducedMotion()) {
-      setTyped(HERO_HIGHLIGHT_TEXT.length);
-      setCaretDone(true);
+    if (!active || prefersReducedMotion()) {
+      setPhrase(0);
+      setTyped(HERO_PHRASES[0].length);
       return;
     }
-
-    setTyped(0);
-    setCaretDone(false);
-
     let index = 0;
+    let count = 0;
+    let erasing = false;
     let timer: number;
-
-    const step = () => {
-      index += 1;
-      setTyped(index);
-      if (index >= HERO_HIGHLIGHT_TEXT.length) {
-        timer = window.setTimeout(() => setCaretDone(true), 700);
-        return;
+    const tick = () => {
+      const text = HERO_PHRASES[index];
+      if (!erasing && count < text.length) {
+        count += 1;
+        timer = window.setTimeout(tick, 70);
+      } else if (!erasing) {
+        erasing = true;
+        timer = window.setTimeout(tick, 1900);
+      } else if (count > 0) {
+        count -= 1;
+        timer = window.setTimeout(tick, 30);
+      } else {
+        erasing = false;
+        index = (index + 1) % HERO_PHRASES.length;
+        setPhrase(index);
+        timer = window.setTimeout(tick, 250);
       }
-      timer = window.setTimeout(step, 100);
+      setTyped(count);
     };
-
-    timer = window.setTimeout(step, 400);
-
+    setPhrase(0);
+    setTyped(0);
+    timer = window.setTimeout(tick, 400);
     return () => window.clearTimeout(timer);
   }, [active]);
 
-  const shown = HERO_HIGHLIGHT_TEXT.slice(0, typed);
-  const reserve = HERO_HIGHLIGHT_TEXT.slice(typed);
-  const done = typed >= HERO_HIGHLIGHT_TEXT.length;
-
+  const shown = HERO_PHRASES[phrase].slice(0, typed);
   return (
-    <span className="landing-hero-highlight-group">
+    <span className="landing-hero-highlight-group" aria-hidden="true">
       <span className="landing-hero-highlight">
         {shown}
-        {!caretDone && <span className="landing-hero-caret" aria-hidden="true" />}
+        <span className="landing-hero-caret" />
       </span>
-      {reserve && (
-        <span className="landing-hero-highlight-reserve" aria-hidden="true">
-          {reserve}
-        </span>
-      )}
-      {done ? "." : (
-        <span className="landing-hero-highlight-reserve" aria-hidden="true">
-          .
-        </span>
-      )}
+      <span className="landing-hero-highlight-reserve">{HERO_LONGEST.slice(Math.min(shown.length, HERO_LONGEST.length))}</span>
     </span>
   );
 }
@@ -210,14 +210,22 @@ function LandingPage({ authEnabled }: { authEnabled: boolean }) {
           <div className="landing-hero-inner">
             <div className="landing-hero-head">
               <div className="landing-copy">
-                <p className="landing-eyebrow">Local business website leads</p>
-                <h1>
-                  Find local businesses that need <TypewriterHighlight active={heroActive} />
+                <p className="landing-eyebrow">Leads with proof, for whatever you sell</p>
+                <h1 aria-label="Find businesses that fit what you sell, with proof.">
+                  Find businesses that <TypewriterHighlight active={heroActive} />
                 </h1>
                 <p className="landing-lede">
-                  Search by trade and city, review why each business matched, then shortlist and prepare
-                  personalized outreach.
+                  Describe what you sell. ScoutLead finds businesses that fit, shows the evidence and its source for
+                  each one, and the contacts it found. You review, shortlist and reach out.
                 </p>
+                <div className="landing-hero-actions">
+                  <LandingSignUpAction authEnabled={authEnabled} className="landing-nav-button landing-nav-primary">
+                    Create account <ArrowRight size={16} aria-hidden="true" />
+                  </LandingSignUpAction>
+                  <a href="#pricing" className="landing-nav-button landing-nav-signin">
+                    {BILLING_PRICE} / month · See pricing
+                  </a>
+                </div>
               </div>
             </div>
 
@@ -225,6 +233,8 @@ function LandingPage({ authEnabled }: { authEnabled: boolean }) {
           </div>
           <GlobeActivityPreview />
         </section>
+
+        <ProofSection />
 
         <LeadReviewSection />
 
@@ -236,20 +246,7 @@ function LandingPage({ authEnabled }: { authEnabled: boolean }) {
 
         <OutreachSection />
 
-        <section id="pricing" className="landing-section landing-pricing" aria-labelledby="pricing-title">
-          <div className="landing-pricing-copy">
-            <h2 id="pricing-title">Pricing</h2>
-            <p>Support ScoutLead while we test subscriptions.</p>
-          </div>
-          <div className="landing-pricing-card">
-            <h3>Early access</h3>
-            <p className="billing-price"><strong>{BILLING_PRICE}</strong> <span>/ month</span></p>
-            <a className="landing-nav-button landing-nav-primary" href={`${BILLING_PATH}?signup=1`}>
-              Subscribe <ArrowRight size={16} aria-hidden="true" />
-            </a>
-            <p className="billing-copy">Renews monthly. Cancel anytime in Billing.</p>
-          </div>
-        </section>
+        <PricingSection authEnabled={authEnabled} />
 
         <FaqSection />
 
@@ -262,16 +259,16 @@ function LandingPage({ authEnabled }: { authEnabled: boolean }) {
                 scout&gt; <b>create audience</b>
                 <span className="landing-cta-band-cursor" aria-hidden="true" />
               </p>
-              <h2>Build an audience you can inspect and reuse</h2>
+              <h2>Find the businesses that fit, with the proof attached</h2>
               <p className="landing-cta-band-sub">
-                Start with one trade, one market, and the signals that make a business worth contacting.
+                Start with what you sell, one market, and the evidence that makes a business worth contacting.
               </p>
               <LandingSignUpAction authEnabled={authEnabled} className="landing-cta-band-button">
                 Create account <ArrowRight size={16} />
               </LandingSignUpAction>
               <div className="landing-cta-band-guarantees" aria-label="Included with every account">
                 <span>
-                  <CheckCircle2 size={15} /> Verified before outreach
+                  <CheckCircle2 size={15} /> Evidence and source on every lead
                 </span>
                 <span>
                   <CheckCircle2 size={15} /> Human approval required
@@ -2065,6 +2062,30 @@ const MARKET_ROLES: MarketRole[] = [
     sell: "qualified leads",
     signal: "No contact form",
   },
+  {
+    count: 8,
+    findMarket: "Ontario",
+    findTrade: "Cleaning companies",
+    icon: <Building2 size={18} />,
+    returnedWith: "Award notice + link",
+    role: "Bid & tender services",
+    sampleEvidence: "won a city contract",
+    sampleName: "Northfield Janitorial",
+    sell: "bid support",
+    signal: "Listed in public contract awards",
+  },
+  {
+    count: 14,
+    findMarket: "Toronto",
+    findTrade: "Auto repair shops",
+    icon: <Package size={18} />,
+    returnedWith: "Licence record + date",
+    role: "Suppliers & B2B services",
+    sampleEvidence: "licensed this year",
+    sampleName: "Dunmore Auto Service",
+    sell: "parts and services",
+    signal: "New garage licence",
+  },
 ];
 
 // Keep in sync with the CSS --landing-market-dwell-equivalent animation duration (landing-market-fill, 4.2s).
@@ -2398,7 +2419,102 @@ function InfraLink({ active, completed, d }: { active: boolean; completed: boole
   );
 }
 
+const PROOF_STEPS = [
+  { title: "Describe what you sell", body: "ScoutLead suggests who buys it, where to look, and the public lists where they appear." },
+  { title: "Get businesses with evidence", body: "Each lead shows what it matched on, the source, and the contacts found." },
+  { title: "Review and reach out", body: "Shortlist, dismiss with a reason, and track replies against the evidence." },
+];
+
+function ProofSection() {
+  return (
+    <section className="landing-section landing-proof" aria-labelledby="landing-proof-title">
+      <div className="landing-section-heading">
+        <div>
+          <p className="landing-eyebrow">What you get</p>
+          <h2 id="landing-proof-title">Every lead comes with the reason, and where it came from</h2>
+        </div>
+      </div>
+      <div className="landing-proof-grid">
+        <ol className="landing-proof-steps">
+          {PROOF_STEPS.map((step, index) => (
+            <li key={step.title}>
+              <span className="landing-proof-step-number">{index + 1}</span>
+              <div>
+                <strong>{step.title}</strong>
+                <p>{step.body}</p>
+              </div>
+            </li>
+          ))}
+        </ol>
+        <article className="landing-proof-lead" aria-label="Example lead">
+          <header>
+            <span className="landing-proof-example">Example</span>
+            <strong>Northfield Janitorial</strong>
+            <span>Commercial cleaning · Toronto, ON</span>
+          </header>
+          <p className="landing-proof-label"><span className="is-trigger">Recent event</span> Listed in public contract awards</p>
+          <blockquote>“Awarded: janitorial services, City facilities, Nov 2026”</blockquote>
+          <dl>
+            <div><dt>Source</dt><dd>Contract award notice · link</dd></div>
+            <div><dt>Contacts</dt><dd>Public email and phone found</dd></div>
+            <div><dt>Checked</dt><dd>Today</dd></div>
+          </dl>
+        </article>
+      </div>
+    </section>
+  );
+}
+
+function PricingSection({ authEnabled }: { authEnabled: boolean }) {
+  return (
+    <section id="pricing" className="landing-section landing-pricing" aria-labelledby="pricing-title">
+      <div className="landing-pricing-copy">
+        <p className="landing-eyebrow">Pricing</p>
+        <h2 id="pricing-title">One plan while we’re in early access</h2>
+        <p>Your subscription supports ScoutLead while we test subscriptions. Every feature is included.</p>
+      </div>
+      <div className="landing-pricing-card">
+        <h3>Early access</h3>
+        <p className="billing-price"><strong>{BILLING_PRICE}</strong> <span>/ month</span></p>
+        <ul className="landing-pricing-features">
+          <li><CheckCircle2 size={15} aria-hidden="true" /> Lead searches for any product</li>
+          <li><CheckCircle2 size={15} aria-hidden="true" /> Evidence, source and contacts on every lead</li>
+          <li><CheckCircle2 size={15} aria-hidden="true" /> Public lists, website checks and filters</li>
+          <li><CheckCircle2 size={15} aria-hidden="true" /> Outreach drafts with Gmail activity sync</li>
+          <li><CheckCircle2 size={15} aria-hidden="true" /> Export your leads</li>
+        </ul>
+        <a className="landing-nav-button landing-nav-primary" href={`${BILLING_PATH}?signup=1`}>
+          Subscribe <ArrowRight size={16} aria-hidden="true" />
+        </a>
+        <LandingSignInAction authEnabled={authEnabled} className="landing-nav-button landing-nav-signin">
+          Already have an account? Sign in
+        </LandingSignInAction>
+        <p className="billing-copy">Renews monthly. Cancel anytime in Billing.</p>
+      </div>
+    </section>
+  );
+}
+
 const FAQ_ITEMS: Array<{ answer: ReactNode; question: string }> = [
+  {
+    answer: (
+      <>
+        Every lead is labelled by what it matched on: a <b>visible need</b> (like no online booking), a{" "}
+        <b>recent event</b> (like a contract award or a new licence) or a <b>specific fit</b>. Businesses that only
+        match the type and place are listed apart, as a plain list, never as matches.
+      </>
+    ),
+    question: "What does a lead’s label mean?",
+  },
+  {
+    answer: (
+      <>
+        Early access is <b>{BILLING_PRICE} a month</b> while we test subscriptions. It renews monthly and you can
+        cancel anytime in Billing.
+      </>
+    ),
+    question: "What does it cost?",
+  },
   {
     answer: (
       <>

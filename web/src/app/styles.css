@@ -22603,3 +22603,109 @@ details.find-leads-notes ul {
 }
 .find-leads-list-link:hover { color: var(--text); }
 
+/* Landing: hero actions, how it works with an example lead, pricing features. */
+.landing-copy .landing-hero-actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: center;
+  margin-top: 24px;
+}
+.landing-copy .landing-hero-actions .landing-nav-button { gap: 8px; }
+
+.landing-proof-grid {
+  align-items: start;
+  display: grid;
+  gap: 28px 48px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 420px);
+  margin-top: 28px;
+}
+.landing-proof-steps {
+  display: grid;
+  gap: 18px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.landing-proof-steps li {
+  align-items: start;
+  display: flex;
+  gap: 14px;
+}
+.landing-proof-steps strong { display: block; font-size: 16px; margin-bottom: 4px; }
+.landing-proof-steps p { color: var(--muted); line-height: 1.5; margin: 0; }
+.landing-proof-step-number {
+  align-items: center;
+  background: var(--black);
+  border-radius: 999px;
+  color: #fff;
+  display: inline-flex;
+  flex: 0 0 26px;
+  font-size: 13px;
+  font-weight: 700;
+  height: 26px;
+  justify-content: center;
+}
+.landing-proof-lead {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  display: grid;
+  gap: 12px;
+  padding: 20px;
+}
+.landing-proof-lead header { display: grid; gap: 2px; }
+.landing-proof-lead header strong { font-size: 17px; }
+.landing-proof-lead header > span:last-child { color: var(--muted); font-size: 13px; }
+.landing-proof-example {
+  color: var(--faint);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.landing-proof-label { align-items: center; display: flex; flex-wrap: wrap; font-size: 14px; gap: 8px; margin: 0; }
+.landing-proof-label span {
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 8px;
+}
+.landing-proof-label .is-trigger { background: var(--green-bg); color: var(--green); }
+.landing-proof-lead blockquote {
+  border-left: 3px solid var(--green-line);
+  color: var(--muted);
+  font-size: 14px;
+  margin: 0;
+  padding: 2px 0 2px 12px;
+}
+.landing-proof-lead dl { display: grid; gap: 6px; margin: 0; }
+.landing-proof-lead dl div { display: flex; font-size: 13px; gap: 8px; justify-content: space-between; }
+.landing-proof-lead dt { color: var(--muted); }
+.landing-proof-lead dd { margin: 0; text-align: right; }
+
+.landing-pricing-copy .landing-eyebrow { margin-bottom: 6px; }
+.landing-pricing-features {
+  display: grid;
+  gap: 8px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.landing-pricing-features li { align-items: center; display: flex; font-size: 14px; gap: 8px; }
+.landing-pricing-features svg { color: var(--green); flex: 0 0 auto; }
+.landing-pricing-card .landing-nav-signin { justify-self: stretch; justify-content: center; }
+
+@media (max-width: 860px) {
+  .landing-proof-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 640px) {
+  /* The rotating phrase may wrap on small screens rather than overflow. */
+  .landing-hero-highlight-group { white-space: normal; }
+  .landing-hero-highlight-reserve { display: none; }
+  /* Room for the longest phrase, so the text below doesn't jump while it types. */
+  .landing-copy h1 { min-height: 3.2em; }
+}
