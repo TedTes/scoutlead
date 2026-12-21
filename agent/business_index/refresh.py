@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from agents.embeddings import EmbeddingClient
 from business_attributes.repository import BusinessAttributeRepository, BusinessAttributeValue
 from business_attributes.source_payloads import SOURCE_PAYLOAD_PREFIX
+from business_index.contracts import website_fact_keys
 from business_index.repository import BusinessIndexRepository
 from business_index.schemas import BusinessIndexSearch, OpportunityType, SearchContract
 from business_index.search import BusinessIndexSearchService
@@ -26,6 +27,7 @@ from canonical.repository import CanonicalRepository
 from canonical.normalization import normalize_business_name, normalize_domain, phone_from_raw
 from canonical.website_enrichment import SOURCE_NAME as WEBSITE_AUDIT_SOURCE
 from db.models import (
+    SignalDefinitionModel,
     BusinessAttributeModel, BusinessModel, CampaignModel, LeadModel, RunPipelineEventModel, SourceItemModel,
 )
 from products.schemas import ProductRead, QualificationCriterion
@@ -56,6 +58,7 @@ logger = logging.getLogger(__name__)
 
 # A search run first reuses businesses that the same source search found this recently.
 INDEX_REUSE_DAYS = 30
+WEBSITE_FACT_LIMIT = 40
 # Source results that resolved to a business and weren't excluded later.
 REUSABLE_SOURCE_STATES = (
     SourceItemState.AUDIT_PENDING.value, SourceItemState.AUDITED.value,
@@ -83,6 +86,8 @@ class BusinessIndexRefreshService:
         self.embedding = embedding
         self.discovery_config = discovery_config
         self.segments = BusinessIndexRepository(session)
+        self.fact_collector = None
+        self._fact_checked: dict[str, set[str]] = {}
 
     def refresh(self, segment_id: str, *, job_id: str | None = None,
                 prepared_run: CampaignRead | None = None) -> dict[str, Any]:
@@ -594,6 +599,7 @@ class BusinessIndexRefreshService:
             for criterion in (campaign.source_inputs or {}).get("buyer_criteria", [])
         )
         audit_ids = set(self._audit_batch(segment, candidates)) - audited if verify_website else set()
+        fact_keys = website_fact_keys(campaign.source_inputs)
         count_matches = select(func.count()).select_from(LeadModel).where(LeadModel.campaign_id == campaign.id)
         matched = len(previous)
         if candidates:
@@ -612,6 +618,8 @@ class BusinessIndexRefreshService:
                     opportunity_policy=_opportunity_policy(tasks),
                 )
                 audited.update(audit_batch)
+            if fact_keys:
+                self._collect_website_facts(campaign.id, batch, fact_keys, pipeline_events, segment.id, job_id)
             if not self._prepared_run_active(campaign.id):
                 break
             self._fill_expanding_campaigns(
@@ -622,6 +630,69 @@ class BusinessIndexRefreshService:
             matched = self.session.scalar(count_matches) or 0
             self._set_search_progress(campaign.id, checked=len(checked), matched=matched)
         return matched
+
+    def _collect_website_facts(self, campaign_id, business_ids, keys, pipeline_events, segment_id, job_id) -> None:
+        """Read the website facts a run filters on, for candidates that have a website and no fresh value.
+
+        One crawl serves every fact: the collector keeps the page evidence and the
+        next fact reads it back. A run checks at most WEBSITE_FACT_LIMIT websites.
+        """
+        checked = self._fact_checked.setdefault(campaign_id, set())
+        room = WEBSITE_FACT_LIMIT - len(checked)
+        if room <= 0:
+            return
+        definitions = list(self.session.scalars(select(SignalDefinitionModel).where(
+            SignalDefinitionModel.key.in_(keys), SignalDefinitionModel.status == "active",
+        )))
+        if not definitions:
+            return
+        now = utcnow()
+        fresh = set(self.session.execute(select(
+            BusinessAttributeModel.business_id, BusinessAttributeModel.attribute_key,
+        ).where(
+            BusinessAttributeModel.business_id.in_(business_ids),
+            BusinessAttributeModel.attribute_key.in_([definition.key for definition in definitions]),
+            BusinessAttributeModel.expires_at > now,
+        )).all())
+        with_website = set(self.session.scalars(select(BusinessModel.id).where(
+            BusinessModel.id.in_(business_ids), BusinessModel.website_url.is_not(None),
+        )))
+        targets = [
+            business_id for business_id in business_ids
+            if business_id in with_website and business_id not in checked
+            and any((business_id, definition.key) not in fresh for definition in definitions)
+        ][:room]
+        if not targets:
+            return
+        checked.update(targets)
+        collector = self.fact_collector or self._default_fact_collector()
+        for definition in definitions:
+            missing = [business_id for business_id in targets if (business_id, definition.key) not in fresh]
+            if not missing:
+                continue
+            try:
+                summary = collector.collect(definition.id, expected_version=definition.version, business_ids=missing)
+            except Exception as error:  # A failed fact check leaves the fact unknown; the run goes on.
+                self.session.rollback()
+                logger.warning("website_fact_collection_failed key=%s error=%s", definition.key, error)
+                summary = {"requested": len(missing), "claimed": 0, "error": str(error)[:300]}
+            pipeline_events.create(
+                campaign_id=campaign_id, segment_id=segment_id, job_id=job_id,
+                stage="website_facts", event_type="fact_collection",
+                status="failed" if summary.get("error") else "completed",
+                reason=definition.key, response_payload=summary,
+            )
+
+    def _default_fact_collector(self):
+        from signal_collection.service import SignalCollectionService
+
+        self.fact_collector = SignalCollectionService(
+            self.session,
+            timeout_seconds=min(float(getattr(self.auditor, "timeout_seconds", 12.0) or 12.0), 12.0),
+            browser_render_endpoint=getattr(self.auditor, "browser_render_endpoint", None),
+            browser_render_api_key=getattr(self.auditor, "browser_render_api_key", None),
+        )
+        return self.fact_collector
 
     def _finish_prepared_run(
         self, campaign, segment, tasks, pipeline_events, job_id, successful_sources,

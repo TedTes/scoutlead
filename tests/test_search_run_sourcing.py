@@ -86,10 +86,10 @@ class MapListings:
         } for name, types, phone in listings])
 
 
-def _run_search(monkeypatch, session, product, adapter, providers, *, limit):
+def _run_search(monkeypatch, session, product, adapter, providers, *, limit, signals=(), fact_collector=None):
     read_spec(session, product, providers)
     spec = SearchSpec(country_code="CA", places=[resolve_place("Toronto", "CA")], limit=limit, audiences=[
-        SpecAudience(id="dentists", label="Dentists", keywords="dentists")])
+        SpecAudience(id="dentists", label="Dentists", keywords="dentists")], signals=list(signals))
     save_spec(session, product, SearchSpecSave(base_version=0, spec=spec), providers)
     start_spec_search(session, product, SearchSpecRun(base_version=1, request_id=f"run-{product.id}"), providers)
     run = session.scalar(select(CampaignModel).where(CampaignModel.product_id == product.id))
@@ -103,6 +103,7 @@ def _run_search(monkeypatch, session, product, adapter, providers, *, limit):
         campaigns=CampaignService(session=session, llm=FakeWorkflowLLM(), browser=DirectHttpBrowserTool(),
                                   search_tool=SearchTool(), embedding=FakeEmbeddingClient()),
     )
+    refresh.fact_collector = fact_collector
     monkeypatch.setattr(worker, "business_index_refresh_service", lambda **_: refresh)
     worker._execute_job(session, SimpleNamespace(), job)
     queue.complete(job.id)
@@ -139,6 +140,96 @@ def test_a_run_rejects_other_kinds_of_listing_and_the_next_run_reuses_what_was_f
         assert adapter.calls == []
         progress = run.source_inputs["buyer_progress"]
         assert progress["reused"] == 1 and progress["matched"] == 1
+
+
+# --- website facts as filters ------------------------------------------------------------------------
+
+
+class ClinicWebsites(MapListings):
+    """Two dentists with websites: only the first takes bookings online."""
+
+    def run(self, source, context):
+        self.calls.append(source)
+        listings = [("Bloor Smiles Dental", "https://bloorsmiles.example", "4165550101"),
+                    ("Annex Family Dentistry", "https://annexdental.example", "4165550103")]
+        return ToolResult(provider=source.provider_id, slot=ToolSlot.DISCOVERY, confidence=90, data=[{
+            "title": name, "url": url, "snippet": None, "geography": "Toronto, ON", "contact_email": None,
+            "source": source.provider_id,
+            "raw": {"id": f"place-{phone}", "types": ["dentist"], "businessStatus": "OPERATIONAL",
+                    "nationalPhoneNumber": phone, "websiteUri": url, "googleMapsUri": f"https://maps.example/{phone}"},
+        } for name, url, phone in listings])
+
+
+class BookingChecker:
+    """Stands in for the website crawl: records which sites were read and what they showed."""
+
+    def __init__(self, session, takes_bookings):
+        self.session, self.takes_bookings, self.collected = session, takes_bookings, []
+
+    def collect(self, definition_id, *, expected_version, business_ids):
+        from datetime import timedelta
+
+        from business_attributes.repository import BusinessAttributeRepository, BusinessAttributeValue
+        from db.models import BusinessModel
+        from shared.utils import utcnow
+
+        for business in self.session.scalars(select(BusinessModel).where(BusinessModel.id.in_(business_ids))):
+            self.collected.append(business.display_name)
+            BusinessAttributeRepository(self.session).upsert(business.id, BusinessAttributeValue(
+                key="online_booking_present", value=business.display_name in self.takes_bookings,
+                observed_at=utcnow(), expires_at=utcnow() + timedelta(days=30), evidence_hash=f"crawl:{business.id}",
+            ))
+        self.session.commit()
+        return {"requested": len(business_ids), "claimed": len(business_ids)}
+
+
+def _booking_definition(session):
+    from db.models import SignalDefinitionModel
+
+    session.add(SignalDefinitionModel(
+        id="attribute_online_booking_present", key="online_booking_present", label="Online booking present",
+        value_type="boolean", category="website", status="active", collector_key="website_dom",
+        extractor_key="online_booking_present", freshness_days=30, version=1, config={},
+    ))
+    session.commit()
+
+
+def test_website_facts_are_offered_as_filters():
+    from business_index.contracts import fact_catalog_for_prompt, website_fact_keys
+
+    catalog = fact_catalog_for_prompt()
+    assert catalog["online_booking_present"]["collected_from"] == "website"
+    assert catalog["domain_age_days"]["type"] == "number"
+    criteria = {"buyer_criteria": [
+        {"required": True, "predicate": {"key": "online_booking_present"}},
+        {"required": False, "predicate": {"key": "public_email_present"}},  # preferred: nothing to collect
+        {"required": True, "predicate": {"key": "google_rating"}},  # not read from the website
+    ]}
+    assert website_fact_keys(criteria) == ["online_booking_present"]
+
+
+def test_a_run_checks_websites_for_a_required_fact_and_keeps_only_matches(monkeypatch):
+    from search_specs.schemas import SpecSignal
+
+    engine = create_engine("sqlite:///:memory:")
+    create_database(engine)
+    providers = SourceProviderRegistry.configured(
+        google_places_configured=True, search_configured=False, openstreetmap_enabled=False,
+    )
+    monkeypatch.setattr(worker, "source_provider_registry", lambda _: providers)
+    with Session(engine, expire_on_commit=False) as session:
+        _booking_definition(session)
+        checker = BookingChecker(session, takes_bookings={"Bloor Smiles Dental"})
+        product = ProductService(session, workspace_id="workspace:facts").create(
+            BasicProductCreate(product_name="Booking reminders"))
+        signal = SpecSignal(id="books-online", label="Takes bookings online", mode="required",
+                            attribute_key="online_booking_present", operator="equals", value=True)
+        run = _run_search(monkeypatch, session, product, ClinicWebsites(), providers, limit=10,
+                          signals=[signal], fact_collector=checker)
+
+        leads = session.scalars(select(LeadModel).where(LeadModel.campaign_id == run.id)).all()
+        assert [lead.company_name for lead in leads] == ["Bloor Smiles Dental"]
+        assert sorted(checker.collected) == ["Annex Family Dentistry", "Bloor Smiles Dental"]
 
 
 # --- admin views of sources and searches --------------------------------------------------------------

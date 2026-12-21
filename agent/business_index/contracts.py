@@ -35,7 +35,47 @@ SUPPORTED_FACTS: dict[str, dict[str, Any]] = {
     },
 }
 
+# Facts ScoutLead reads from a business's own website. A run collects them for
+# its candidates when a filter needs them, so they can be required or excluded.
+WEBSITE_FACTS: dict[str, dict[str, Any]] = {
+    "online_booking_present": {
+        "type": "boolean", "operators": ["equals"], "label": "Takes bookings or appointments online",
+    },
+    "online_payment_or_financing_present": {
+        "type": "boolean", "operators": ["equals"], "label": "Takes payment or offers financing online",
+    },
+    "public_email_present": {
+        "type": "boolean", "operators": ["equals"], "label": "Shows an email address on its website",
+    },
+    "public_phone_present": {
+        "type": "boolean", "operators": ["equals"], "label": "Shows a phone number on its website",
+    },
+    "testimonials_present": {
+        "type": "boolean", "operators": ["equals"], "label": "Shows customer testimonials on its website",
+    },
+    "privacy_policy_present": {
+        "type": "boolean", "operators": ["equals"], "label": "Has a privacy policy on its website",
+    },
+    "domain_age_days": {
+        "type": "number",
+        "operators": ["less_than", "less_than_or_equal", "greater_than", "greater_than_or_equal"],
+        "label": "Age of its website domain, in days (a young domain suggests a new business)",
+    },
+}
+for _key, _fact in WEBSITE_FACTS.items():
+    SUPPORTED_FACTS[_key] = {**_fact, "collected_from": "website"}
+
 SUPPORTED_CONTACT_REQUIREMENTS = {"email", "phone", "any_contact"}
+
+
+def website_fact_keys(source_inputs: dict[str, Any] | None) -> list[str]:
+    """Website facts a run's filters depend on, in the order they appear."""
+    keys = [
+        (criterion.get("predicate") or {}).get("key")
+        for criterion in (source_inputs or {}).get("buyer_criteria", [])
+        if criterion.get("required")
+    ]
+    return list(dict.fromkeys(key for key in keys if key in WEBSITE_FACTS))
 
 
 def compile_search_contract(intent: SourceRequestIntent) -> SearchContract:
