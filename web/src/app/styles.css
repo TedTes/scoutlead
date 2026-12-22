@@ -22702,10 +22702,191 @@ details.find-leads-notes ul {
   .landing-proof-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
+/* Hero, split: copy on the left, a static "case file" of evidence on the right. */
+.landing-hero-head.is-split {
+  align-items: center;
+  column-gap: 56px;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  text-align: left;
+}
+.landing-hero-head.is-split .landing-copy { margin: 0; max-width: 560px; }
+.landing-hero-head.is-split .landing-copy h1 { font-size: 52px; }
+.landing-hero-head.is-split .landing-hero-actions { justify-content: flex-start; }
+.landing-hero-mark {
+  background: linear-gradient(transparent 58%, #fde68a 58%, #fde68a 92%, transparent 92%);
+  color: inherit;
+  padding: 0 4px;
+}
+
+.landing-evidence {
+  margin-bottom: 36px;
+  min-height: 430px;
+  position: relative;
+  text-align: left;
+}
+.landing-evidence mark {
+  background: linear-gradient(transparent 12%, #fde68a 12%, #fde68a 88%, transparent 88%);
+  color: inherit;
+  padding: 0 2px;
+}
+
+/* Back layer: a public list, slightly rotated. */
+.landing-evidence-sheet {
+  background: var(--panel-soft);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  display: grid;
+  font-size: 12px;
+  gap: 2px;
+  padding: 12px 14px;
+  position: absolute;
+  right: -8px;
+  top: 0;
+  transform: rotate(3deg);
+  width: 74%;
+}
+.landing-evidence-sheet-title {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.6px;
+  margin-bottom: 6px;
+  text-transform: uppercase;
+}
+.landing-evidence-row {
+  border-top: 1px solid var(--line);
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+  padding: 5px 4px;
+}
+.landing-evidence-row i { font-style: normal; }
+.landing-evidence-row b { color: var(--muted); font-weight: 600; white-space: nowrap; }
+.landing-evidence-row.is-marked { background: #fde68a; border-radius: 3px; }
+.landing-evidence-row.is-marked b { color: var(--text); }
+
+/* Middle layer: the website ScoutLead read. */
+.landing-evidence-site {
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  box-shadow: var(--shadow-lg);
+  left: 0;
+  margin: 0;
+  position: absolute;
+  top: 118px;
+  transform: rotate(-1.5deg);
+  width: 82%;
+}
+.landing-evidence-bar {
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  gap: 5px;
+  padding: 8px 10px;
+}
+.landing-evidence-bar span {
+  background: var(--line-strong);
+  border-radius: 50%;
+  height: 8px;
+  width: 8px;
+}
+.landing-evidence-bar code {
+  background: var(--panel-muted);
+  border-radius: 999px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  margin-left: 8px;
+  overflow: hidden;
+  padding: 2px 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.landing-evidence-page { display: grid; font-size: 14px; gap: 8px; padding: 16px 18px 20px; }
+.landing-evidence-page p { margin: 0; }
+.landing-evidence-h { font-size: 17px; font-weight: 800; }
+.landing-evidence-muted { color: var(--muted); font-size: 13px; }
+.landing-evidence-note {
+  color: #c2410c;
+  font-family: "Segoe Print", "Bradley Hand", "Comic Sans MS", cursive;
+  font-size: 17px;
+  font-weight: 700;
+  left: 18px;
+  position: absolute;
+  top: calc(100% + 26px);
+  transform: rotate(-4deg);
+  white-space: nowrap;
+}
+.landing-evidence-note svg {
+  fill: none;
+  height: 80px;
+  left: 66px;
+  position: absolute;
+  stroke: #c2410c;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2.5;
+  top: -84px;
+  width: 50px;
+}
+
+/* Front layer: the lead it became. */
+.landing-evidence-lead {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--amber);
+  border-radius: 10px;
+  bottom: 0;
+  box-shadow: var(--shadow-lg);
+  display: grid;
+  gap: 6px;
+  padding: 14px 16px;
+  position: absolute;
+  right: 0;
+  width: 62%;
+}
+.landing-evidence-lead::before {
+  background: #c2410c;
+  border-radius: 50%;
+  box-shadow: 0 2px 3px rgba(0, 0, 0, 0.25);
+  content: "";
+  height: 12px;
+  left: 50%;
+  position: absolute;
+  top: -6px;
+  width: 12px;
+}
+.landing-evidence-lead-top { align-items: center; display: flex; gap: 8px; justify-content: space-between; }
+.landing-evidence-lead p { font-size: 14px; margin: 0; }
+.landing-evidence-tag {
+  background: var(--amber-bg);
+  border-radius: 999px;
+  color: var(--amber);
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+}
+.landing-evidence-source,
+.landing-evidence-contact { color: var(--muted); font-size: 12px; }
+.landing-evidence-source { font-family: var(--mono); font-size: 11px; }
+.landing-evidence-contact { border-top: 1px dashed var(--line-strong); padding-top: 6px; }
+
+@media (max-width: 980px) {
+  .landing-hero-head.is-split { grid-template-columns: minmax(0, 1fr); row-gap: 40px; text-align: center; }
+  .landing-hero-head.is-split .landing-copy { margin: 0 auto; }
+  .landing-hero-head.is-split .landing-hero-actions { justify-content: center; }
+  .landing-evidence { margin: 0 auto; max-width: 520px; width: 100%; }
+  .landing-hero-head.is-split .landing-copy h1 { font-size: 44px; }
+}
 @media (max-width: 640px) {
-  /* The rotating phrase may wrap on small screens rather than overflow. */
-  .landing-hero-highlight-group { white-space: normal; }
-  .landing-hero-highlight-reserve { display: none; }
-  /* Room for the longest phrase, so the text below doesn't jump while it types. */
-  .landing-copy h1 { min-height: 3.2em; }
+  .landing-hero-head.is-split .landing-copy h1 { font-size: 34px; }
+  /* On phones the layers stack instead of overlapping. */
+  .landing-evidence { display: grid; gap: 14px; min-height: 0; }
+  .landing-evidence-sheet { display: none; }
+  .landing-evidence-site,
+  .landing-evidence-lead { position: relative; top: auto; right: auto; bottom: auto; left: auto; transform: none; width: 100%; }
+  .landing-evidence-note { font-size: 15px; left: auto; position: static; display: block; padding: 0 18px 14px; transform: none; }
+  .landing-evidence-note svg { display: none; }
 }

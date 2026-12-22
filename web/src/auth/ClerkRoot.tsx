@@ -115,68 +115,54 @@ function useRevealOnScroll<T extends HTMLElement>(rootMargin = "0px") {
   return [ref, active] as const;
 }
 
-// What a business can show: a need, a recent event, or a specific fit.
-const HERO_PHRASES = [
-  "need a better website",
-  "just won a city contract",
-  "opened this month",
-  "still take bookings by phone",
-];
-const HERO_LONGEST = HERO_PHRASES.reduce((longest, phrase) => (phrase.length > longest.length ? phrase : longest), "");
-
-function TypewriterHighlight({ active }: { active: boolean }) {
-  const [phrase, setPhrase] = useState(0);
-  const [typed, setTyped] = useState(() => (prefersReducedMotion() ? HERO_PHRASES[0].length : 0));
-
-  useEffect(() => {
-    if (!active || prefersReducedMotion()) {
-      setPhrase(0);
-      setTyped(HERO_PHRASES[0].length);
-      return;
-    }
-    let index = 0;
-    let count = 0;
-    let erasing = false;
-    let timer: number;
-    const tick = () => {
-      const text = HERO_PHRASES[index];
-      if (!erasing && count < text.length) {
-        count += 1;
-        timer = window.setTimeout(tick, 70);
-      } else if (!erasing) {
-        erasing = true;
-        timer = window.setTimeout(tick, 1900);
-      } else if (count > 0) {
-        count -= 1;
-        timer = window.setTimeout(tick, 30);
-      } else {
-        erasing = false;
-        index = (index + 1) % HERO_PHRASES.length;
-        setPhrase(index);
-        timer = window.setTimeout(tick, 250);
-      }
-      setTyped(count);
-    };
-    setPhrase(0);
-    setTyped(0);
-    timer = window.setTimeout(tick, 400);
-    return () => window.clearTimeout(timer);
-  }, [active]);
-
-  const shown = HERO_PHRASES[phrase].slice(0, typed);
+/* A static "case file": the page ScoutLead read, the line that matters, and the lead it became. */
+function HeroEvidence() {
   return (
-    <span className="landing-hero-highlight-group" aria-hidden="true">
-      <span className="landing-hero-highlight">
-        {shown}
-        <span className="landing-hero-caret" />
-      </span>
-      <span className="landing-hero-highlight-reserve">{HERO_LONGEST.slice(Math.min(shown.length, HERO_LONGEST.length))}</span>
-    </span>
+    <div className="landing-evidence" aria-label="Example: how a website line becomes a lead">
+      <div className="landing-evidence-sheet" aria-hidden="true">
+        <span className="landing-evidence-sheet-title">Public contract awards · example</span>
+        <span className="landing-evidence-row"><i>Facility cleaning, 3 sites</i><b>Awarded</b></span>
+        <span className="landing-evidence-row is-marked"><i>Office cleaning, City Hall annex</i><b>Awarded Nov 2026</b></span>
+        <span className="landing-evidence-row"><i>Snow removal, depots</i><b>Open</b></span>
+      </div>
+
+      <figure className="landing-evidence-site">
+        <div className="landing-evidence-bar" aria-hidden="true">
+          <span /><span /><span />
+          <code>brightsmile-dental.example/contact</code>
+        </div>
+        <div className="landing-evidence-page">
+          <p className="landing-evidence-h">Visit us</p>
+          <p className="landing-evidence-muted">Mon–Fri 8am–6pm · Sat by appointment</p>
+          <p>
+            <mark>To book, call us at (416) 555-0142.</mark>
+          </p>
+          <p className="landing-evidence-muted">New patients welcome. Free parking behind the clinic.</p>
+        </div>
+        <figcaption className="landing-evidence-note">
+          no online booking
+          <svg viewBox="0 0 50 80" aria-hidden="true">
+            <path d="M8 76 C12 50 26 22 42 6" />
+            <path d="M31 5 L43 5 L41 17" />
+          </svg>
+        </figcaption>
+      </figure>
+
+      <div className="landing-evidence-lead">
+        <div className="landing-evidence-lead-top">
+          <strong>Brightsmile Dental</strong>
+          <span className="landing-evidence-tag">Need</span>
+        </div>
+        <p>Books by phone only.</p>
+        <span className="landing-evidence-source">Source · its contact page · checked today</span>
+        <span className="landing-evidence-contact">Dr. A. Rahman, owner · front desk email</span>
+      </div>
+    </div>
   );
 }
 
 function LandingPage({ authEnabled }: { authEnabled: boolean }) {
-  const [heroRef, heroActive] = useRevealOnScroll<HTMLElement>();
+  const [heroRef] = useRevealOnScroll<HTMLElement>();
 
   useEffect(() => {
     document.body.classList.add("landing-route");
@@ -208,15 +194,15 @@ function LandingPage({ authEnabled }: { authEnabled: boolean }) {
         <section className="landing-hero" ref={heroRef}>
           <div className="landing-hero-band" aria-hidden="true" />
           <div className="landing-hero-inner">
-            <div className="landing-hero-head">
+            <div className="landing-hero-head is-split">
               <div className="landing-copy">
-                <p className="landing-eyebrow">Leads with proof, for whatever you sell</p>
-                <h1 aria-label="Find businesses that fit what you sell, with proof.">
-                  Find businesses that <TypewriterHighlight active={heroActive} />
+                <p className="landing-eyebrow">Lead finding for whatever you sell</p>
+                <h1>
+                  Don&apos;t guess who&apos;ll buy. <mark className="landing-hero-mark">See the proof.</mark>
                 </h1>
                 <p className="landing-lede">
-                  Describe what you sell. ScoutLead finds businesses that fit, shows the evidence and its source for
-                  each one, and the contacts it found. You review, shortlist and reach out.
+                  Tell ScoutLead what you sell. It reads business websites and public records, and brings back the
+                  businesses that fit, with the exact line that shows why and who to contact.
                 </p>
                 <div className="landing-hero-actions">
                   <LandingSignUpAction authEnabled={authEnabled} className="landing-nav-button landing-nav-primary">
@@ -227,6 +213,7 @@ function LandingPage({ authEnabled }: { authEnabled: boolean }) {
                   </a>
                 </div>
               </div>
+              <HeroEvidence />
             </div>
 
             <AnimatedPreview />
