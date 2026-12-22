@@ -22,3 +22,6 @@ __pycache__/
 .venv/
 *.tsbuildinfo
 artifacts/
+
+# Local research notes: they name real businesses, so they stay out of this public repo.
+docs/research/
