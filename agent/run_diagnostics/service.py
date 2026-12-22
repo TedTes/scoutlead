@@ -7,11 +7,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from campaigns.schemas import CampaignRead
-from db.models import BusinessIndexSegmentModel, QueueJobModel, SourceItemModel
+from db.models import BusinessIndexSegmentModel, BusinessModel, QueueJobModel, SourceItemModel
 from job_queue.schemas import JobType
 from leads.schemas import LeadRead
 from run_diagnostics.repository import RunPipelineEventRepository
 from run_diagnostics.schemas import (
+    PublicListCheck,
+    PublicListSummary,
     RunDiagnostics,
     RunJobDiagnostic,
     RunPipelineEventRead,
@@ -130,6 +132,50 @@ def build_run_diagnostics(
         final_results=final_results,
         caveats=caveats,
     )
+
+
+def public_list_summary(session: Session, *, run_id: str) -> list[PublicListSummary]:
+    """What each public list gave this run: rows read, firm matches, and name-only matches to check."""
+    events = [
+        event for event in RunPipelineEventRepository(session).list_by_campaign(run_id)
+        if event.stage == "public_list"
+    ]
+    summaries: dict[str, PublicListSummary] = {}
+    for event in events:
+        if event.event_type != "source_read":
+            continue
+        payload = event.response_payload or {}
+        rows = payload.get("rows")
+        summaries[event.reason or event.item_key or ""] = PublicListSummary(
+            name=event.reason or event.item_key or "Public list",
+            url=event.item_key or "",
+            status=event.status,
+            rows=len(rows) if isinstance(rows, list) else _int_value(rows),
+            matched=0,
+            to_check=[],
+        )
+    uncertain = [event for event in events if event.event_type == "list_match" and event.status == "uncertain"]
+    names = {
+        business.id: business.display_name
+        for business in session.scalars(
+            select(BusinessModel).where(BusinessModel.id.in_({event.business_id for event in uncertain if event.business_id}))
+        )
+    } if uncertain else {}
+    for event in events:
+        if event.event_type != "list_match":
+            continue
+        summary = summaries.get(event.reason or "")
+        if summary is None:
+            continue
+        if event.status == "strong":
+            summary.matched += 1
+        elif event.status == "uncertain" and event.business_id:
+            summary.to_check.append(PublicListCheck(
+                business_id=event.business_id,
+                business_name=names.get(event.business_id),
+                listed_name=(event.response_payload or {}).get("listed_name"),
+            ))
+    return list(summaries.values())
 
 
 def _source_diagnostics(

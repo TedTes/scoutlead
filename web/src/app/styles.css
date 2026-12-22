@@ -5955,28 +5955,6 @@ a {
   transform: translateY(-50%) rotate(45deg) scale(1);
 }
 
-.landing-market-persona-prog {
-  background: var(--green);
-  bottom: 0;
-  height: 2px;
-  left: 0;
-  position: absolute;
-  width: 0;
-}
-
-.landing-market-persona-prog.is-filling {
-  animation: landing-market-fill 4.2s linear forwards;
-}
-
-@keyframes landing-market-fill {
-  from {
-    width: 0;
-  }
-  to {
-    width: 100%;
-  }
-}
-
 .landing-market-panel {
   background: var(--panel);
   border: 1px solid var(--line);
@@ -18990,10 +18968,6 @@ body.has-contact-detail > .modal-backdrop {
     transition: none;
   }
 
-  .landing-market-persona-prog.is-filling {
-    animation: none;
-  }
-
   .landing-market-stage {
     opacity: 1;
     transform: none;
@@ -22710,7 +22684,7 @@ details.find-leads-notes ul {
   text-align: left;
 }
 .landing-hero-head.is-split .landing-copy { margin: 0; max-width: 560px; }
-.landing-hero-head.is-split .landing-copy h1 { font-size: 52px; }
+.landing-hero-head.is-split .landing-copy h1 { font-size: 44px; line-height: 1.12; }
 .landing-hero-head.is-split .landing-hero-actions { justify-content: flex-start; }
 .landing-hero-mark {
   background: linear-gradient(transparent 58%, #fde68a 58%, #fde68a 92%, transparent 92%);
@@ -22878,10 +22852,10 @@ details.find-leads-notes ul {
   .landing-hero-head.is-split .landing-copy { margin: 0 auto; }
   .landing-hero-head.is-split .landing-hero-actions { justify-content: center; }
   .landing-evidence { margin: 0 auto; max-width: 520px; width: 100%; }
-  .landing-hero-head.is-split .landing-copy h1 { font-size: 44px; }
+  .landing-hero-head.is-split .landing-copy h1 { font-size: 38px; }
 }
 @media (max-width: 640px) {
-  .landing-hero-head.is-split .landing-copy h1 { font-size: 34px; }
+  .landing-hero-head.is-split .landing-copy h1 { font-size: 30px; }
   /* On phones the layers stack instead of overlapping. */
   .landing-evidence { display: grid; gap: 14px; min-height: 0; }
   .landing-evidence-sheet { display: none; }
@@ -22890,3 +22864,27 @@ details.find-leads-notes ul {
   .landing-evidence-note { font-size: 15px; left: auto; position: static; display: block; padding: 0 18px 14px; transform: none; }
   .landing-evidence-note svg { display: none; }
 }
+
+/* Find leads run: what each public list gave. */
+.run-public-lists {
+  background: var(--panel-soft);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  display: grid;
+  font-size: 13px;
+  gap: 6px;
+  margin: 0 0 12px;
+  padding: 10px 14px;
+}
+.run-public-lists > strong { font-size: 12px; letter-spacing: 0.3px; text-transform: uppercase; color: var(--muted); }
+.run-public-lists ul { display: grid; gap: 6px; list-style: none; margin: 0; padding: 0; }
+.run-public-lists > ul > li { align-items: baseline; display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.run-public-list-name { font-weight: 600; }
+.run-public-list-name a { color: inherit; }
+.run-public-list-status { color: var(--muted); }
+.run-public-list-status.is-dead,
+.run-public-list-status.is-failed { color: var(--amber); }
+.run-public-lists details { flex-basis: 100%; }
+.run-public-lists summary { color: var(--amber); cursor: pointer; }
+.run-public-lists details p { color: var(--muted); margin: 4px 0; }
+.run-public-lists details ul { padding-left: 14px; list-style: disc; gap: 2px; }

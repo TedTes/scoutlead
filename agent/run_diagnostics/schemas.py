@@ -74,3 +74,18 @@ class RunDiagnostics(BaseModel):
     events: list[RunPipelineEventRead]
     final_results: list[LeadRead]
     caveats: list[str]
+
+
+class PublicListCheck(BaseModel):
+    business_id: str
+    business_name: str | None = None
+    listed_name: str | None = None
+
+
+class PublicListSummary(BaseModel):
+    name: str
+    url: str
+    status: str  # read | reused | dead | empty | failed
+    rows: int
+    matched: int
+    to_check: list[PublicListCheck]

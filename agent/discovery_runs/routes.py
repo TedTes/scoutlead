@@ -29,8 +29,8 @@ from messages.schemas import (
 )
 from messages.service import MessageService
 from products.repository import ProductRepository
-from run_diagnostics.schemas import RunDiagnostics
-from run_diagnostics.service import build_run_diagnostics
+from run_diagnostics.schemas import PublicListSummary, RunDiagnostics
+from run_diagnostics.service import build_run_diagnostics, public_list_summary
 from shared.errors import NotFoundError
 from source_requests.schemas import (
     SourceProviderRead,
@@ -283,6 +283,17 @@ def get_discovery_run_diagnostics(
     run = CampaignRead.model_validate(service.get(run_id))
     results = [LeadRead.model_validate(result) for result in service.results(run_id)]
     return build_run_diagnostics(session, run=run, final_results=results)
+
+
+@router.get("/{run_id}/public-lists", response_model=list[PublicListSummary])
+def get_discovery_run_public_lists(
+    run_id: str,
+    session: DbSession,
+    services: Annotated[AppServices, Depends(get_services)],
+    auth: CurrentAuth,
+):
+    _service(session, services, auth).get(run_id)  # Checks the run belongs to this workspace.
+    return public_list_summary(session, run_id=run_id)
 
 
 @router.post("/{run_id}/results/seeds", response_model=list[LeadRead])

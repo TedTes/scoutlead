@@ -1243,6 +1243,15 @@ export type OutreachStatus = {
 };
 
 export type ContactedFilters = { due?: boolean; stage?: OutreachStage | ""; sortDue?: boolean };
+/** What one public list gave a Find leads run. */
+export type PublicListSummary = {
+  name: string;
+  url: string;
+  status: "read" | "reused" | "dead" | "empty" | "failed" | string;
+  rows: number;
+  matched: number;
+  to_check: Array<{ business_id: string; business_name?: string | null; listed_name?: string | null }>;
+};
 
 export type DiscoveryCandidate = {
   id: string;

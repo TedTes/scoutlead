@@ -198,11 +198,12 @@ function LandingPage({ authEnabled }: { authEnabled: boolean }) {
               <div className="landing-copy">
                 <p className="landing-eyebrow">Lead finding for whatever you sell</p>
                 <h1>
-                  Don&apos;t guess who&apos;ll buy. <mark className="landing-hero-mark">See the proof.</mark>
+                  ScoutLead finds businesses that fit what you sell,{" "}
+                  <mark className="landing-hero-mark">with the proof and the person to reach.</mark>
                 </h1>
                 <p className="landing-lede">
-                  Tell ScoutLead what you sell. It reads business websites and public records, and brings back the
-                  businesses that fit, with the exact line that shows why and who to contact.
+                  Tell ScoutLead what you sell. It checks websites, listings, official records and recent events for
+                  small and mid-size organizations, and shows the exact line that proves each one fits.
                 </p>
                 <div className="landing-hero-actions">
                   <LandingSignUpAction authEnabled={authEnabled} className="landing-nav-button landing-nav-primary">
@@ -363,7 +364,7 @@ function LandingSignUpAction({
 
 const PREVIEW_LEADS = [
   {
-    name: "ONCALL Heating and Cooling",
+    name: "Maplecrest Heating and Cooling",
     category: "local service provider",
     location: "Scarborough, ON, Canada",
     reviews: 4,
@@ -382,7 +383,7 @@ const PREVIEW_LEADS = [
     },
   },
   {
-    name: "GTA HVAC Pros",
+    name: "Tallgrass HVAC",
     category: "service contractor",
     location: "Scarborough, ON, Canada",
     reviews: 13,
@@ -401,7 +402,7 @@ const PREVIEW_LEADS = [
     },
   },
   {
-    name: "Highland HVAC Services",
+    name: "Kestrelwood HVAC Services",
     category: "service contractor",
     location: "Etobicoke, ON, Canada",
     reviews: 13,
@@ -420,7 +421,7 @@ const PREVIEW_LEADS = [
     },
   },
   {
-    name: "Expert GTA Furnace and Air Condition Inc.",
+    name: "Brindlewood Furnace and Air",
     category: "local service provider",
     location: "East York, ON, Canada",
     reviews: 8,
@@ -439,7 +440,7 @@ const PREVIEW_LEADS = [
     },
   },
   {
-    name: "North York Comfort Systems",
+    name: "Larkmoor Comfort Systems",
     category: "local service provider",
     location: "North York, ON, Canada",
     reviews: 11,
@@ -890,7 +891,7 @@ function LeadReviewSection() {
           <div className="landing-freshness-panel-head">
             <div>
               <span className="landing-freshness-live" aria-hidden="true"><i /></span>
-              <span><b>Eastline Heating</b> · Toronto HVAC</span>
+              <span><b>Quillfield Heating</b> · Toronto HVAC</span>
             </div>
             <span>Profile history</span>
           </div>
@@ -1054,16 +1055,16 @@ function DraftSendPreview({ stage }: { stage: number }) {
         <div className={`draft-compose${stage >= 1 ? " is-visible" : ""}`}>
         <div className="draft-field">
           <span>To</span>
-          <strong>ONCALL Heating and Cooling</strong>
+          <strong>Maplecrest Heating and Cooling</strong>
         </div>
         <div className="draft-field">
           <span>Subject</span>
-          <strong>A quick idea for strengthening ONCALL's local presence</strong>
+          <strong>A quick idea for strengthening Maplecrest's local presence</strong>
         </div>
         <div className="draft-body">
           Hi there,
           <br /><br />
-          I came across ONCALL while reviewing Toronto HVAC providers and noticed the business has only four public
+          I came across Maplecrest while reviewing Toronto HVAC providers and noticed the business has only four public
           reviews. We help local service teams improve the customer journey around reviews and quote requests.
         </div>
         </div>
@@ -2009,7 +2010,7 @@ const MARKET_ROLES: MarketRole[] = [
     returnedWith: "Website status + source",
     role: "Web & SEO agencies",
     sampleEvidence: "no website",
-    sampleName: "Lakeside Painting",
+    sampleName: "Orielgate Painting",
     sell: "websites",
     signal: "No website listed",
   },
@@ -2021,7 +2022,7 @@ const MARKET_ROLES: MarketRole[] = [
     returnedWith: "Review count + listing",
     role: "Reputation consultants",
     sampleEvidence: "4 reviews",
-    sampleName: "ONCALL Heating",
+    sampleName: "Maplecrest Heating",
     sell: "review growth",
     signal: "Fewer than 15 reviews",
   },
@@ -2033,7 +2034,7 @@ const MARKET_ROLES: MarketRole[] = [
     returnedWith: "Stored inspection fact",
     role: "Conversion specialists",
     sampleEvidence: "no booking flow",
-    sampleName: "Lismore Roofing",
+    sampleName: "Wrenhaven Roofing",
     sell: "booking flows",
     signal: "No quote or booking flow",
   },
@@ -2045,7 +2046,7 @@ const MARKET_ROLES: MarketRole[] = [
     returnedWith: "Form status + website source",
     role: "Lead-gen partners",
     sampleEvidence: "no contact form",
-    sampleName: "Highland Plumbing",
+    sampleName: "Corvale Plumbing",
     sell: "qualified leads",
     signal: "No contact form",
   },
@@ -2057,7 +2058,7 @@ const MARKET_ROLES: MarketRole[] = [
     returnedWith: "Award notice + link",
     role: "Bid & tender services",
     sampleEvidence: "won a city contract",
-    sampleName: "Northfield Janitorial",
+    sampleName: "Brackenmoor Janitorial",
     sell: "bid support",
     signal: "Listed in public contract awards",
   },
@@ -2069,14 +2070,13 @@ const MARKET_ROLES: MarketRole[] = [
     returnedWith: "Licence record + date",
     role: "Suppliers & B2B services",
     sampleEvidence: "licensed this year",
-    sampleName: "Dunmore Auto Service",
+    sampleName: "Thistlecombe Auto Service",
     sell: "parts and services",
     signal: "New garage licence",
   },
 ];
 
 // Keep in sync with the CSS --landing-market-dwell-equivalent animation duration (landing-market-fill, 4.2s).
-const MARKET_DWELL_MS = 4200;
 const MARKET_START_INDEX = 2;
 
 function MarketSection() {
@@ -2107,14 +2107,6 @@ function MarketSection() {
     return () => timers.forEach(clearTimeout);
   }, [sectionActive, active]);
 
-  useEffect(() => {
-    if (!sectionActive || prefersReducedMotion()) return;
-    const timer = window.setTimeout(() => {
-      setActive((current) => (current + 1) % MARKET_ROLES.length);
-    }, MARKET_DWELL_MS);
-    return () => window.clearTimeout(timer);
-  }, [sectionActive, active]);
-
   const role = MARKET_ROLES[active];
 
   return (
@@ -2137,7 +2129,6 @@ function MarketSection() {
             {MARKET_ROLES.map((item, index) => (
               <MarketPersonaButton
                 active={index === active}
-                filling={sectionActive && index === active}
                 item={item}
                 key={item.role}
                 onSelect={() => setActive(index)}
@@ -2190,12 +2181,10 @@ function MarketSection() {
 
 function MarketPersonaButton({
   active,
-  filling,
   item,
   onSelect,
 }: {
   active: boolean;
-  filling: boolean;
   item: MarketRole;
   onSelect: () => void;
 }) {
@@ -2207,7 +2196,6 @@ function MarketPersonaButton({
         <span className="landing-market-persona-sub">you sell {item.sell}</span>
       </span>
       <span className="landing-market-persona-nub" aria-hidden="true" />
-      <span className={`landing-market-persona-prog${filling ? " is-filling" : ""}`} aria-hidden="true" />
     </button>
   );
 }
@@ -2436,7 +2424,7 @@ function ProofSection() {
         <article className="landing-proof-lead" aria-label="Example lead">
           <header>
             <span className="landing-proof-example">Example</span>
-            <strong>Northfield Janitorial</strong>
+            <strong>Brackenmoor Janitorial</strong>
             <span>Commercial cleaning · Toronto, ON</span>
           </header>
           <p className="landing-proof-label"><span className="is-trigger">Recent event</span> Listed in public contract awards</p>

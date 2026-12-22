@@ -423,8 +423,9 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
           </label>
         </div>
         {(spec.sources ?? []).length ? <>
-          <p className="find-leads-muted">Public lists where these buyers appear. A run reads the ones you switch on
-            and keeps a lead’s listing only when the page shows it.</p>
+          <p className="find-leads-muted">Public lists where these buyers may appear, suggested by AI. Open the link
+            before switching one on. Each run reads the lists you switch on, and a listing counts as evidence only
+            when it matches a business by website, phone, or name and address.</p>
           <ul className="find-leads-signals find-leads-lists">{(spec.sources ?? []).map((source) =>
             <li key={source.id} className={source.enabled ? "" : "is-off"}>
               <label className="find-leads-check" title={source.filter || source.shows}>

@@ -406,6 +406,12 @@ def test_a_public_list_adds_evidence_only_for_firm_matches_and_is_reused(monkeyp
             RunPipelineEventModel.event_type == "list_match", RunPipelineEventModel.status == "uncertain")).all()
         assert len(uncertain) == 1
 
+        from run_diagnostics.service import public_list_summary
+        [summary] = public_list_summary(session, run_id=run.id)
+        assert (summary.name, summary.status, summary.rows, summary.matched) == ("City contract awards", "read", 2, 1)
+        assert [(check.business_name, check.listed_name) for check in summary.to_check] == [
+            ("Annex Family Dentistry", "Annex Family Dentistry")]
+
         # Another product's run within a few days reuses the rows without reading the list again.
         other = ProductService(session, workspace_id="workspace:lists").create(
             BasicProductCreate(product_name="Tender alerts"))

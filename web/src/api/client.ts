@@ -950,6 +950,10 @@ export class ApiClient {
     return this.request<void>(`/discovery-runs/${id}`, { method: "DELETE" });
   }
 
+  getDiscoveryRunPublicLists(runId: string) {
+    return this.request<import("../types/domain").PublicListSummary[]>(`/discovery-runs/${runId}/public-lists`);
+  }
+
   getDiscoveryRunDiagnostics(runId: string) {
     return this.request<RunDiagnostics>(`/discovery-runs/${runId}/diagnostics`);
   }

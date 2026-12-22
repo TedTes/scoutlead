@@ -49,6 +49,7 @@ import type {
   CampaignOutreachDraftInput,
   ContactPolicyStatus,
   ContactedFilters,
+  PublicListSummary,
   ContactVerificationStatus,
   DiscoveryRun,
   DiscoveryResult,
@@ -389,13 +390,16 @@ export function ResultsScreen({
     setBulkReview(null);
   }, [isGlobalView, onWorkflowViewChange, selectedDiscoveryRunId, runPrompt]);
 
+  const reloadLeads = (view: string, offset: number, contacted?: ContactedFilters) =>
+    loadWorkspaceLeads(view, offset, leadSearch, contacted);
+
   useEffect(() => {
     if (!isGlobalView) return;
     let active = true;
     const timer = window.setTimeout(() => {
       setWorkspaceLeadsLoading(true);
       setWorkspaceLeadsError("");
-      void loadWorkspaceLeads(workflowView, 0, leadSearch, workflowView === "contacted" ? contactedFilters : undefined)
+      void reloadLeads(workflowView, 0, workflowView === "contacted" ? contactedFilters : undefined)
         .then(() => {
           if (active) setLoadedWorkspaceLeadRequest(workspaceLeadRequest);
         })
@@ -419,7 +423,7 @@ export function ResultsScreen({
     setWorkspaceLeadsLoading(true);
     setWorkspaceLeadsError("");
     try {
-      await loadWorkspaceLeads(workflowView, offset, leadSearch, workflowView === "contacted" ? contactedFilters : undefined);
+      await reloadLeads(workflowView, offset, workflowView === "contacted" ? contactedFilters : undefined);
       setLoadedWorkspaceLeadRequest(workspaceLeadRequest);
     } catch (cause) {
       setWorkspaceLeadsError(cause instanceof Error ? cause.message : String(cause));
@@ -504,9 +508,9 @@ export function ResultsScreen({
       const failed = results.filter((result) => result.status === "rejected").length;
       await refreshAll({ showLoading: false });
       if (isGlobalView) {
-        const page = await loadWorkspaceLeads(workflowView, workspaceLeadPage?.offset || 0, leadSearch);
+        const page = await reloadLeads(workflowView, workspaceLeadPage?.offset || 0);
         if (page.offset && !page.items.length) {
-          await loadWorkspaceLeads(workflowView, Math.max(0, Math.ceil(page.total / page.limit) - 1) * page.limit, leadSearch);
+          await reloadLeads(workflowView, Math.max(0, Math.ceil(page.total / page.limit) - 1) * page.limit);
         }
       }
       setBulkReview(null);
@@ -823,7 +827,7 @@ export function ResultsScreen({
   const changeRunLeadStage = async (contact: DiscoveryResult, change: LeadUpdateInput, done: string) => {
     try {
       await updateLead(contact.id, change);
-      await loadWorkspaceLeads(workflowView, workspaceLeadPage?.offset || 0, leadSearch);
+      await reloadLeads(workflowView, workspaceLeadPage?.offset || 0);
       void refreshWorkspaceOverview().catch(() => {});
       showToast({ title: done, tone: "green" });
     } catch (error) {
@@ -1003,6 +1007,7 @@ export function ResultsScreen({
       <div className={detailContact ? "results-body has-detail" : "results-body"}>
         <section className="lead-feed-pane" aria-label="Lead list">
           {runHeader}
+          {runId ? <RunPublicLists runId={runId} api={territoryApi} /> : null}
           {isGlobalView && workflowView === "inbox" && newLeadsSince && !runId ? (
             <div className="new-leads-banner">
               <strong>New since your last visit</strong>
@@ -1152,11 +1157,11 @@ export function ResultsScreen({
             onMarkedContacted={async () => {
               setDetailPanelOpen(false);
               await refreshAll({ showLoading: false });
-              if (isGlobalView) await loadWorkspaceLeads("shortlisted", 0, leadSearch);
+              if (isGlobalView) await reloadLeads("shortlisted", 0);
             }}
             onOutreachChanged={async () => {
               if (isGlobalView && workflowView === "contacted") {
-                await loadWorkspaceLeads(workflowView, workspaceLeadPage?.offset || 0, leadSearch, contactedFilters);
+                await reloadLeads(workflowView, workspaceLeadPage?.offset || 0, contactedFilters);
               }
             }}
             onMarkSent={async (packageId, channel) => {
@@ -1164,7 +1169,7 @@ export function ResultsScreen({
               setDetailPanelOpen(false);
               await refreshAll({ showLoading: false });
               if (isGlobalView) {
-                await loadWorkspaceLeads("shortlisted", workspaceLeadPage?.offset || 0, leadSearch);
+                await reloadLeads("shortlisted", workspaceLeadPage?.offset || 0);
               }
             }}
             onDismiss={async () => {
@@ -1173,7 +1178,7 @@ export function ResultsScreen({
                 shortlisted: false,
               });
               if (isGlobalView) {
-                await loadWorkspaceLeads("shortlisted", workspaceLeadPage?.offset || 0, leadSearch);
+                await reloadLeads("shortlisted", workspaceLeadPage?.offset || 0);
               }
             }}
             onSavePackage={(packageId, content) => territoryApi.updateOutreachPackage(packageId, content)}
@@ -4198,6 +4203,52 @@ function RunLeadCard({
         </div>
       </article>
     </li>
+  );
+}
+
+const PUBLIC_LIST_STATUS: Record<string, string> = {
+  read: "Read", reused: "Read earlier this week", dead: "Couldn't open", empty: "No rows found", failed: "Read failed",
+};
+
+/** What each public list switched on for this run gave: rows read, firm matches, and name-only matches to check. */
+function RunPublicLists({ runId, api }: { runId: string; api: ApiClient }) {
+  const [lists, setLists] = useState<PublicListSummary[]>([]);
+  useEffect(() => {
+    let active = true;
+    setLists([]);
+    api.getDiscoveryRunPublicLists(runId).then((value) => { if (active) setLists(value); }).catch(() => {});
+    return () => { active = false; };
+  }, [api, runId]);
+  if (!lists.length) return null;
+  return (
+    <section className="run-public-lists" aria-label="Public lists">
+      <strong>Public lists</strong>
+      <ul>
+        {lists.map((list) => (
+          <li key={list.url || list.name}>
+            <span className="run-public-list-name">
+              {list.url ? <a href={list.url} target="_blank" rel="noreferrer noopener">{list.name}</a> : list.name}
+            </span>
+            <span className={`run-public-list-status is-${list.status}`}>{PUBLIC_LIST_STATUS[list.status] || list.status}</span>
+            {list.rows ? <span>{list.rows} rows · {list.matched} matched</span> : null}
+            {list.to_check.length ? (
+              <details>
+                <summary>{list.to_check.length} to check</summary>
+                <p>Same name as a business we found, but no website, phone or address to confirm it. Not counted as evidence.</p>
+                <ul>
+                  {list.to_check.map((check) => (
+                    <li key={check.business_id}>
+                      {check.business_name || "Business"}{check.listed_name && check.listed_name !== check.business_name
+                        ? <> — listed as “{check.listed_name}”</> : null}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
