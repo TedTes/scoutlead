@@ -11,7 +11,8 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from annotated_types import MaxLen
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -32,6 +33,25 @@ from shared.public_content import public_url_answers
 from source_providers.registry import SourceProviderRegistry
 
 
+class _TrimmedLists(BaseModel):
+    """An AI answer with one item too many is still a good answer: keep the first ones the schema allows.
+
+    The limits stay in the schema the model sees; this only stops an over-long list from failing the job.
+    """
+
+    @model_validator(mode="before")
+    @classmethod
+    def _trim_lists(cls, data):
+        if not isinstance(data, dict):
+            return data
+        data = dict(data)
+        for name, field in cls.model_fields.items():
+            limit = next((item.max_length for item in field.metadata if isinstance(item, MaxLen)), None)
+            if limit is not None and isinstance(data.get(name), list):
+                data[name] = data[name][:limit]
+        return data
+
+
 class AIBuyerType(BaseModel):
     label: str = Field(min_length=2, max_length=120)
     keywords: str = Field(min_length=2, max_length=180)
@@ -46,6 +66,16 @@ class AISignal(BaseModel):
     attribute_key: str | None = Field(default=None, max_length=120)
     operator: str | None = Field(default=None, max_length=40)
     value: str | None = Field(default=None, max_length=120)
+
+    @field_validator("value", mode="before")
+    @classmethod
+    def _value_as_text(cls, value):
+        """The model sometimes answers true or 3 for a value it was asked to give as text."""
+        if isinstance(value, bool):
+            return "true" if value else "false"
+        if isinstance(value, int | float):
+            return str(value)
+        return value
     evidence_needed: str = Field(default="Public business evidence", max_length=240)
 
 
@@ -63,7 +93,7 @@ class AIPublicSource(BaseModel):
     short: str = Field(default="", max_length=40)
 
 
-class AISuggestions(BaseModel):
+class AISuggestions(_TrimmedLists):
     summary: str = Field(default="", max_length=300)
     buyer_types: list[AIBuyerType] = Field(default_factory=list, max_length=5)
     signals: list[AISignal] = Field(default_factory=list, max_length=6)
@@ -74,7 +104,7 @@ class AISuggestions(BaseModel):
     public_sources: list[AIPublicSource] = Field(default_factory=list, max_length=4)
 
 
-class AIRefine(BaseModel):
+class AIRefine(_TrimmedLists):
     reply: str = Field(min_length=1, max_length=400)
     add_audiences: list[AIBuyerType] = Field(default_factory=list, max_length=4)
     remove_audiences: list[str] = Field(default_factory=list, max_length=8)

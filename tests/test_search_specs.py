@@ -762,3 +762,16 @@ def test_change_summary_names_what_was_switched_off_or_removed():
         "audiences": [before.audiences[0].model_copy(update={"keywords": "builder"}), before.audiences[1]]})
     assert describe_changes(before, keywords_only) == "I updated the search."
     assert describe_changes(before, before) == "I didn't change the search."
+
+
+def test_an_ai_answer_with_one_item_too_many_or_a_plain_true_still_parses():
+    # Production failed whole suggestion jobs on six buyer types and on value: true.
+    buyer = {"label": "General contractors", "keywords": "general contractor", "channel": "local"}
+    raw = AISuggestions.model_validate({
+        "buyer_types": [buyer] * 6,
+        "signals": [{"label": "Has a website", "value": True}, {"label": "Rating", "value": 4.5}],
+    })
+    assert len(raw.buyer_types) == 5
+    assert [signal.value for signal in raw.signals] == ["true", "4.5"]
+    assert AISuggestions.model_json_schema()["properties"]["buyer_types"]["maxItems"] == 5
+    assert len(AIRefine.model_validate({"reply": "Done.", "places": ["Toronto"] * 7}).places) == 5
