@@ -43,6 +43,8 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
   const [saving, setSaving] = useState(false);
   const [running, setRunning] = useState(false);
   const [refineText, setRefineText] = useState("");
+  // Only a reply to a request sent from this screen shows, and it goes once the search changes again.
+  const [replyOpen, setReplyOpen] = useState(false);
   const [newAudience, setNewAudience] = useState<{ label: string; keywords: string }>();
   const [placeQuery, setPlaceQuery] = useState("");
   const [cities, setCities] = useState<LocationCity[]>([]);
@@ -92,6 +94,7 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
 
   const save = async (next: SearchSpec) => {
     if (!productId || !view) return;
+    setReplyOpen(false);
     setView({ ...view, spec: next });
     setSaving(true);
     setError("");
@@ -149,6 +152,7 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
     setError("");
     try {
       setView(await territoryApi.refineSearchSpec(productId, view.version, message));
+      setReplyOpen(true);
       setRefineText("");
       document.getElementById("find-leads-refine-input")?.style.removeProperty("height");
     } catch (cause) {
@@ -204,7 +208,8 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
 
   return <section className="find-leads" aria-label="Find leads">
     {view.suggestions_status === "pending" ? <p role="status" className="find-leads-wait">
-      <LoaderCircle size={16} className="sl-spin" /> Working out who buys this product…</p> : null}
+      <LoaderCircle size={16} className="sl-spin" /> Working out who buys this product and checking the lists it
+      suggests. This can take a minute or two; you can keep editing meanwhile.</p> : null}
     {view.suggestions_status === "failed" ? <p role="alert" className="audience-row-error">
       {view.suggestions_error}</p> : null}
 
@@ -294,8 +299,8 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
           <button type="button" className="find-leads-link" disabled={busy || spec.audiences.length >= 8}
             onClick={() => setNewAudience({ label: "", keywords: "" })}><Plus size={14} /> Add your own</button>
           <button type="button" className="find-leads-link" disabled={view.suggestions_status === "pending"}
-            onClick={() => void territoryApi.refreshSearchSuggestions(productId).then(setView, () =>
-              setError("Couldn’t refresh the suggestions."))}><RefreshCw size={13} /> Suggest again</button>
+            onClick={() => { setReplyOpen(false); void territoryApi.refreshSearchSuggestions(productId).then(setView, () =>
+              setError("Couldn’t refresh the suggestions.")); }}><RefreshCw size={13} /> Suggest again</button>
         </div>}
       </div>
     </section>
@@ -382,8 +387,10 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
     <footer className="find-leads-composer">
       {view.refine_pending ? <p role="status" className="find-leads-reply is-pending">
         <LoaderCircle size={13} className="sl-spin" /> Updating the search…</p>
-        : view.refine_reply ? <p role="status" className={view.refine_error ? "find-leads-reply is-error" : "find-leads-reply"}>
-          {view.refine_reply}</p> : null}
+        : replyOpen && view.refine_reply ? <p role="status" className={view.refine_error ? "find-leads-reply is-error" : "find-leads-reply"}>
+          <span>{view.refine_reply}</span>
+          <button type="button" className="find-leads-reply-close" aria-label="Close this reply"
+            onClick={() => setReplyOpen(false)}><X size={13} /></button></p> : null}
       <form className="find-leads-composer-bar" onSubmit={(event) => {
         event.preventDefault();
         if (typing) void refine();

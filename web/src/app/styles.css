@@ -22963,3 +22963,27 @@ details.find-leads-notes ul {
 .search-sidebar-runs button.active { background: var(--panel-muted); color: var(--text); font-weight: 600; }
 .search-sidebar-runs button span:not(.spec-run-dot) { flex: 1; }
 .search-sidebar-runs button em { font-style: normal; font-variant-numeric: tabular-nums; }
+
+.find-leads-reply-close {
+  align-self: flex-start;
+  background: transparent;
+  border: 0;
+  color: var(--faint);
+  cursor: pointer;
+  display: inline-flex;
+  flex: none;
+  padding: 2px;
+}
+
+.find-leads-reply-close:hover {
+  color: var(--text);
+}
+
+/* A search's name may take two lines, so searches that start alike still read differently. */
+.search-sidebar-copy strong {
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  display: -webkit-box;
+  line-height: 1.3;
+  white-space: normal;
+}

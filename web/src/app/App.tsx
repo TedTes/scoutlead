@@ -1151,8 +1151,17 @@ function SearchSidebarRow({
   const { label, tone, state } = specRunState(latest);
   const total = search.runs.reduce((sum, run) => sum + specRunState(run).matched, 0);
   const day = (run: DiscoveryRun) => new Date(run.created_at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  // Runs on the same day are told apart by the time they started.
+  const runLabel = (run: DiscoveryRun) => search.runs.filter((other) => day(other) === day(run)).length > 1
+    ? `${day(run)}, ${new Date(run.created_at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`
+    : day(run);
   const reruns = search.runs.length > 1;
-  const detail = reruns ? `${search.runs.length} runs · last ${day(latest)}` : `${day(latest)} · ${label}`;
+  // A ScoutLead name reads "what · where": what goes on top, where leads the line below, so similar searches differ.
+  const split = search.name.lastIndexOf(" · ");
+  const what = split > 0 ? search.name.slice(0, split) : search.name;
+  const where = split > 0 ? search.name.slice(split + 3) : "";
+  const when = reruns ? `${search.runs.length} runs · last ${day(latest)}` : `${day(latest)} · ${label}`;
+  const detail = where ? `${where} · ${when}` : when;
   const selected = search.runs.some((run) => run.id === selectedRunId);
   return <div className="search-sidebar-entry">
     <div className="audience-list-row spec-run-row">
@@ -1161,7 +1170,7 @@ function SearchSidebarRow({
         type="button" onClick={() => onOpenRun(latest.id)}>
         {state === "running" ? <LoaderCircle className="lead-workspace-icon sl-spin-icon" size={15} />
           : <span className={`spec-run-dot is-${tone}`} aria-hidden="true" />}
-        <span className="audience-list-copy"><strong>{search.name}</strong><small>{detail}</small></span>
+        <span className="audience-list-copy search-sidebar-copy"><strong>{what}</strong><small>{detail}</small></span>
         <em className="spec-run-count" aria-hidden="true">{total}</em>
       </button>
       <div className="audience-row-actions">
@@ -1182,10 +1191,10 @@ function SearchSidebarRow({
       {search.runs.map((run) => {
         const runState = specRunState(run);
         return <li key={run.id}><button type="button" className={run.id === selectedRunId ? "active" : ""}
-          onClick={() => onOpenRun(run.id)} title={`${day(run)} · ${runState.label}`}>
+          onClick={() => onOpenRun(run.id)} title={`${runLabel(run)} · ${runState.label}`}>
           {runState.state === "running" ? <LoaderCircle size={12} className="sl-spin-icon" />
             : <span className={`spec-run-dot is-${runState.tone}`} aria-hidden="true" />}
-          <span>{day(run)}</span><em>{runState.matched}</em>
+          <span>{runLabel(run)}</span><em>{runState.matched}</em>
         </button></li>;
       })}
     </ul> : null}
