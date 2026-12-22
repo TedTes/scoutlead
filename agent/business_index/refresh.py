@@ -15,7 +15,8 @@ from business_attributes.repository import BusinessAttributeRepository, Business
 from business_attributes.source_payloads import SOURCE_PAYLOAD_PREFIX
 from business_index.evidence import order_from_inputs
 from business_index.public_lists import (
-    MAX_SOURCES_PER_RUN, REUSE_DAYS, fact_for as list_fact_for, match_row, rows_from_payload, rows_to_payload,
+    LOOKUPS_PER_LEAD, MAX_SOURCES_PER_RUN, REUSE_DAYS, fact_for as list_fact_for, is_recent_event, list_row_key,
+    match_row, rows_from_payload, rows_to_payload,
 )
 from business_index.contracts import website_fact_keys
 from business_index.repository import BusinessIndexRepository
@@ -37,7 +38,9 @@ from db.models import (
 )
 from products.schemas import ProductRead, QualificationCriterion
 from run_diagnostics.repository import RunPipelineEventRepository
+from search_specs.check import list_lookup_source
 from search_specs.type_fit import check_type_fit
+from products.discovery_policy import normalize_places_region_code
 from shared.utils import new_id, utcnow
 from source_items.repository import SourceItemRepository
 from source_items.schemas import (
@@ -97,6 +100,8 @@ class BusinessIndexRefreshService:
         self.public_lists = None
         self._list_rows: dict[str, list] = {}
         self._list_applied: dict[str, set[tuple[str, str]]] = {}
+        # Businesses found by looking up a list row by name: campaign id -> business id -> row key.
+        self._list_lookups: dict[str, dict[str, str]] = {}
 
     def refresh(self, segment_id: str, *, job_id: str | None = None,
                 prepared_run: CampaignRead | None = None) -> dict[str, Any]:
@@ -158,8 +163,10 @@ class BusinessIndexRefreshService:
                 )
                 progress_active = matched < prepared_run.max_leads and self._prepared_run_active(prepared_run.id)
 
+        # Rows read from public lists are searched for by name first: being listed is the strongest evidence.
+        lookup_tasks = self._list_lookup_tasks(prepared_run) if prepared_run is not None else []
         sources = self._fetch_sources(
-            tasks, segment.source_state or {} if prepared_run is None else {},
+            lookup_tasks + list(tasks), segment.source_state or {} if prepared_run is None else {},
             product, context_campaign, executor=executor, can_fetch=lambda: progress_active,
         )
         for task, state_key, attempted_at, fetch in sources:
@@ -321,6 +328,8 @@ class BusinessIndexRefreshService:
                         business_id=link.business_id,
                         source_evidence_id=link.source_evidence_id,
                     )
+                    if prepared_run is not None and (row_key := task.input.get("list_row_key")):
+                        self._list_lookups.setdefault(prepared_run.id, {})[link.business_id] = row_key
                     source_items.add_decision(
                         source_item.id,
                         SourceItemDecisionCreate(
@@ -745,6 +754,54 @@ class BusinessIndexRefreshService:
                 )
         self._list_rows[campaign.id] = rows
 
+    def _list_lookup_tasks(self, campaign) -> list[dict]:
+        """One name search per list row, so listed businesses become leads, not only confirmations.
+
+        At most LOOKUPS_PER_LEAD searches per lead asked for; rows with a recent dated event go first.
+        """
+        rows = self._list_rows.get(campaign.id) or []
+        registry = getattr(self.registry, "provider_registry", None)
+        if not rows or registry is None:
+            return []
+        inputs = campaign.source_inputs or {}
+        spec = inputs.get("search_spec") or {}
+        country = spec.get("country_code") or ""
+        places = inputs.get("search_places") or []
+        source = list_lookup_source(registry, country)
+        if source is None:
+            return []
+        provider = source if source.adapter_kind == "google_places" else None
+        web = None if provider else source
+        now = utcnow()
+        ordered = sorted(rows, key=lambda row: not is_recent_event(row.event_date, now))
+        tasks, seen = [], set()
+        for row in ordered:
+            key = list_row_key(row)
+            if key in seen:
+                continue
+            seen.add(key)
+            where = row.address or (places[0] if places else "")
+            query = f"{row.name} {where}".strip()
+            if provider is not None:
+                tasks.append(SourceTask(
+                    provider_id=provider.id, query=query, max_results=1, stage=provider.stage,
+                    priority=provider.priority, reason=f"Find {row.name}, listed in {row.source_name}.",
+                    input={"search_queries": [query], "business_category": "", "location": where,
+                           "website_policy": "any", "list_row_key": key},
+                    config={"search_queries": [query], "website_policy": "any",
+                            "region_code": normalize_places_region_code(country)},
+                ).model_dump(mode="json"))
+            else:
+                tasks.append(SourceTask(
+                    provider_id=web.id, query=query, max_results=1, stage=web.stage, priority=web.priority,
+                    reason=f"Find {row.name}, listed in {row.source_name}.",
+                    input={"business_category": "", "location": where, "country": country, "filters": {},
+                           "verified_businesses": True, "list_row_key": key},
+                ).model_dump(mode="json"))
+            if len(tasks) >= campaign.max_leads * LOOKUPS_PER_LEAD:
+                break
+        return tasks
+
     def _apply_list_rows(self, campaign_id, business_ids, pipeline_events, segment_id, job_id) -> None:
         """Store a fact for each business a list row matches by website, phone, or name plus address."""
         applied = self._list_applied.setdefault(campaign_id, set())
@@ -755,7 +812,8 @@ class BusinessIndexRefreshService:
             for row in self._list_rows.get(campaign_id, []):
                 if (business.id, row.source_id) in applied:
                     continue
-                strength = match_row(row, business)
+                looked_up = self._list_lookups.get(campaign_id, {}).get(business.id) == list_row_key(row)
+                strength = match_row(row, business, looked_up=looked_up)
                 if strength is None:
                     continue
                 applied.add((business.id, row.source_id))
@@ -805,25 +863,11 @@ class BusinessIndexRefreshService:
             CampaignModel.id == campaign.id, CampaignModel.status == CampaignStatus.EXPANDING.value,
         ).values(status=CampaignStatus.COMPLETED.value, completed_at=utcnow(), stage=CampaignStage.COMPLETE.value))
         self.session.commit()
-        self._file_in_folder(campaign.id)
         return {
             "segment_id": segment.id, "source_count": len(tasks), "successful_source_count": successful_sources,
             "business_count": len(checked | already_seen), "audited_business_count": len(audited),
             "filled_campaign_count": int(active),
         }
-
-    def _file_in_folder(self, campaign_id: str) -> None:
-        """Filing is bookkeeping: the run already finished, so a failure here must not fail it."""
-        from search_specs.service import file_run_in_folder
-
-        try:
-            run = self.session.get(CampaignModel, campaign_id, populate_existing=True)
-            if run is not None:
-                file_run_in_folder(self.session, run)
-                self.session.commit()
-        except SQLAlchemyError:
-            self.session.rollback()
-            logger.exception("search_run_folder_failed campaign_id=%s", campaign_id)
 
     @staticmethod
     def _record_pipeline_events(

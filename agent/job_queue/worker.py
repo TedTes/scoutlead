@@ -46,6 +46,7 @@ from products.search_planning import generate_search_plan, plan_sources
 from products.signal_suggestions import generate_product_signal_suggestions
 from business_index.public_lists import PublicListReader, extractor_from_ai
 from search_specs.assistant import generate_refine, generate_suggestions, mark_assistant_failed
+from search_specs.check import list_lookup_source
 from source_requests.service import SourceRequestService
 from outcomes.follow_ups import OUTREACH_ZONE
 from outcomes.maintenance import run_outcome_maintenance
@@ -198,11 +199,17 @@ def _execute_job(
             _fail_product_search(session, run.id)
             return
         configured_sources = {provider.id for provider in plan_sources(source_provider_registry(services))}
-        if not any(task["provider_id"] in configured_sources for task in run.source_inputs["discovery_tasks"]):
+        listed = (run.source_inputs.get("search_spec") or {}).get("sources") or []
+        # A search on public lists alone has no source tasks: its rows are searched for by name during the run,
+        # which needs a source that can look a business up.
+        country = (run.source_inputs.get("search_spec") or {}).get("country_code")
+        lists_runnable = any(source.get("enabled") for source in listed) \
+            and list_lookup_source(source_provider_registry(services), country) is not None
+        if not any(task["provider_id"] in configured_sources for task in run.source_inputs["discovery_tasks"]) \
+                and not lists_runnable:
             _fail_product_search(session, run.id)
             return
         refresh = business_index_refresh_service(session=session, services=services)
-        listed = (run.source_inputs.get("search_spec") or {}).get("sources") or []
         if refresh.public_lists is None and any(source.get("enabled") for source in listed):
             refresh.public_lists = PublicListReader(
                 extractor_from_ai(get_ai_control(services), workspace_id=run.product.workspace_id,

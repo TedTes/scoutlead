@@ -89,9 +89,10 @@ class MapListings:
 def _run_search(monkeypatch, session, product, adapter, providers, *, limit, signals=(), fact_collector=None,
                 spec_extra=None, public_lists=None, request_id=None):
     view = read_spec(session, product, providers)
-    spec = SearchSpec(country_code="CA", places=[resolve_place("Toronto", "CA")], limit=limit, audiences=[
-        SpecAudience(id="dentists", label="Dentists", keywords="dentists")], signals=list(signals),
-        **(spec_extra or {}))
+    extra = dict(spec_extra or {})
+    audiences = extra.pop("audiences", [SpecAudience(id="dentists", label="Dentists", keywords="dentists")])
+    spec = SearchSpec(country_code="CA", places=[resolve_place("Toronto", "CA")], limit=limit,
+                      audiences=audiences, signals=list(signals), **extra)
     saved = save_spec(session, product, SearchSpecSave(base_version=view.version, spec=spec), providers)
     request_id = request_id or f"run-{product.id}"
     start_spec_search(session, product, SearchSpecRun(base_version=saved.version, request_id=request_id), providers)
@@ -418,3 +419,60 @@ def test_a_public_list_adds_evidence_only_for_firm_matches_and_is_reused(monkeyp
         _run_search(monkeypatch, session, other, ClinicWebsites(), providers, limit=10,
                     spec_extra={"sources": [source]}, public_lists=reader)
         assert reader.calls == 1
+
+
+class ListedBusinessLookups(MapListings):
+    """Answers a name search with that business; the dentist search finds no one on the list."""
+
+    def __init__(self, known):
+        super().__init__()
+        self.known = known
+
+    def run(self, source, context):
+        self.calls.append(source)
+        query = (source.input.get("search_queries") or [source.input.get("query", "")])[0]
+        name = next((name for name in self.known if query.startswith(name)), None)
+        if name is None:
+            return ToolResult(provider=source.provider_id, slot=ToolSlot.DISCOVERY, confidence=90, data=[])
+        phone, url = self.known[name]
+        return ToolResult(provider=source.provider_id, slot=ToolSlot.DISCOVERY, confidence=90, data=[{
+            "title": name, "url": url, "snippet": None, "geography": "Toronto, ON", "contact_email": None,
+            "source": source.provider_id,
+            "raw": {"id": f"place-{phone}", "types": ["general_contractor"], "businessStatus": "OPERATIONAL",
+                    "nationalPhoneNumber": phone, "websiteUri": url, "googleMapsUri": f"https://maps.example/{phone}"},
+        }])
+
+
+def test_a_public_list_finds_leads_of_its_own_and_caps_its_name_searches(monkeypatch):
+    from business_index.public_lists import ListRow
+    from leads.schemas import LeadRead
+    from search_specs.schemas import SpecPublicSource
+
+    engine = create_engine("sqlite:///:memory:")
+    create_database(engine)
+    providers = _facts_registry(monkeypatch)
+    source = SpecPublicSource(id="awards", name="City contract awards", url="https://awards.example/list",
+                              enabled=True)
+    rows = [ListRow(name=f"Listed Firm {index}", quote=f"Awarded contract {index}", source_id="awards",
+                    source_name="City contract awards", source_url="https://awards.example/list")
+            for index in range(10)]
+    rows[0] = ListRow(name="Queen West Cleaning", quote="Awarded office cleaning, City Hall annex",
+                      source_id="awards", source_name="City contract awards",
+                      source_url="https://awards.example/list")
+    adapter = ListedBusinessLookups({"Queen West Cleaning": ("4165550190", "https://queenwestclean.example")})
+    adapter.provider_registry = providers  # As the real adapter registry carries it.
+    with Session(engine, expire_on_commit=False) as session:
+        product = ProductService(session, workspace_id="workspace:list-leads").create(
+            BasicProductCreate(product_name="Bid writing help"))
+        # No business types at all: the list alone defines who to find.
+        run = _run_search(monkeypatch, session, product, adapter, providers, limit=2,
+                          spec_extra={"sources": [source], "audiences": []}, public_lists=FakeListReader(rows))
+
+        leads = {lead.company_name: LeadRead.model_validate(lead).evidence
+                 for lead in session.scalars(select(LeadModel).where(LeadModel.campaign_id == run.id))}
+        assert list(leads) == ["Queen West Cleaning"]
+        assert leads["Queen West Cleaning"].why == "Listed in City contract awards"
+        assert leads["Queen West Cleaning"].label != "category"
+        # Two name searches per lead asked for, however long the list.
+        assert len(adapter.calls) == 4
+        assert run.name == "City contract awards · Toronto"

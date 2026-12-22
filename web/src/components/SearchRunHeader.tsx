@@ -12,6 +12,12 @@ const RUN_STATE: Record<string, { label: string; tone: string }> = {
 
 type RunProgress = { stage?: string; found?: number; checked?: number; matched?: number };
 
+/** A run shows the name of the search it belongs to; re-runs share it. */
+export function searchTitle(run: DiscoveryRun) {
+  const name = run.source_inputs?.search_name;
+  return (typeof name === "string" && name) || run.name || "Search";
+}
+
 export function specRunState(run: DiscoveryRun) {
   const progress = (run.source_inputs?.buyer_progress ?? {}) as RunProgress;
   const matched = Number(progress.matched ?? 0);
@@ -89,7 +95,7 @@ export function SearchRunHeader({
   return <header className="search-run-header" aria-live="polite">
     <div className="search-run-title">
       <div>
-        <h1 title={run.name || "Search"}>{run.name || "Search"}</h1>
+        <h1 title={searchTitle(run)}>{searchTitle(run)}</h1>
         <p>
           <span className={`search-run-status is-${tone}`}>
             {running ? <LoaderCircle size={13} className="sl-spin-icon" aria-hidden="true" />

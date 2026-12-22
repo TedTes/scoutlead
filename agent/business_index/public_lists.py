@@ -28,6 +28,7 @@ from shared.public_content import fetch_public_content
 
 FACT_PREFIX = "public_list."
 MAX_SOURCES_PER_RUN = 4
+LOOKUPS_PER_LEAD = 2  # Name searches per lead asked for, so a long list can't run up the cost.
 MAX_PAGE_BYTES = 2_000_000
 MAX_TEXT_CHARS = 40_000
 MAX_ROWS_PER_SOURCE = 40
@@ -238,8 +239,16 @@ def _address_agrees(row_address: str | None, business_address: str | None) -> bo
     )
 
 
-def match_row(row: ListRow, business: Any) -> str | None:
-    """'strong' for website, phone, or name plus address; 'uncertain' for a name alone."""
+def list_row_key(row: ListRow) -> str:
+    """Identifies a list row across a run: which list, and the name as listed."""
+    return f"{row.source_id}:{_name_key(row.name)}"
+
+
+def match_row(row: ListRow, business: Any, *, looked_up: bool = False) -> str | None:
+    """'strong' for website, phone, or name plus address; 'uncertain' for a name alone.
+
+    looked_up: the business was found by searching for this row's name and place, so the same name is enough.
+    """
     row_domain, business_domain = _domain(row.website), (business.domain or _domain(business.website_url))
     if row_domain and business_domain and row_domain == business_domain:
         return "strong"
@@ -247,7 +256,7 @@ def match_row(row: ListRow, business: Any) -> str | None:
     if row_phone and business_phone and row_phone == business_phone:
         return "strong"
     if _name_key(row.name) and _name_key(row.name) == _name_key(business.display_name):
-        return "strong" if _address_agrees(row.address, business.address) else "uncertain"
+        return "strong" if looked_up or _address_agrees(row.address, business.address) else "uncertain"
     return None
 
 

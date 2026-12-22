@@ -1858,7 +1858,10 @@ export type BillingStatus = {
 // Find leads: a product's search, owned by code (see agent/search_specs).
 export type SpecChannel = "local" | "web" | "other";
 export type SpecSignalMode = "required" | "preferred" | "excluded";
-export type SpecAudience = { id: string; label: string; keywords: string; channel: SpecChannel; selected: boolean };
+export type SpecAudience = {
+  id: string; label: string; keywords: string; channel: SpecChannel; selected: boolean;
+  why?: string; strength?: number | null;
+};
 export type SpecPlace = { kind: "city" | "region"; id: string; label: string };
 export type SpecSignal = {
   id: string;
@@ -1878,6 +1881,7 @@ export type SpecPublicSource = {
   shows: string;
   filter: string;
   enabled: boolean;
+  strength?: number | null;
 };
 export type SearchSpec = {
   audiences: SpecAudience[];
@@ -1903,7 +1907,7 @@ export type SpecCheck = {
 };
 export type BuyerSuggestions = {
   summary: string;
-  buyer_types: { label: string; keywords: string; channel: SpecChannel; why: string; reach: "good" | "weak" | "none"; sources: string[] }[];
+  buyer_types: { label: string; keywords: string; channel: SpecChannel; why: string; reach: "good" | "weak" | "none"; sources: string[]; strength?: number | null }[];
   signals: SpecSignal[];
   missing_sources: { label: string; why: string }[];
   country_code: "CA" | "US" | null;

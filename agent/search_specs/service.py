@@ -22,11 +22,13 @@ from products.discovery_policy import validate_google_places_query
 from products.schemas import ProductRead
 from business_index.public_lists import source_criteria
 from search_specs.check import COUNTRY_NAMES, check_spec, place_query_label, signal_predicate
+from search_specs.naming import distinguishing_filter, search_key, search_name
 from search_specs.schemas import (
-    BuyerSuggestions, PlannedSearch, SearchSpec, SearchSpecRead, SearchSpecRun, SearchSpecSave, SpecAudience,
+    BuyerSuggestions, BuyerType, PlannedSearch, SearchSpec, SearchSpecRead, SearchSpecRun, SearchSpecSave, SearchUpdate,
+    SpecAudience,
     SpecRunRead,
 )
-from shared.errors import ConflictError, ValidationError
+from shared.errors import ConflictError, NotFoundError, ValidationError
 from source_providers.catalog import CONFIGURED_SEARCH_PROVIDER_ID, GOOGLE_PLACES_PROVIDER_ID, OPENSTREETMAP_PROVIDER_ID
 from source_providers.registry import SourceProviderRegistry
 from source_requests.compiler import SourceRequestCompiler
@@ -205,23 +207,78 @@ def request_refine(
     return read_spec(session, product, registry, start_suggestions=False)
 
 
-def seed_from_suggestions(spec: SearchSpec, suggestions: BuyerSuggestions) -> SearchSpec:
-    """First draft: the suggested audiences, with the most findable one selected."""
-    buyers = suggestions.buyer_types[:5]
-    best = next((buyer for reach in ("good", "weak") for buyer in buyers if buyer.reach == reach), None)
-    audiences = [SpecAudience(
+# Lists the AI rates at least this strong start switched on, at most this many.
+AUTO_LIST_STRENGTH = 4
+AUTO_LISTS = 2
+
+
+def _strength(item) -> int:
+    return item.strength or 3
+
+
+def _audience_from(buyer: BuyerType, *, selected: bool) -> SpecAudience:
+    return SpecAudience(
         id=stable_id(buyer.label), label=buyer.label, keywords=buyer.keywords, channel=buyer.channel,
-        selected=buyer is best,
-    ) for buyer in buyers]
+        selected=selected, why=buyer.why, strength=buyer.strength, short=buyer.short,
+    )
+
+
+def seed_from_suggestions(spec: SearchSpec, suggestions: BuyerSuggestions) -> SearchSpec:
+    """First draft, most reliable first: the strongest findable buyer type and the strongest lists switched on."""
+    buyers = sorted(suggestions.buyer_types, key=lambda buyer: (buyer.reach == "none", -_strength(buyer)))[:5]
+    findable = [buyer for buyer in buyers if buyer.reach != "none"]
+    best = min(findable, key=lambda buyer: (buyer.reach != "good", -_strength(buyer)), default=None)
+    audiences = [_audience_from(buyer, selected=buyer is best) for buyer in buyers]
     signals = [signal.model_copy(update={"mode": "preferred"}) for signal in suggestions.signals]
     second = suggestions.evidence_second if suggestions.evidence_second != suggestions.evidence_main else None
+    lists = sorted(suggestions.public_sources, key=lambda source: -_strength(source))
+    sources = spec.sources or [
+        source.model_copy(update={"enabled": index < AUTO_LISTS and _strength(source) >= AUTO_LIST_STRENGTH})
+        for index, source in enumerate(lists)
+    ]
     return spec.model_copy(update={
         "audiences": audiences, "signals": signals,
         "country_code": spec.country_code or suggestions.country_code,
         "evidence_main": spec.evidence_main or suggestions.evidence_main,
         "evidence_second": spec.evidence_second or second,
-        # Suggested lists start switched off: the user decides which ones a run reads.
-        "sources": spec.sources or [source.model_copy(update={"enabled": False}) for source in suggestions.public_sources],
+        "sources": sources,
+    })
+
+
+def merge_suggestions(spec: SearchSpec, suggestions: BuyerSuggestions) -> SearchSpec:
+    """Suggest again on a search the user already shaped: keep their items, add new ones switched off.
+
+    Items already in the search take the new rating and reason; nothing the user switched on or off changes.
+    """
+    by_label = {buyer.label.casefold(): buyer for buyer in suggestions.buyer_types}
+    audiences = [
+        audience.model_copy(update={"strength": buyer.strength, "why": audience.why or buyer.why,
+                                    "short": audience.short or buyer.short})
+        if (buyer := by_label.get(audience.label.casefold())) else audience
+        for audience in spec.audiences
+    ]
+    known = {audience.label.casefold() for audience in audiences}
+    for buyer in sorted(suggestions.buyer_types, key=lambda item: -_strength(item)):
+        if len(audiences) >= 8:
+            break
+        if buyer.label.casefold() not in known:
+            audiences.append(_audience_from(buyer, selected=False))
+            known.add(buyer.label.casefold())
+    by_url = {source.url: source for source in suggestions.public_sources}
+    sources = [
+        source.model_copy(update={"strength": found.strength}) if (found := by_url.get(source.url)) else source
+        for source in spec.sources
+    ]
+    urls = {source.url for source in sources}
+    for source in sorted(suggestions.public_sources, key=lambda item: -_strength(item)):
+        if len(sources) >= 6:
+            break
+        if source.url not in urls:
+            sources.append(source.model_copy(update={"enabled": False}))
+            urls.add(source.url)
+    return spec.model_copy(update={
+        "audiences": audiences, "sources": sources,
+        "evidence_main": spec.evidence_main or suggestions.evidence_main,
     })
 
 
@@ -256,69 +313,59 @@ def list_runs(session: Session, product: ProductModel, limit: int = 30) -> list[
     return rows
 
 
-FOLDER_NAME_LIMIT = 100
+def run_search_name(name: str | None, inputs: dict | None) -> str:
+    """The search a run belongs to is named once; runs themselves keep unique names."""
+    return str((inputs or {}).get("search_name") or name or "Search")
 
 
-def run_group(inputs: dict) -> str:
-    """Runs that searched the same audiences are related: they share a folder."""
-    audiences = (inputs.get("search_spec") or {}).get("audiences") or []
-    return " + ".join(
-        str(audience["label"]) for audience in audiences
-        if audience.get("selected", True) and audience.get("label")
-    )
+def _search_name(session: Session, product: ProductModel, spec: dict, places: list[str], key: str) -> str:
+    """A re-run keeps its search's name, including one the user gave it; a new search gets a short name,
+    told apart from another search's name by a filter, or a number."""
+    runs = session.execute(select(CampaignModel.name, CampaignModel.source_inputs).where(
+        CampaignModel.product_id == product.id, CampaignModel.source_inputs[RUN_MARKER].as_string().is_not(None),
+    ).order_by(CampaignModel.created_at.desc())).all()
+    others = set()
+    for name, inputs in runs:
+        if (inputs or {}).get("search_key") == key:
+            return run_search_name(name, inputs)
+        others.add(run_search_name(name, inputs).casefold())
+    name = search_name(spec, places)
+    if name.casefold() in others and (extra := distinguishing_filter(spec)):
+        name = f"{name} · {extra}"[:230]
+    base, number = name, 2
+    while name.casefold() in others:
+        name, number = f"{base} ({number})", number + 1
+    return name
 
 
-def _folder_name(group: str) -> str:
-    if len(group) <= FOLDER_NAME_LIMIT:
-        return group
-    return group[:FOLDER_NAME_LIMIT - 1].rsplit(" ", 1)[0].rstrip(" +") + "…"
+def update_search(session: Session, product: ProductModel, key: str, update: SearchUpdate) -> int:
+    """Rename a search or file it in one of the user's folders: every run of it changes together."""
+    folder_id = None
+    if "folder_id" in update.model_fields_set and update.folder_id:
+        from territories.folders import AudienceFolderService
 
-
-def file_run_in_folder(session: Session, run: CampaignModel) -> None:
-    """Put a finished run that found leads in its audiences' folder, like trade folders.
-
-    The folder a related run already uses wins, so a renamed folder keeps collecting
-    its runs; then a folder of the same name; else a new folder. Does not commit.
-    """
-    inputs = run.source_inputs or {}
-    matched = int((inputs.get("buyer_progress") or {}).get("matched") or 0)
-    if inputs.get(RUN_MARKER) is None or inputs.get("folder_id") or not matched:
-        return
-    group = run_group(inputs) or run.name
-    key = group.casefold()
-    product = session.get(ProductModel, run.product_id)
-    if product is None:
-        return
-    folder = None
-    related = session.scalars(select(CampaignModel).where(
-        CampaignModel.product_id == product.id, CampaignModel.id != run.id,
-        CampaignModel.source_inputs["folder_group"].as_string() == key,
-    ).order_by(CampaignModel.created_at.desc()))
-    for earlier in related:
-        folder_id = (earlier.source_inputs or {}).get("folder_id")
-        folder = session.get(AudienceFolderModel, folder_id) if folder_id else None
-        if folder is not None:
-            break
-    name = _folder_name(group)
-    if folder is None:
-        folder = session.scalar(select(AudienceFolderModel).where(
-            AudienceFolderModel.workspace_id == product.workspace_id,
-            AudienceFolderModel.product_id == product.id,
-            func.lower(AudienceFolderModel.name) == name.lower(),
-        ))
-    if folder is None:
-        from shared.utils import new_id
-        max_order = session.scalar(select(func.max(AudienceFolderModel.sort_order)).where(
-            AudienceFolderModel.workspace_id == product.workspace_id,
-            AudienceFolderModel.product_id == product.id,
-        ))
-        folder = AudienceFolderModel(
-            id=new_id("audience_folder"), workspace_id=product.workspace_id, product_id=product.id,
-            name=name, sort_order=int(max_order or 0) + 1,
-        )
-        session.add(folder)
-        session.flush()
-    run.source_inputs = {**inputs, "folder_id": folder.id, "folder_group": key}
+        folder = AudienceFolderService(session, workspace_id=product.workspace_id).get(update.folder_id)
+        if folder.product_id not in {None, product.id}:
+            raise ValidationError("That folder belongs to another product.")
+        folder_id = folder.id
+    runs = [run for run in session.scalars(select(CampaignModel).where(
+        CampaignModel.product_id == product.id, CampaignModel.source_inputs[RUN_MARKER].as_string().is_not(None),
+    )) if ((run.source_inputs or {}).get("search_key") or search_key(run.source_inputs or {})) == key]
+    if not runs:
+        raise NotFoundError("Search not found.")
+    for run in runs:
+        inputs = {**(run.source_inputs or {}), "search_key": key}
+        if update.name is not None:
+            inputs["search_name"] = update.name.strip()
+        if "folder_id" in update.model_fields_set:
+            inputs.pop("folder_group", None)
+            if folder_id:
+                inputs["folder_id"] = folder_id
+            else:
+                inputs.pop("folder_id", None)
+        run.source_inputs = inputs
+    session.commit()
+    return len(runs)
 
 
 def restore_run_settings(
@@ -427,7 +474,8 @@ def start_spec_search(
     tasks: list[SourceTask] = []
     for planned in check.searches:
         tasks.extend(_compile_search(product, planned, audiences[planned.audience_id], spec, registry))
-    if not tasks:
+    lists = [source for source in spec.sources if source.enabled]
+    if not tasks and not lists:
         raise ValidationError("The connected sources couldn’t prepare this search.")
 
     all_of, none_of, criteria = [], [], []
@@ -435,7 +483,9 @@ def start_spec_search(
         if not signal.enabled:
             continue
         predicate = signal_predicate(signal, registry)
-        enforced = predicate is not None and signal.mode in {"required", "excluded"}
+        if predicate is None:
+            continue  # A "nice to have" no source can check; must-haves like it block the run in check_spec.
+        enforced = signal.mode in {"required", "excluded"}
         if enforced:
             (none_of if signal.mode == "excluded" else all_of).append(predicate)
         criteria.append({
@@ -450,11 +500,13 @@ def start_spec_search(
     country = spec.country_code or ""
     places = [label for place in spec.places if (label := place_query_label(place, country))]
     market_label = " · ".join(places) or COUNTRY_NAMES.get(country, "")
-    category_label = " · ".join(audience.label for audience in selected)
+    category_label = " · ".join(audience.label for audience in selected) or " · ".join(
+        f"Listed in {source.name}" for source in lists)
     intent = SourceRequestIntent(
         business_category=category_label[:120], location=market_label, country=country,
         included_subcategories=[audience.label for audience in selected],
-        search_query=check.searches[0].query, rationale=category_label or product.product_name,
+        search_query=check.searches[0].query if check.searches else category_label,
+        rationale=category_label or product.product_name,
     )
     segment = BusinessIndexRepository(session).resolve_or_create_segment(
         business_category=category_label[:120], market_label=market_label[:240],
@@ -463,9 +515,12 @@ def start_spec_search(
     )
     contract_key = search_contract_hash(intent, contract)
     marker = f"spec:{product.id}:{row.version}"
+    spec_data = spec.model_dump(mode="json")
+    key = search_key({"search_spec": spec_data, "search_places": places})
+    name = _search_name(session, product, spec_data, places, key)
     repository = CampaignRepository(session, workspace_id=product.workspace_id)
     run = repository.create(CampaignCreate(
-        product_id=product.id, name=category_label[:230] or product.product_name,
+        product_id=product.id, name=name,
         source_input=intent.search_query,
         source_inputs={
             RUN_MARKER: row.version, "spec_request_id": request.request_id,
@@ -474,8 +529,9 @@ def start_spec_search(
             "buyer_search_prompt": category_label,
             "buyer_progress": {"stage": "queued", "found": 0, "checked": 0, "matched": 0},
             "search_intent": intent.model_dump(mode="json"),
-            "search_spec": spec.model_dump(mode="json"),
+            "search_spec": spec_data,
             "search_places": places,
+            "search_key": key, "search_name": name,
             "discovery_tasks": [task.model_dump(mode="json") for task in tasks],
             "search_contract_hash": contract_key,
             "business_index_segment_id": segment.id,

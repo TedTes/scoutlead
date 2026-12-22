@@ -1,18 +1,12 @@
-import { ArrowRight, ArrowUp, Check, ChevronDown, ChevronRight, ExternalLink, LoaderCircle, MapPin, Plus, RefreshCw, X } from "lucide-react";
+import { ArrowRight, ArrowUp, Check, ChevronDown, ExternalLink, LoaderCircle, MapPin, Plus, RefreshCw, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAppData } from "../state/app-data";
 import type {
-  LocationCity, LocationRegion, SearchSpec, SearchSpecView, SpecAudience,
-  SpecChannel, SpecIssue, SpecPlace, SpecSignal, SpecSignalMode,
+  BuyerSuggestions, LocationCity, LocationRegion, SearchSpec, SearchSpecView, SpecAudience,
+  SpecIssue, SpecPlace, SpecPublicSource, SpecSignal, SpecSignalMode,
 } from "../types/domain";
 
 const COUNTRIES = [{ code: "CA", name: "Canada" }, { code: "US", name: "United States" }] as const;
-const CHANNEL_LABEL: Record<SpecChannel, string> = {
-  local: "Local listings",
-  web: "Web search",
-  other: "Needs another source",
-};
-const REACH_LABEL = { good: "Findable", weak: "Partly findable", none: "No connected source" } as const;
 const MAX_PLACES = 5;
 // Matches the server cap on leads per run (MAX_LEADS_PER_RUN).
 const MAX_LEADS = 40;
@@ -49,7 +43,7 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
   const [saving, setSaving] = useState(false);
   const [running, setRunning] = useState(false);
   const [refineText, setRefineText] = useState("");
-  const [newAudience, setNewAudience] = useState<{ label: string; keywords: string; channel: SpecChannel }>();
+  const [newAudience, setNewAudience] = useState<{ label: string; keywords: string }>();
   const [placeQuery, setPlaceQuery] = useState("");
   const [cities, setCities] = useState<LocationCity[]>([]);
   const [regions, setRegions] = useState<LocationRegion[]>([]);
@@ -173,25 +167,34 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
   const busy = saving || view.refine_pending;
   const searching = latestRun?.status === "running";
   const verifiable = new Map(check.signals.map(({ id, verifiable: value }) => [id, value]));
-  const checked = spec.signals.filter(({ id }) => verifiable.get(id));
-  const notes = spec.signals.filter(({ id }) => !verifiable.get(id));
+  // Checkable filters, plus any must-have or exclude that can't be checked: it blocks the run until turned off.
+  const checked = spec.signals.filter(({ id, enabled, mode }) => verifiable.get(id) || (enabled && mode !== "preferred"));
   const updateSignal = (id: string, change: Partial<SpecSignal>) => update({
     signals: spec.signals.map((item) => item.id === id ? { ...item, ...change } : item),
   });
   const paused = new Set(view.paused_sources ?? []);
   const activeSearches = check.searches.filter(({ source_id }) => !paused.has(source_id));
   const sourceLabels = [...new Set(activeSearches.map(({ source_label }) => source_label))];
-  const canRun = check.runnable && activeSearches.length > 0;
-  const inSearch = new Set(spec.audiences.map(({ label }) => label.toLowerCase()));
-  const openSuggestions = suggestions?.buyer_types.filter(({ label }) => !inSearch.has(label.toLowerCase())) ?? [];
+  const listsOn = (spec.sources ?? []).filter(({ enabled }) => enabled).length;
+  const canRun = check.runnable && (activeSearches.length > 0 || listsOn > 0);
+  const criteria = rankedCriteria(spec, suggestions);
+  const onCount = criteria.filter((criterion) => criterion.kind === "list" ? criterion.item.enabled : criterion.item.selected).length;
+  // A suggestion not yet in the search joins it when switched on.
+  const setList = (source: SpecPublicSource, inSpec: boolean, enabled: boolean) => update({
+    sources: inSpec
+      ? (spec.sources ?? []).map((item) => item.id === source.id ? { ...item, enabled } : item)
+      : [...(spec.sources ?? []), { ...source, enabled }].slice(0, 6),
+  });
+  const setType = (audience: SpecAudience, inSpec: boolean, selected: boolean) => inSpec
+    ? updateAudience(audience.id, { selected })
+    : update({ audiences: [...spec.audiences, { ...audience, selected }] });
   const selectedAudiences = spec.audiences.filter(({ selected }) => selected);
   const longLists = selectedAudiences.filter(({ keywords }) => longKeywordList(keywords));
-  const whoDone = selectedAudiences.length > 0 && !check.issues.some(({ field }) => field === "audiences");
+  const whoDone = onCount > 0 && !check.issues.some(({ field }) => field === "audiences");
   const whereDone = Boolean(spec.country_code && spec.places.length)
     && !check.issues.some(({ field }) => field === "country" || field === "places");
-  const blocker = check.issues.find(({ field }) => field !== "signals")?.message
+  const blocker = check.issues[0]?.message
     ?? (check.runnable ? "No connected source can run this search right now." : "");
-  const enabledNotes = notes.filter(({ enabled }) => enabled).length;
   const typing = Boolean(refineText.trim());
   const setLimit = (value: number) => {
     const next = Math.max(1, Math.min(MAX_LEADS, Math.round(value) || 25));
@@ -210,40 +213,66 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
         <header className="find-leads-section-head">
           <span className="find-leads-legend">
             <StepMark done={whoDone} step={1} />
-            <h2>Who</h2>
+            <h2>Who to find</h2>
           </span>
-          <span>{spec.audiences.length ? `${selectedAudiences.length} of ${spec.audiences.length} in this search` : "Add the businesses that buy"}</span>
+          <span>{onCount ? `${onCount} on` : "Switch on what to search"}</span>
         </header>
+        {suggestions?.summary ? <p className="find-leads-summary">{suggestions.summary}</p> : null}
+        <p className="find-leads-muted">Suggested for this product, most reliable first. Change any of it.</p>
         <IssueList issues={issuesFor(check.issues, "audiences")} />
-        <ul className="find-leads-audiences">
-          {spec.audiences.map((audience) => <li key={audience.id} className={audience.selected ? "" : "is-off"}>
-            <label className="find-leads-switch" title={audience.selected ? "In this search" : "Left out of this search"}>
-              <input type="checkbox" checked={audience.selected} disabled={busy}
-                aria-label={`Include ${audience.label}`}
-                onChange={(event) => updateAudience(audience.id, { selected: event.target.checked })} />
-              <span aria-hidden="true" />
-            </label>
-            <strong title={audience.label}>{audience.label}</strong>
-            <input aria-label={`Search words for ${audience.label}`} defaultValue={audience.keywords} disabled={busy}
-              className={audience.selected && longKeywordList(audience.keywords) ? "is-warning" : ""}
-              key={`${audience.id}:${view.version}`} placeholder="Search terms, separated by commas"
-              title={audience.keywords || "Each comma-separated term runs as its own search"}
-              onBlur={(event) => event.target.value.trim() !== audience.keywords
-                && updateAudience(audience.id, { keywords: event.target.value.trim() })} />
-            <select aria-label={`How to find ${audience.label}`} value={audience.channel} disabled={busy}
-              onChange={(event) => updateAudience(audience.id, { channel: event.target.value as SpecChannel })}>
-              {(Object.keys(CHANNEL_LABEL) as SpecChannel[]).map((channel) =>
-                <option key={channel} value={channel}>{CHANNEL_LABEL[channel]}</option>)}
-            </select>
-            <button type="button" className="find-leads-icon" aria-label={`Remove ${audience.label}`} disabled={busy}
-              onClick={() => update({ audiences: spec.audiences.filter(({ id }) => id !== audience.id) })}>
-              <X size={14} />
-            </button>
-            {audience.selected ? <IssueList issues={issuesFor(check.issues, "audiences", audience.id)} /> : null}
-          </li>)}
+        <ul className="find-leads-criteria">
+          {criteria.map((criterion) => criterion.kind === "list"
+            ? <li key={`list:${criterion.item.id}`} className={criterion.item.enabled ? "" : "is-off"}>
+              <label className="find-leads-switch" title={criterion.item.enabled ? "In this search" : "Left out of this search"}>
+                <input type="checkbox" checked={criterion.item.enabled} disabled={busy}
+                  aria-label={`Search ${criterion.item.name}`}
+                  onChange={(event) => setList(criterion.item, criterion.inSpec, event.target.checked)} />
+                <span aria-hidden="true" />
+              </label>
+              <div className="find-leads-criterion">
+                <span className="find-leads-criterion-title">
+                  <strong title={criterion.item.name}>{criterion.item.name}</strong>
+                  <span className="find-leads-criterion-kind">Public list</span>
+                  <a href={criterion.item.url} target="_blank" rel="noreferrer noopener" className="find-leads-list-link">
+                    {hostOf(criterion.item.url)} <ExternalLink size={11} aria-hidden="true" />
+                  </a>
+                </span>
+                {criterion.item.shows ? <p>{criterion.item.shows}</p> : null}
+              </div>
+              {criterion.inSpec ? <button type="button" className="find-leads-icon" aria-label={`Remove ${criterion.item.name}`}
+                disabled={busy} onClick={() => update({ sources: (spec.sources ?? []).filter(({ id }) => id !== criterion.item.id) })}>
+                <X size={14} />
+              </button> : <span />}
+            </li>
+            : <li key={`type:${criterion.item.label}`} className={criterion.item.selected ? "" : "is-off"}>
+              <label className="find-leads-switch" title={criterion.item.selected ? "In this search" : "Left out of this search"}>
+                <input type="checkbox" checked={criterion.item.selected} disabled={busy || (!criterion.inSpec && spec.audiences.length >= 8)}
+                  aria-label={`Include ${criterion.item.label}`}
+                  onChange={(event) => setType(criterion.item, criterion.inSpec, event.target.checked)} />
+                <span aria-hidden="true" />
+              </label>
+              <div className="find-leads-criterion">
+                <span className="find-leads-criterion-title">
+                  <strong title={criterion.item.label}>{criterion.item.label}</strong>
+                  <span className="find-leads-criterion-kind">Business type</span>
+                </span>
+                {criterion.item.why ? <p>{criterion.item.why}</p> : null}
+                {criterion.inSpec ? <input aria-label={`Search words for ${criterion.item.label}`} defaultValue={criterion.item.keywords}
+                  disabled={busy} key={`${criterion.item.id}:${view.version}`} placeholder="Search terms, separated by commas"
+                  className={criterion.item.selected && longKeywordList(criterion.item.keywords) ? "is-warning" : ""}
+                  title={criterion.item.keywords || "Each comma-separated term runs as its own search"}
+                  onBlur={(event) => event.target.value.trim() !== criterion.item.keywords
+                    && updateAudience(criterion.item.id, { keywords: event.target.value.trim() })} /> : null}
+                {criterion.inSpec && criterion.item.selected ? <IssueList issues={issuesFor(check.issues, "audiences", criterion.item.id)} /> : null}
+              </div>
+              {criterion.inSpec ? <button type="button" className="find-leads-icon" aria-label={`Remove ${criterion.item.label}`}
+                disabled={busy} onClick={() => update({ audiences: spec.audiences.filter(({ id }) => id !== criterion.item.id) })}>
+                <X size={14} />
+              </button> : <span />}
+            </li>)}
         </ul>
         {longLists.length ? <p className="find-leads-hint">
-          {longLists.length === 1 ? `“${longLists[0].label}” uses` : `${longLists.length} audiences use`} one long
+          {longLists.length === 1 ? `“${longLists[0].label}” uses` : `${longLists.length} business types use`} one long
           list of words, which finds poor matches. Separate business types with commas, e.g. “plumber, electrician”.
         </p> : null}
         {newAudience ? <form className="find-leads-add" onSubmit={(event) => {
@@ -251,52 +280,23 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
           if (!newAudience.label.trim()) return;
           update({ audiences: [...spec.audiences, {
             id: slug(newAudience.label), label: newAudience.label.trim(), keywords: newAudience.keywords.trim(),
-            channel: newAudience.channel, selected: true,
+            channel: "local", selected: true,
           }] });
           setNewAudience(undefined);
         }}>
-          <input autoFocus aria-label="Audience name" placeholder="Audience, e.g. Property managers" value={newAudience.label}
+          <input autoFocus aria-label="Business type" placeholder="Business type, e.g. Property managers" value={newAudience.label}
             onChange={(event) => setNewAudience({ ...newAudience, label: event.target.value })} />
           <input aria-label="Search terms" placeholder="Search terms, e.g. property manager, condo management"
             value={newAudience.keywords} onChange={(event) => setNewAudience({ ...newAudience, keywords: event.target.value })} />
-          <select aria-label="How to find them" value={newAudience.channel}
-            onChange={(event) => setNewAudience({ ...newAudience, channel: event.target.value as SpecChannel })}>
-            {(Object.keys(CHANNEL_LABEL) as SpecChannel[]).map((channel) =>
-              <option key={channel} value={channel}>{CHANNEL_LABEL[channel]}</option>)}
-          </select>
           <button type="submit" className="secondary">Add</button>
           <button type="button" className="secondary" onClick={() => setNewAudience(undefined)}>Cancel</button>
         </form> : <div className="find-leads-who-actions">
           <button type="button" className="find-leads-link" disabled={busy || spec.audiences.length >= 8}
-            onClick={() => setNewAudience({ label: "", keywords: "", channel: "local" })}><Plus size={14} /> Add your own</button>
+            onClick={() => setNewAudience({ label: "", keywords: "" })}><Plus size={14} /> Add your own</button>
           <button type="button" className="find-leads-link" disabled={view.suggestions_status === "pending"}
             onClick={() => void territoryApi.refreshSearchSuggestions(productId).then(setView, () =>
               setError("Couldn’t refresh the suggestions."))}><RefreshCw size={13} /> Suggest again</button>
         </div>}
-        {openSuggestions.length ? <details className="find-leads-suggestions">
-          <summary><ChevronRight size={13} aria-hidden="true" />Suggested buyers <em>{openSuggestions.length}</em></summary>
-          <div className="find-leads-reveal">
-            {suggestions?.summary ? <p className="find-leads-summary">{suggestions.summary}</p> : null}
-            <ul className="find-leads-buyers">
-              {openSuggestions.map((buyer) => <li key={buyer.label}>
-                <div>
-                  <strong>{buyer.label}</strong>
-                  <span className={`find-leads-reach is-${buyer.reach}`}
-                    title={buyer.sources.length ? `Found through ${buyer.sources.join(", ")}` : "No connected source lists these"}>
-                    {REACH_LABEL[buyer.reach]}</span>
-                  {buyer.why ? <p title={buyer.why}>{buyer.why}</p> : null}
-                </div>
-                <button type="button" className="secondary find-leads-small"
-                  disabled={busy || spec.audiences.length >= 8} onClick={() => update({ audiences: [...spec.audiences, {
-                    id: slug(buyer.label), label: buyer.label, keywords: buyer.keywords, channel: buyer.channel, selected: true,
-                  }] })}><Plus size={14} /> Add</button>
-              </li>)}
-            </ul>
-            {suggestions?.missing_sources.length ? <p className="find-leads-muted">
-              {suggestions.missing_sources.length === 1 ? "1 more source" : `${suggestions.missing_sources.length} more sources`}
-              {" "}would find more buyers: {suggestions.missing_sources.map(({ label }) => label).join(", ")}</p> : null}
-          </div>
-        </details> : null}
       </div>
     </section>
 
@@ -374,71 +374,6 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
             <IssueList issues={issuesFor(check.issues, "signals", signal.id)} />
           </li>)}</ul>
           : <p className="find-leads-muted">No filters yet. Describe one below, e.g. “only businesses without a website”.</p>}
-        {notes.length ? <details className="find-leads-notes">
-          <summary><ChevronRight size={13} aria-hidden="true" />Notes for review <em>{enabledNotes}/{notes.length}</em></summary>
-          <div className="find-leads-reveal">
-            <p className="find-leads-muted">The connected sources can’t check these, so they don’t filter the search.
-              They’re kept as reminders when you review leads.</p>
-            <ul>{notes.map((signal) => <li key={signal.id} className={signal.enabled ? "" : "is-off"}>
-              <label className="find-leads-check" title={signal.evidence_needed}>
-                <input type="checkbox" checked={signal.enabled} disabled={busy}
-                  onChange={(event) => updateSignal(signal.id, { enabled: event.target.checked })} />
-                <span>{signal.label}</span>
-              </label>
-            </li>)}</ul>
-          </div>
-        </details> : null}
-      </div>
-    </section>
-
-    <section className="find-leads-card find-leads-section">
-      <div>
-        <header className="find-leads-section-head">
-          <span className="find-leads-legend">
-            <StepMark done={Boolean(spec.evidence_main) || (spec.sources ?? []).some(({ enabled }) => enabled)} optional step={4} />
-            <h2>Evidence</h2>
-          </span>
-          <span>Optional</span>
-        </header>
-        <div className="find-leads-evidence">
-          <label>
-            <span>Rank leads by</span>
-            <select aria-label="Main evidence type" value={spec.evidence_main ?? ""} disabled={busy}
-              onChange={(event) => {
-                const main = (event.target.value || null) as SearchSpec["evidence_main"];
-                update({ evidence_main: main, evidence_second: spec.evidence_second === main ? null : spec.evidence_second ?? null });
-              }}>
-              <option value="">Default order</option>
-              {EVIDENCE_CHOICES.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
-            </select>
-          </label>
-          <label>
-            <span>Then</span>
-            <select aria-label="Second evidence type" value={spec.evidence_second ?? ""} disabled={busy || !spec.evidence_main}
-              onChange={(event) => update({ evidence_second: (event.target.value || null) as SearchSpec["evidence_second"] })}>
-              <option value="">Default order</option>
-              {EVIDENCE_CHOICES.filter(({ value }) => value !== spec.evidence_main).map(({ value, label }) =>
-                <option key={value} value={value}>{label}</option>)}
-            </select>
-          </label>
-        </div>
-        {(spec.sources ?? []).length ? <>
-          <p className="find-leads-muted">Public lists where these buyers may appear, suggested by AI. Open the link
-            before switching one on. Each run reads the lists you switch on, and a listing counts as evidence only
-            when it matches a business by website, phone, or name and address.</p>
-          <ul className="find-leads-signals find-leads-lists">{(spec.sources ?? []).map((source) =>
-            <li key={source.id} className={source.enabled ? "" : "is-off"}>
-              <label className="find-leads-check" title={source.filter || source.shows}>
-                <input type="checkbox" checked={source.enabled} disabled={busy}
-                  onChange={(event) => update({ sources: (spec.sources ?? []).map((item) =>
-                    item.id === source.id ? { ...item, enabled: event.target.checked } : item) })} />
-                <span>{source.name}{source.shows ? <small> {source.shows}</small> : null}</span>
-              </label>
-              <a href={source.url} target="_blank" rel="noreferrer noopener" className="find-leads-list-link">
-                {hostOf(source.url)} <ExternalLink size={11} aria-hidden="true" />
-              </a>
-            </li>)}</ul>
-        </> : <p className="find-leads-muted">No public lists suggested for this product.</p>}
       </div>
     </section>
 
@@ -491,7 +426,10 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
       <p className="find-leads-status">
         {saving ? <span>Saving…</span> : null}
         {typing ? <span>Apply changes the setup above; you run it when it looks right.</span>
-          : canRun ? <span>{activeSearches.length} {activeSearches.length === 1 ? "search" : "searches"} via {sourceLabels.join(", ")}</span>
+          : canRun ? <span>{[
+            activeSearches.length ? `${activeSearches.length} ${activeSearches.length === 1 ? "search" : "searches"} via ${sourceLabels.join(", ")}` : "",
+            listsOn ? `${listsOn} public ${listsOn === 1 ? "list" : "lists"}` : "",
+          ].filter(Boolean).join(" + ")}</span>
           : blocker ? <span className="is-blocked">{blocker}</span> : null}
         {(view.source_notices ?? []).map((notice) => <span key={notice} className="is-notice">{notice}</span>)}
       </p>
@@ -505,11 +443,38 @@ function StepMark({ done, optional = false, step }: { done: boolean; optional?: 
   </span>;
 }
 
-const EVIDENCE_CHOICES: { value: NonNullable<SearchSpec["evidence_main"]>; label: string }[] = [
-  { value: "need", label: "Visible need" },
-  { value: "trigger", label: "Recent event" },
-  { value: "fit_fact", label: "Specific fit" },
-];
+type Criterion =
+  | { kind: "list"; item: SpecPublicSource; inSpec: boolean; index: number }
+  | { kind: "type"; item: SpecAudience; inSpec: boolean; index: number };
+
+/**
+ * Everything the search can look for, in one list: the search's own items, then suggestions not in it yet
+ * (switched off). Public lists name the businesses themselves, so they come before business types; within
+ * each kind, the AI's strength rating orders them. A business type no connected source can find goes last.
+ */
+function rankedCriteria(spec: SearchSpec, suggestions?: BuyerSuggestions | null): Criterion[] {
+  const strength = (value?: number | null) => value ?? 3;
+  const urls = new Set((spec.sources ?? []).map(({ url }) => url));
+  const labels = new Set(spec.audiences.map(({ label }) => label.toLowerCase()));
+  const lists: Criterion[] = [
+    ...(spec.sources ?? []).map((item) => ({ kind: "list" as const, item, inSpec: true })),
+    ...(suggestions?.public_sources ?? []).filter(({ url }) => !urls.has(url))
+      .map((item) => ({ kind: "list" as const, item: { ...item, enabled: false }, inSpec: false })),
+  ].map((criterion, index) => ({ ...criterion, index }));
+  const types: Criterion[] = [
+    ...spec.audiences.map((item) => ({ kind: "type" as const, item, inSpec: true })),
+    ...(suggestions?.buyer_types ?? []).filter(({ label }) => !labels.has(label.toLowerCase())).map((buyer) => ({
+      kind: "type" as const, inSpec: false,
+      item: { id: slug(buyer.label), label: buyer.label, keywords: buyer.keywords, channel: buyer.channel,
+        selected: false, why: buyer.why, strength: buyer.strength },
+    })),
+  ].map((criterion, index) => ({ ...criterion, index }));
+  const order = (a: Criterion, b: Criterion) => strength(b.item.strength) - strength(a.item.strength) || a.index - b.index;
+  const unfindable = (criterion: Criterion) => Number(criterion.kind === "type" && criterion.item.channel === "other");
+  lists.sort(order);
+  types.sort((a, b) => unfindable(a) - unfindable(b) || order(a, b));
+  return [...lists, ...types];
+}
 
 function hostOf(url: string) {
   try { return new URL(url).hostname.replace(/^www\./, ""); } catch { return url; }

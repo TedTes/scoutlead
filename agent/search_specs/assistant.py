@@ -22,7 +22,10 @@ from search_specs.schemas import (
     MAX_LEADS_PER_RUN,
     BuyerSuggestions, BuyerType, MissingSource, SearchSpec, SpecAudience, SpecPublicSource, SpecSignal,
 )
-from search_specs.service import REFINE_FAILED, SUGGESTIONS_FAILED, clean_keywords, inputs_fingerprint, product_inputs, seed_from_suggestions, stable_id
+from search_specs.service import (
+    REFINE_FAILED, SUGGESTIONS_FAILED, clean_keywords, inputs_fingerprint, merge_suggestions, product_inputs,
+    seed_from_suggestions, stable_id,
+)
 from source_providers.registry import SourceProviderRegistry
 
 
@@ -31,6 +34,8 @@ class AIBuyerType(BaseModel):
     keywords: str = Field(min_length=2, max_length=180)
     channel: Literal["local", "web", "other"]
     why: str = Field(default="", max_length=240)
+    strength: int = Field(default=3, ge=1, le=5)
+    short: str = Field(default="", max_length=40)
 
 
 class AISignal(BaseModel):
@@ -51,6 +56,8 @@ class AIPublicSource(BaseModel):
     url: str = Field(min_length=8, max_length=1000)
     shows: str = Field(default="", max_length=240)
     filter: str = Field(default="", max_length=240)
+    strength: int = Field(default=3, ge=1, le=5)
+    short: str = Field(default="", max_length=40)
 
 
 class AISuggestions(BaseModel):
@@ -108,7 +115,13 @@ SUGGEST_SYSTEM = (
     "registries, licence lists, contract award or tender notices, association directories, open-data datasets. "
     "For each give its name, a URL that lists or searches them (a page, a search URL with query parameters, or "
     "an open-data API URL; only a URL you are confident exists, never one that needs a login or a form "
-    "submission), what it shows, and how to narrow it to this search. Leave public_sources empty rather than guess."
+    "submission), what it shows, and how to narrow it to this search. Leave public_sources empty rather than guess. "
+    "Rate every buyer type and public source with strength 1 to 5: how directly being that kind of business, or "
+    "being on that list, shows it would buy this product. 5 means nearly every one is a buyer (for example a "
+    "list of companies that just won the kind of contract the product helps with); 1 means only a few are. "
+    "Give each buyer type and public source a short name of one to three words, as a person would say it "
+    "(for example 'Snow removal' or 'Contract awards'). "
+    "Suggest only signals ScoutLead can check with the facts catalog; leave out ones it cannot check."
 )
 
 
@@ -148,8 +161,11 @@ def validate_suggestions(raw: AISuggestions, registry: SourceProviderRegistry) -
         reach = "none" if not sources else "good" if item.channel == "local" else "weak"
         buyer_types.append(BuyerType(
             label=item.label, keywords=keywords, channel=item.channel, why=item.why, reach=reach, sources=sources,
+            strength=item.strength, short=item.short,
         ))
-    signals = list({signal.id: signal for signal in (_signal_from_ai(item, registry) for item in raw.signals)}.values())
+    # Only signals a connected fact can check: the rest couldn't filter a search.
+    signals = list({signal.id: signal for signal in (_signal_from_ai(item, registry) for item in raw.signals)
+                    if signal.attribute_key}.values())
     missing = [MissingSource(label=item.label, why=item.why) for item in raw.missing_sources]
     if buyer_types and all(buyer.reach == "none" for buyer in buyer_types) and not missing:
         missing = [MissingSource(label="A source that lists these companies",
@@ -161,6 +177,7 @@ def validate_suggestions(raw: AISuggestions, registry: SourceProviderRegistry) -
             continue
         sources.append(SpecPublicSource(
             id=stable_id(item.name + url), name=item.name, url=url, shows=item.shows, filter=item.filter,
+            strength=item.strength, short=item.short,
         ))
     return BuyerSuggestions(
         summary=raw.summary, buyer_types=buyer_types, signals=signals, missing_sources=missing,
@@ -203,7 +220,7 @@ def generate_suggestions(session: Session, ai: AIControl, job, registry: SourceP
         row.version = 1
     else:
         spec = SearchSpec.model_validate(row.spec)
-        refreshed = refresh_audience_keywords(spec, suggestions)
+        refreshed = merge_suggestions(refresh_audience_keywords(spec, suggestions), suggestions)
         if refreshed != spec:
             row.spec = refreshed.model_dump(mode="json")
             row.version += 1
@@ -251,7 +268,8 @@ def apply_refine(spec: SearchSpec, edit: AIRefine, registry: SourceProviderRegis
         if len(keywords) < 3 or any(audience.label.casefold() == item.label.casefold() for audience in audiences):
             continue
         audiences.append(SpecAudience(id=stable_id(item.label), label=item.label, keywords=keywords,
-                                      channel=item.channel, selected=True))
+                                      channel=item.channel, selected=True, why=item.why, strength=item.strength,
+                                      short=item.short))
     if edit.selected_audiences is not None:
         chosen = {label.casefold() for label in edit.selected_audiences}
         audiences = [audience.model_copy(update={"selected": audience.label.casefold() in chosen}) for audience in audiences]
@@ -276,7 +294,9 @@ def apply_refine(spec: SearchSpec, edit: AIRefine, registry: SourceProviderRegis
         signals = [signal for signal in signals if signal.label.casefold() not in removed]
     for item in edit.add_signals:
         signal = _signal_from_ai(item, registry)
-        if all(existing.id != signal.id for existing in signals):
+        if not signal.attribute_key:
+            notes.append(f"ScoutLead can't check “{signal.label}” with the connected sources, so I didn't add it.")
+        elif all(existing.id != signal.id for existing in signals):
             signals.append(signal)
     if edit.required_signals:
         required = {label.casefold() for label in edit.required_signals}

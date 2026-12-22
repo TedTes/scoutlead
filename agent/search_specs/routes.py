@@ -6,10 +6,10 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.dependencies import AppServices, CurrentAuth, DbSession, get_services
 from app.service_factory import source_provider_registry
 from products.service import ProductService
-from search_specs.schemas import SearchSpecRead, SearchSpecRefine, SearchSpecRestore, SearchSpecRun, SearchSpecSave
+from search_specs.schemas import SearchSpecRead, SearchSpecRefine, SearchSpecRestore, SearchSpecRun, SearchSpecSave, SearchUpdate
 from source_providers.catalog import GOOGLE_PLACES_PROVIDER_ID
 from search_specs.service import (
-    read_spec, request_refine, request_suggestions, restore_run_settings, save_spec, start_spec_search,
+    read_spec, request_refine, request_suggestions, restore_run_settings, save_spec, start_spec_search, update_search,
 )
 
 router = APIRouter(prefix="/products", tags=["search-specs"])
@@ -76,3 +76,10 @@ def restore_search_spec(product_id: str, request: SearchSpecRestore, session: Db
     return _with_notices(restore_run_settings(
         session, product, request.base_version, request.run_id, source_provider_registry(services),
     ), services)
+
+
+@router.patch("/{product_id}/searches/{search_key}", status_code=status.HTTP_204_NO_CONTENT)
+def patch_search(product_id: str, search_key: str, request: SearchUpdate, session: DbSession, services: Services,
+                 auth: CurrentAuth):
+    product = _load(product_id, session, services, auth)
+    update_search(session, product, search_key, request)

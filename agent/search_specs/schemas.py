@@ -21,6 +21,8 @@ MAX_LEADS_PER_RUN = 40
 Channel = Literal["local", "web", "other"]
 SignalMode = Literal["required", "preferred", "excluded"]
 Reach = Literal["good", "weak", "none"]
+# How directly a criterion picks out buyers of this product, 1 (loosely) to 5 (directly), as the AI rated it.
+Strength = int
 
 
 class SpecModel(BaseModel):
@@ -33,6 +35,9 @@ class SpecAudience(SpecModel):
     keywords: str = Field(default="", max_length=180)
     channel: Channel = "local"
     selected: bool = True
+    why: str = Field(default="", max_length=240)
+    strength: Strength | None = Field(default=None, ge=1, le=5)
+    short: str = Field(default="", max_length=40)
 
 
 class SpecPlace(SpecModel):
@@ -66,6 +71,8 @@ class SpecPublicSource(SpecModel):
     shows: str = Field(default="", max_length=240)
     filter: str = Field(default="", max_length=240)
     enabled: bool = False
+    strength: Strength | None = Field(default=None, ge=1, le=5)
+    short: str = Field(default="", max_length=40)
 
 
 class SearchSpec(SpecModel):
@@ -121,6 +128,8 @@ class BuyerType(BaseModel):
     why: str = ""
     reach: Reach = "none"
     sources: list[str] = Field(default_factory=list)
+    strength: Strength | None = Field(default=None, ge=1, le=5)
+    short: str = ""
 
 
 class MissingSource(BaseModel):
@@ -179,6 +188,13 @@ class SearchSpecSave(SpecModel):
 class SearchSpecRefine(SpecModel):
     base_version: int = Field(ge=0)
     message: str = Field(min_length=1, max_length=1500)
+
+
+class SearchUpdate(SpecModel):
+    """Rename a search, or move it into a folder (folder_id null takes it out). Applies to all its runs."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    folder_id: str | None = Field(default=None, max_length=64)
 
 
 class SearchSpecRun(SpecModel):

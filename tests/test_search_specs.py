@@ -23,7 +23,10 @@ from search_specs.assistant import (
 )
 from search_specs.check import check_spec, resolve_place, search_terms
 from search_specs.schemas import BuyerSuggestions, BuyerType, SearchSpec, SearchSpecRun, SearchSpecSave, SpecAudience, SpecSignal
-from search_specs.service import read_spec, seed_from_suggestions, request_refine, save_spec, start_spec_search
+from search_specs.schemas import SearchUpdate
+from search_specs.service import (
+    read_spec, seed_from_suggestions, update_search, request_refine, save_spec, start_spec_search,
+)
 from shared.errors import ConflictError, ValidationError
 from source_providers.registry import SourceProviderRegistry
 
@@ -127,7 +130,7 @@ def test_seed_selects_the_most_findable_buyer_type():
     ])
     spec = seed_from_suggestions(SearchSpec(), suggestions)
     assert [(audience.label, audience.selected) for audience in spec.audiences] == [
-        ("Trainers", False), ("Nobody", False), ("Contractors", True),
+        ("Trainers", False), ("Contractors", True), ("Nobody", False),
     ]
 
 
@@ -149,7 +152,7 @@ def test_suggest_again_replaces_only_old_long_keyword_lists():
     ]
 
 
-def test_required_signal_must_be_checkable():
+def test_an_unchecked_nice_to_have_is_ignored_but_an_unchecked_must_have_blocks_the_run():
     spec = SearchSpec(country_code="CA", places=[toronto()], audiences=[
         SpecAudience(id="a", label="Dentists", keywords="dentist"),
     ], signals=[
@@ -164,6 +167,18 @@ def test_required_signal_must_be_checkable():
     relaxed = spec.model_copy(update={"signals": [spec.signals[0].model_copy(update={"mode": "preferred"}),
                                                   spec.signals[1]]})
     assert check_spec(relaxed, registry()).runnable
+
+
+def test_a_search_on_lists_alone_needs_a_source_that_can_look_businesses_up():
+    from search_specs.schemas import SpecPublicSource
+
+    spec = SearchSpec(country_code="CA", places=[toronto()], sources=[
+        SpecPublicSource(id="awards", name="Awards", url="https://awards.example/list", enabled=True)])
+    assert check_spec(spec, registry()).runnable
+    none_connected = SourceProviderRegistry.configured(
+        google_places_configured=False, search_configured=False, openstreetmap_enabled=True)
+    blocked = check_spec(spec, none_connected)
+    assert [issue.code for issue in blocked.issues] == ["no_list_lookup"]
 
 
 def test_unknown_place_and_missing_country_are_field_issues():
@@ -341,9 +356,8 @@ def test_run_requires_a_runnable_spec_and_keeps_choices(engine):
         assert inputs["search_spec_version"] == 2 and inputs["buyer_plan_version"] == f"spec:{product.id}:2"
         assert [task["provider_id"] for task in inputs["discovery_tasks"]] == ["google_places"]
         assert inputs["discovery_tasks"][0]["query"] == "general contractor in Toronto, Ontario"
-        assert [(c["label"], c["required"]) for c in inputs["buyer_criteria"]] == [
-            ("Has a website", True), ("Bids on public tenders", False),
-        ]
+        # "Bids on public tenders" can't be checked, so it takes no part in the run.
+        assert [(c["label"], c["required"]) for c in inputs["buyer_criteria"]] == [("Has a website", True)]
         assert inputs["business_index_contract"]["search_contract"]["all_of"]
         assert session.scalar(select(QueueJobModel).where(QueueJobModel.type == JobType.PRODUCT_SEARCH_RUN.value))
 
@@ -447,39 +461,41 @@ def _finish(session, run, matched):
     session.flush()
 
 
-def test_finished_runs_are_filed_by_audiences_and_renamed_folders_keep_them(engine):
-    from db.models import AudienceFolderModel
-    from search_specs.service import file_run_in_folder
-    from territories.folders import AudienceFolderService
-
+def test_reruns_keep_their_search_name_and_a_different_search_gets_its_own(engine):
     reg = registry()
     with Session(engine, expire_on_commit=False) as session:
         product = _product(session)
         read_spec(session, product, reg)
-        save_spec(session, product, SearchSpecSave(base_version=0, spec=SearchSpec(
-            country_code="CA", places=[toronto()],
-            audiences=[SpecAudience(id="gc", label="General contractors", keywords="general contractor")],
-        )), reg)
+        contractors = SearchSpec(country_code="CA", places=[toronto()], audiences=[
+            SpecAudience(id="gc", label="General contractors and builders", keywords="general contractor")])
+        save_spec(session, product, SearchSpecSave(base_version=0, spec=contractors), reg)
 
-        def run(request_id, matched):
-            start_spec_search(session, product, SearchSpecRun(base_version=1, request_id=request_id), reg)
+        def run(request_id, version):
+            start_spec_search(session, product, SearchSpecRun(base_version=version, request_id=request_id), reg)
             created = session.scalar(select(CampaignModel).where(
                 CampaignModel.source_inputs["spec_request_id"].as_string() == request_id))
-            _finish(session, created, matched)
-            file_run_in_folder(session, created)
-            session.commit()
+            _finish(session, created, 1)
             return created
 
-        first = run("request-0101", 3)
-        folder = session.get(AudienceFolderModel, first.source_inputs["folder_id"])
-        assert folder.name == "General contractors"
+        first = run("request-0101", 1)
+        assert first.source_inputs["search_name"] == "General contractors · Toronto"
+        assert "folder_id" not in first.source_inputs  # Folders are the user's own; runs aren't filed.
+        update_search(session, product, first.source_inputs["search_key"], SearchUpdate(name="GCs"))
+        again = run("request-0102", 1)
+        assert again.source_inputs["search_key"] == first.source_inputs["search_key"]
+        assert again.source_inputs["search_name"] == "GCs"  # A re-run keeps the name the user gave the search.
 
-        AudienceFolderService(session, workspace_id=product.workspace_id).rename(folder.id, "Contractor leads")
-        second = run("request-0102", 2)
-        assert second.source_inputs["folder_id"] == folder.id  # The renamed folder keeps collecting.
-
-        empty = run("request-0103", 0)
-        assert "folder_id" not in empty.source_inputs  # Like trade folders: only runs that found leads.
+        # Same buyers and place but a filter: another search, named apart from the first.
+        save_spec(session, product, SearchSpecSave(base_version=1, spec=contractors.model_copy(update={"signals": [
+            SpecSignal(id="w", label="Has a website", mode="required", attribute_key="website_status",
+                       operator="equals", value="present")]})), reg)
+        filtered = run("request-0103", 2)
+        assert filtered.source_inputs["search_key"] != first.source_inputs["search_key"]
+        assert filtered.source_inputs["search_name"] == "General contractors · Toronto"
+        save_spec(session, product, SearchSpecSave(base_version=2, spec=contractors.model_copy(update={"signals": [
+            SpecSignal(id="b", label="Has a phone", mode="required", attribute_key="website_status",
+                       operator="equals", value="missing")]})), reg)
+        assert run("request-0104", 3).source_inputs["search_name"] == "General contractors · Toronto · Has a phone"
 
 
 def test_migration_files_existing_runs_into_folders(engine, monkeypatch):
@@ -530,3 +546,107 @@ def test_spec_limit_is_capped_at_forty():
 def test_refine_cannot_raise_limit_past_the_cap():
     updated, _ = apply_refine(SearchSpec(), AIRefine(reply="More leads.", limit=90), registry())
     assert updated.limit == 40
+
+
+def test_seed_ranks_by_strength_and_switches_on_only_strong_lists():
+    from search_specs.schemas import SpecPublicSource
+
+    def source(name, strength):
+        return SpecPublicSource(id=name, name=name, url=f"https://{name}.example/list", strength=strength)
+    suggestions = BuyerSuggestions(
+        buyer_types=[BuyerType(label="Loose fit", keywords="a", channel="local", reach="good", strength=2),
+                     BuyerType(label="Close fit", keywords="b", channel="local", reach="good", strength=5)],
+        public_sources=[source("weak", 2), source("award", 5), source("licence", 4), source("tender", 4)],
+    )
+    spec = seed_from_suggestions(SearchSpec(), suggestions)
+    assert [(audience.label, audience.selected) for audience in spec.audiences] == [
+        ("Close fit", True), ("Loose fit", False)]
+    # The two strongest lists rated 4 or more start on; the rest wait for the user.
+    assert [(item.name, item.enabled) for item in spec.sources] == [
+        ("award", True), ("licence", True), ("tender", False), ("weak", False)]
+
+
+def test_suggest_again_adds_new_items_switched_off_and_keeps_the_users_choices():
+    from search_specs.schemas import SpecPublicSource
+    from search_specs.service import merge_suggestions
+
+    spec = SearchSpec(
+        audiences=[SpecAudience(id="mine", label="Mine", keywords="x", selected=False)],
+        sources=[SpecPublicSource(id="old", name="Old list", url="https://old.example", enabled=True)],
+    )
+    suggestions = BuyerSuggestions(
+        buyer_types=[BuyerType(label="Mine", keywords="x", channel="local", reach="good", strength=5, why="Fits"),
+                     BuyerType(label="New type", keywords="y", channel="local", reach="good", strength=4)],
+        public_sources=[SpecPublicSource(id="new", name="New list", url="https://new.example", strength=5)],
+    )
+    merged = merge_suggestions(spec, suggestions)
+    assert [(item.label, item.selected, item.strength) for item in merged.audiences] == [
+        ("Mine", False, 5), ("New type", False, 4)]
+    assert [(item.name, item.enabled) for item in merged.sources] == [("Old list", True), ("New list", False)]
+
+
+def test_migration_names_searches_briefly_and_removes_folders_scoutlead_made(engine, monkeypatch):
+    from importlib import import_module
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    from db.models import AudienceFolderModel
+    from territories.folders import AudienceFolderService
+    from territories.schemas import AudienceFolderCreate
+
+    reg = registry()
+    with Session(engine, expire_on_commit=False) as session:
+        product = _product(session)
+        read_spec(session, product, reg)
+        save_spec(session, product, SearchSpecSave(base_version=0, spec=SearchSpec(
+            country_code="CA", places=[toronto()], audiences=[
+                SpecAudience(id="fm", label="Facility Maintenance and Snow Removal Services", keywords="snow removal"),
+                SpecAudience(id="tc", label="Trade contractors and service providers", keywords="plumber")],
+        )), reg)
+        from datetime import timedelta
+
+        folders = AudienceFolderService(session, workspace_id=product.workspace_id)
+        long_name = "Facility Maintenance and Snow Removal Services + Trade contractors and service providers"
+        # Made by the user before any run, and later reused for its name: it must survive.
+        reused = folders.create(AudienceFolderCreate(product_id=product.id, name=long_name))
+        mine = folders.create(AudienceFolderCreate(product_id=product.id, name="Q1 outreach"))
+        group = long_name.casefold()
+        runs = []
+        for index in range(4):
+            start_spec_search(session, product, SearchSpecRun(base_version=1, request_id=f"request-03{index:02d}"), reg)
+            runs.append(session.scalar(select(CampaignModel).where(
+                CampaignModel.source_inputs["spec_request_id"].as_string() == f"request-03{index:02d}")))
+            _finish(session, runs[-1], 1)
+        # Made by ScoutLead when it filed the second product's runs: after them, same kind of name.
+        other = ProductService(session, workspace_id=product.workspace_id).create(
+            BasicProductCreate(product_name="Second product"))
+        made = AudienceFolderModel(id="audience_folder_made", workspace_id=product.workspace_id,
+                                   product_id=other.id, name=long_name)
+        session.add(made)
+        session.flush()
+        made.created_at = max(run.created_at for run in runs) + timedelta(seconds=1)
+        reused.created_at = min(run.created_at for run in runs) - timedelta(days=1)
+        for run in runs[2:]:
+            run.product_id = other.id
+        session.flush()
+        for index, (run, folder_id) in enumerate(zip(runs, [reused.id, mine.id, made.id, made.id])):
+            # As runs looked before this change: the long name, no key, filed in a folder.
+            inputs = {key: value for key, value in run.source_inputs.items() if key not in {"search_key", "search_name"}}
+            run.name = "Facility Maintenance and Snow Removal Services · Trade contractors and service providers" + (
+                f" {index}" if index else "")
+            run.source_inputs = {**inputs, "folder_id": folder_id, "folder_group": group}
+        session.commit()
+
+        migration = import_module("db.migrations.versions.20261222_0119_search_names_and_own_folders")
+        monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(session.connection())))
+        migration.upgrade()
+        session.commit()
+        session.expire_all()
+
+        migrated = [session.get(CampaignModel, run.id).source_inputs for run in runs]
+        assert {inputs["search_name"] for inputs in migrated} == {"Facility Maintenance, Trade contractors · Toronto"}
+        assert len({inputs["search_key"] for inputs in migrated[:2]}) == 1  # Re-runs of one search.
+        assert [inputs.get("folder_id") for inputs in migrated] == [reused.id, mine.id, None, None]
+        # Only the folder ScoutLead made is gone; the user's folders stay, even the one with ScoutLead's name.
+        assert sorted(folder.id for folder in session.scalars(select(AudienceFolderModel))) == sorted([reused.id, mine.id])

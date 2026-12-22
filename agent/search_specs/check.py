@@ -41,6 +41,12 @@ def channel_sources(
     ]
 
 
+def list_lookup_source(registry: SourceProviderRegistry, country: str | None) -> SourceProviderSpec | None:
+    """The source that finds a listed business by name: Google Places first, else web search."""
+    local = next((item for item in channel_sources(registry, "local", country) if item.adapter_kind == "google_places"), None)
+    return local or next(iter(channel_sources(registry, "web", country)), None)
+
+
 @lru_cache(maxsize=4)
 def _city_index(country: str) -> dict[str, dict]:
     return {city["id"]: city for city in cities(country)}
@@ -115,9 +121,11 @@ def check_spec(spec: SearchSpec, registry: SourceProviderRegistry) -> SpecCheck:
     issues: list[SpecIssue] = []
     country = spec.country_code
     selected = [audience for audience in spec.audiences if audience.selected]
+    lists_on = any(source.enabled for source in spec.sources)
 
-    if not selected:
-        issues.append(SpecIssue(field="audiences", code="no_audience", message="Choose at least one audience to search."))
+    if not selected and not lists_on:
+        issues.append(SpecIssue(field="audiences", code="no_audience",
+                                message="Choose at least one business type or public list to search."))
     if not country:
         issues.append(SpecIssue(field="country", code="missing_country", message="Choose the country to search."))
 
@@ -192,14 +200,21 @@ def check_spec(spec: SearchSpec, registry: SourceProviderRegistry) -> SpecCheck:
     for signal in spec.signals:
         verifiable = signal_predicate(signal, registry) is not None
         signal_checks.append(SignalCheck(id=signal.id, verifiable=verifiable))
+        # A "nice to have" no source can check is simply not used. A must-have or exclude that can't be
+        # checked blocks the run: quietly dropping it would return leads that don't meet it.
         if signal.enabled and signal.mode in {"required", "excluded"} and not verifiable:
             issues.append(SpecIssue(
                 field="signals", code="unverifiable_required", target_id=signal.id,
                 message=f"ScoutLead can't check “{signal.label}” with the connected sources. "
-                        "Make it preferred to keep it as a note, or turn it off.",
+                        "Turn it off to run this search.",
             ))
 
-    if not issues and not searches:
+    if lists_on and not searches and list_lookup_source(registry, country) is None:
+        issues.append(SpecIssue(
+            field="sources", code="no_list_lookup",
+            message="Public lists need Google Places or web search connected to find the businesses they name.",
+        ))
+    if not issues and not searches and not lists_on:
         issues.append(SpecIssue(field="sources", code="nothing_to_run",
                                 message="The selected audiences don't produce a search. Review them."))
     return SpecCheck(runnable=not issues, issues=issues, searches=searches, signals=signal_checks)

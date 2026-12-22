@@ -938,6 +938,11 @@ export class ApiClient {
     return this.request<DiscoveryRun>(`/discovery-runs/${id}`);
   }
 
+  /** Rename a Find leads search, or move it into a folder (null takes it out). All its runs change together. */
+  updateSearch(productId: string, searchKey: string, body: { name?: string; folder_id?: string | null }) {
+    return this.request<void>(`/products/${productId}/searches/${encodeURIComponent(searchKey)}`, { method: "PATCH", body });
+  }
+
   updateDiscoveryRun(id: string, body: Partial<Pick<DiscoveryRun, "name" | "territory_id">>) {
     return this.request<DiscoveryRun>(`/discovery-runs/${id}`, { method: "PATCH", body });
   }
