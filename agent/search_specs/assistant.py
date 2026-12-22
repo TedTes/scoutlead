@@ -7,6 +7,8 @@ and the supported facts before the user sees it.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -26,6 +28,7 @@ from search_specs.service import (
     REFINE_FAILED, SUGGESTIONS_FAILED, clean_keywords, inputs_fingerprint, merge_suggestions, product_inputs,
     seed_from_suggestions, stable_id,
 )
+from shared.public_content import public_url_answers
 from source_providers.registry import SourceProviderRegistry
 
 
@@ -114,14 +117,16 @@ SUGGEST_SYSTEM = (
     "From your own knowledge, list up to four public_sources where these buyers are listed by name: official "
     "registries, licence lists, contract award or tender notices, association directories, open-data datasets. "
     "For each give its name, a URL that lists or searches them (a page, a search URL with query parameters, or "
-    "an open-data API URL; only a URL you are confident exists, never one that needs a login or a form "
-    "submission), what it shows, and how to narrow it to this search. Leave public_sources empty rather than guess. "
+    "an open-data API URL; only a URL you are confident exists on the site's current domain, since older "
+    "domains are often retired; never one that needs a login or a form submission), what it shows, and how to narrow it to this search. Leave public_sources empty rather than guess. "
     "Rate every buyer type and public source with strength 1 to 5: how directly being that kind of business, or "
     "being on that list, shows it would buy this product. 5 means nearly every one is a buyer (for example a "
     "list of companies that just won the kind of contract the product helps with); 1 means only a few are. "
     "Give each buyer type and public source a short name of one to three words, as a person would say it "
     "(for example 'Snow removal' or 'Contract awards'). "
-    "Suggest only signals ScoutLead can check with the facts catalog; leave out ones it cannot check."
+    "Suggest only signals ScoutLead can check with the facts catalog; leave out ones it cannot check. "
+    "When already_in_search is given, the user already has those buyer types and lists: suggest only kinds "
+    "of business and lists that are not there, never the same kind again under other words."
 )
 
 
@@ -187,7 +192,27 @@ def validate_suggestions(raw: AISuggestions, registry: SourceProviderRegistry) -
     )
 
 
-def generate_suggestions(session: Session, ai: AIControl, job, registry: SourceProviderRegistry) -> None:
+def answering_urls(urls: list[str], url_answers: Callable[[str], bool]) -> set[str]:
+    """The URLs whose site answers, checked side by side so a few slow sites don't add up."""
+    unique = list(dict.fromkeys(urls))
+    if not unique:
+        return set()
+    with ThreadPoolExecutor(max_workers=min(8, len(unique))) as pool:
+        return {url for url, ok in zip(unique, pool.map(url_answers, unique)) if ok}
+
+
+def _already_in_search(spec: dict) -> dict:
+    return {
+        "buyer_types": [{"label": item.get("label"), "keywords": item.get("keywords")}
+                        for item in spec.get("audiences") or []],
+        "lists": [{"name": item.get("name"), "url": item.get("url")} for item in spec.get("sources") or []],
+    }
+
+
+def generate_suggestions(
+    session: Session, ai: AIControl, job, registry: SourceProviderRegistry,
+    *, url_answers: Callable[[str], bool] = public_url_answers,
+) -> None:
     product = session.get(ProductModel, job.payload["product_id"])
     if product is None or product.archived_at:
         return
@@ -195,18 +220,29 @@ def generate_suggestions(session: Session, ai: AIControl, job, registry: SourceP
         return  # The product changed; a newer job covers it.
     product_id, workspace_id = product.id, product.workspace_id
     context = product_inputs(product)
+    current = session.scalar(select(ProductSearchSpecModel).where(ProductSearchSpecModel.product_id == product_id))
+    current_spec = dict(current.spec or {}) if current is not None and current.version > 0 else {}
     session.rollback()
     if context["link"]:
         context["website_text"] = _public_page_text(context["link"])
     client = ai.client("vetting", workspace_id=workspace_id, product_id=product_id, max_attempts=1)
+    prompt_context = {"product": context, "connected_sources": _sources_context(registry),
+                      "facts": fact_catalog_for_prompt(registry)}
+    if current_spec:
+        prompt_context["already_in_search"] = _already_in_search(current_spec)
     raw = client.generate_object(
         task="product_buyer_suggestions", system=SUGGEST_SYSTEM,
         prompt="Suggest who to search for as potential customers of this product.",
-        response_model=AISuggestions,
-        context={"product": context, "connected_sources": _sources_context(registry),
-                 "facts": fact_catalog_for_prompt(registry)},
+        response_model=AISuggestions, context=prompt_context,
     )
     suggestions = validate_suggestions(raw, registry)
+    # Lists are AI suggestions: keep only those whose site answers, and find switched-off ones that died.
+    waiting_lists = [str(item.get("url") or "") for item in current_spec.get("sources") or [] if not item.get("enabled")]
+    suggested = [source.url for source in suggestions.public_sources]
+    live = answering_urls(suggested + waiting_lists, url_answers)
+    suggestions = suggestions.model_copy(update={
+        "public_sources": [source for source in suggestions.public_sources if source.url in live]})
+    dead = frozenset(url for url in waiting_lists if url not in live)
     row = session.scalar(select(ProductSearchSpecModel).where(
         ProductSearchSpecModel.product_id == product_id).with_for_update())
     if row is None or row.suggestions_job_id != job.id:
@@ -220,7 +256,7 @@ def generate_suggestions(session: Session, ai: AIControl, job, registry: SourceP
         row.version = 1
     else:
         spec = SearchSpec.model_validate(row.spec)
-        refreshed = merge_suggestions(refresh_audience_keywords(spec, suggestions), suggestions)
+        refreshed = merge_suggestions(refresh_audience_keywords(spec, suggestions), suggestions, dead_urls=dead)
         if refreshed != spec:
             row.spec = refreshed.model_dump(mode="json")
             row.version += 1
@@ -315,6 +351,49 @@ def apply_refine(spec: SearchSpec, edit: AIRefine, registry: SourceProviderRegis
     }), notes
 
 
+def _names(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def describe_changes(before: SearchSpec, after: SearchSpec) -> str:
+    """What a refine actually changed, in plain words, from the specs themselves."""
+    parts = []
+    old = {audience.label.casefold(): audience for audience in before.audiences}
+    new = {audience.label.casefold() for audience in after.audiences}
+    if added := [audience.label for audience in after.audiences if audience.label.casefold() not in old]:
+        parts.append(f"added {_names(added)}")
+    if removed := [audience.label for audience in before.audiences if audience.label.casefold() not in new]:
+        parts.append(f"removed {_names(removed)}")
+    kept = [(old[audience.label.casefold()], audience) for audience in after.audiences
+            if audience.label.casefold() in old]
+    if switched_on := [now.label for was, now in kept if now.selected and not was.selected]:
+        parts.append(f"switched on {_names(switched_on)}")
+    if switched_off := [now.label for was, now in kept if was.selected and not now.selected]:
+        parts.append(f"switched off {_names(switched_off)}")
+    if before.country_code != after.country_code:
+        parts.append(f"changed the country to {after.country_code}" if after.country_code else "cleared the country")
+    if [place.id for place in before.places] != [place.id for place in after.places]:
+        cities = [place.label.split(",")[0] for place in after.places]
+        parts.append(f"set the places to {_names(cities)}" if cities else "cleared the places")
+    old_signals = {signal.id: signal for signal in before.signals}
+    new_signals = {signal.id: signal for signal in after.signals}
+    if added_filters := [signal.label for signal in after.signals if signal.id not in old_signals]:
+        parts.append(f"added the filter {_names(added_filters)}")
+    if removed_filters := [signal.label for signal in before.signals if signal.id not in new_signals]:
+        parts.append(f"removed the filter {_names(removed_filters)}")
+    mode_words = {"required": "a must-have", "preferred": "nice to have", "excluded": "excluded"}
+    for signal in after.signals:
+        was = old_signals.get(signal.id)
+        if was is not None and was.mode != signal.mode:
+            parts.append(f"made {signal.label} {mode_words.get(signal.mode, signal.mode)}")
+    if before.limit != after.limit:
+        parts.append(f"set the search to {after.limit} leads")
+    if parts:
+        return "I " + "; ".join(parts) + "."
+    # A change this summary doesn't name (keywords, for example) is still a change.
+    return "I didn't change the search." if before == after else "I updated the search."
+
+
 def generate_refine(session: Session, ai: AIControl, job, registry: SourceProviderRegistry) -> None:
     product = session.get(ProductModel, job.payload["product_id"])
     row = session.scalar(select(ProductSearchSpecModel).where(ProductSearchSpecModel.product_id == job.payload["product_id"]))
@@ -341,11 +420,14 @@ def generate_refine(session: Session, ai: AIControl, job, registry: SourceProvid
         row.refine_reply = "The search changed while I was working, so I didn't apply that. Send it again."
         session.commit()
         return
-    spec, notes = apply_refine(SearchSpec.model_validate(row.spec), edit, registry)
+    before = SearchSpec.model_validate(row.spec)
+    spec, notes = apply_refine(before, edit, registry)
     row.spec = spec.model_dump(mode="json")
     row.version += 1
     row.refine_status = "none"
-    row.refine_reply = " ".join([edit.reply, *notes])[:600]
+    # The AI's reply says what it meant to do. When part of it couldn't be applied, say what really changed.
+    summary = describe_changes(before, spec) if notes else edit.reply
+    row.refine_reply = " ".join([summary, *notes])[:600]
     session.commit()
 
 

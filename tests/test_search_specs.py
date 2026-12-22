@@ -650,3 +650,115 @@ def test_migration_names_searches_briefly_and_removes_folders_scoutlead_made(eng
         assert [inputs.get("folder_id") for inputs in migrated] == [reused.id, mine.id, None, None]
         # Only the folder ScoutLead made is gone; the user's folders stay, even the one with ScoutLead's name.
         assert sorted(folder.id for folder in session.scalars(select(AudienceFolderModel))) == sorted([reused.id, mine.id])
+
+
+def test_suggest_again_skips_repeats_drops_dead_lists_and_switches_on_strong_lists_when_none_are_on():
+    from search_specs.schemas import SpecPublicSource
+    from search_specs.service import merge_suggestions
+
+    spec = SearchSpec(
+        audiences=[
+            SpecAudience(id="trades", label="Trade contractors and service providers",
+                         keywords="plumber, electrician, HVAC contractor"),
+            SpecAudience(id="aid", label="First aid and CPR training providers",
+                         keywords="first aid trainer, CPR instructor, safety training company"),
+        ],
+        sources=[SpecPublicSource(id="dead", name="Old tenders", url="https://retired.example/tenders", enabled=False),
+                 SpecPublicSource(id="kept", name="Kept list", url="https://kept.example", enabled=False)],
+    )
+    suggestions = BuyerSuggestions(
+        buyer_types=[
+            BuyerType(label="Tradespeople and service contractors", keywords="electrician, plumber, renovation contractor",
+                      channel="local", reach="good", strength=4),
+            BuyerType(label="Training and education contractors",
+                      keywords="first aid training, instructor services, vocational training",
+                      channel="local", reach="good", strength=4),
+            BuyerType(label="Security guard companies", keywords="security guard service", channel="local",
+                      reach="good", strength=3),
+        ],
+        public_sources=[
+            SpecPublicSource(id="awards", name="Contract awards", url="https://awards.example/list", strength=5),
+            SpecPublicSource(id="same-site", name="Kept again", url="https://www.kept.example/other", strength=5),
+            SpecPublicSource(id="weak", name="Weak list", url="https://weak.example", strength=2),
+        ],
+    )
+    merged = merge_suggestions(spec, suggestions, dead_urls=frozenset({"https://retired.example/tenders"}))
+    # Same kinds under other words stay out; a new kind comes in switched off.
+    assert [(item.label, item.selected) for item in merged.audiences] == [
+        ("Trade contractors and service providers", True), ("First aid and CPR training providers", True),
+        ("Security guard companies", False)]
+    # The dead list goes, a second list from a site already there stays out, and with no list on,
+    # the strong new list starts on.
+    assert [(item.name, item.enabled) for item in merged.sources] == [
+        ("Kept list", False), ("Contract awards", True), ("Weak list", False)]
+
+
+def test_suggestions_keep_only_lists_whose_site_answers(engine):
+    from search_specs.assistant import AIPublicSource
+
+    reg = registry()
+    with Session(engine, expire_on_commit=False) as session:
+        product = _product(session)
+        read_spec(session, product, reg)
+        job = session.scalar(select(QueueJobModel).where(QueueJobModel.type == JobType.PRODUCT_SEARCH_SUGGEST.value))
+        ai = FakeAI(AISuggestions(country_code="CA", buyer_types=[
+            AIBuyerType(label="General contractors", keywords="general contractor", channel="local"),
+        ], public_sources=[
+            AIPublicSource(name="Real awards", url="https://real.example/awards", strength=5),
+            AIPublicSource(name="Made-up list", url="https://made-up.example/list", strength=5),
+        ]))
+        checked = []
+
+        def answers(url):
+            checked.append(url)
+            return "real" in url
+        generate_suggestions(session, ai, job, reg, url_answers=answers)
+        view = read_spec(session, product, reg)
+        assert sorted(checked) == ["https://made-up.example/list", "https://real.example/awards"]
+        assert [item.name for item in view.suggestions.public_sources] == ["Real awards"]
+        assert [item.name for item in view.spec.sources] == ["Real awards"]
+
+
+def test_refine_reply_says_what_changed_when_part_of_the_request_was_dropped(engine):
+    reg = registry()
+    with Session(engine, expire_on_commit=False) as session:
+        product = _product(session)
+        read_spec(session, product, reg)
+        save_spec(session, product, SearchSpecSave(base_version=0, spec=SearchSpec(country_code="CA", audiences=[
+            SpecAudience(id="gc", label="General contractors", keywords="general contractor")])), reg)
+        request_refine(session, product, 1, "Only businesses that won government contracts", reg)
+        job = session.scalar(select(QueueJobModel).where(QueueJobModel.type == JobType.PRODUCT_SEARCH_REFINE.value))
+        edit = AIRefine(reply="Added a required signal: businesses must have won government contracts.",
+                        add_signals=[AISignal(label="Won government contracts")],
+                        required_signals=["Won government contracts"])
+        generate_refine(session, FakeAI(edit), job, reg)
+        view = read_spec(session, product, reg, start_suggestions=False)
+        assert view.refine_reply == ("I didn't change the search. ScoutLead can't check “Won government contracts” "
+                                     "with the connected sources, so I didn't add it.")
+
+
+def test_list_url_check_refuses_private_addresses():
+    from shared.public_content import public_url_answers
+
+    assert not public_url_answers("http://127.0.0.1/list")
+    assert not public_url_answers("ftp://example.com/list")
+
+
+def test_change_summary_names_what_was_switched_off_or_removed():
+    from search_specs.assistant import describe_changes
+
+    before = SearchSpec(
+        audiences=[SpecAudience(id="gc", label="General contractors", keywords="general contractor"),
+                   SpecAudience(id="el", label="Electricians", keywords="electrician")],
+        signals=[SpecSignal(id="w", label="Has a website", attribute_key="website_status", operator="equals",
+                            value="present")],
+    )
+    after = before.model_copy(update={
+        "audiences": [before.audiences[0], before.audiences[1].model_copy(update={"selected": False})],
+        "signals": [],
+    })
+    assert describe_changes(before, after) == "I switched off Electricians; removed the filter Has a website."
+    keywords_only = before.model_copy(update={
+        "audiences": [before.audiences[0].model_copy(update={"keywords": "builder"}), before.audiences[1]]})
+    assert describe_changes(before, keywords_only) == "I updated the search."
+    assert describe_changes(before, before) == "I didn't change the search."

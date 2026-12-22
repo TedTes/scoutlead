@@ -245,10 +245,53 @@ def seed_from_suggestions(spec: SearchSpec, suggestions: BuyerSuggestions) -> Se
     })
 
 
-def merge_suggestions(spec: SearchSpec, suggestions: BuyerSuggestions) -> SearchSpec:
+# Words that say nothing about which kind of business it is, so they don't make two buyer types alike.
+_GENERIC_WORDS = {
+    "and", "or", "of", "the", "for", "a", "an", "in", "service", "services", "provider", "providers",
+    "company", "companies", "firm", "firms", "business", "businesses", "contractor", "contractors",
+    "small", "local", "agency", "agencies",
+}
+
+
+def _stem(word: str) -> str:
+    """'trainers' and 'training' both become 'train', so wording changes don't hide a repeat."""
+    for ending in ("ing", "ers", "er", "es", "s"):
+        if word.endswith(ending) and len(word) - len(ending) >= 3:
+            return word[: -len(ending)]
+    return word
+
+
+def _kind_words(label: str, keywords: str) -> set[str]:
+    words = re.findall(r"[a-z0-9]+", f"{label} {keywords}".casefold())
+    return {_stem(word) for word in words if word not in _GENERIC_WORDS}
+
+
+def same_kind(label: str, keywords: str, other_label: str, other_keywords: str) -> bool:
+    """Whether a suggested buyer type repeats one already in the search under other words.
+
+    'Tradespeople and service contractors' (electrician, plumber, renovation contractor) repeats
+    'Trade contractors and service providers' (plumber, electrician, HVAC contractor).
+    """
+    if label.casefold() == other_label.casefold():
+        return True
+    terms = {term.strip().casefold() for term in keywords.split(",") if term.strip()}
+    if terms & {term.strip().casefold() for term in other_keywords.split(",") if term.strip()}:
+        return True
+    mine, theirs = _kind_words(label, keywords), _kind_words(other_label, other_keywords)
+    return bool(mine) and len(mine & theirs) / len(mine) >= 0.6
+
+
+def list_host(url: str) -> str:
+    return (urlsplit(url).hostname or "").casefold().removeprefix("www.")
+
+
+def merge_suggestions(spec: SearchSpec, suggestions: BuyerSuggestions, *, dead_urls: frozenset[str] = frozenset()) -> SearchSpec:
     """Suggest again on a search the user already shaped: keep their items, add new ones switched off.
 
     Items already in the search take the new rating and reason; nothing the user switched on or off changes.
+    New buyer types that repeat one already there under other words are left out, and so are lists from a
+    site already in the search. Lists that are switched off and whose site no longer answers are removed.
+    When no list is switched on yet, the strongest new lists start on, as in a first draft.
     """
     by_label = {buyer.label.casefold(): buyer for buyer in suggestions.buyer_types}
     audiences = [
@@ -257,25 +300,29 @@ def merge_suggestions(spec: SearchSpec, suggestions: BuyerSuggestions) -> Search
         if (buyer := by_label.get(audience.label.casefold())) else audience
         for audience in spec.audiences
     ]
-    known = {audience.label.casefold() for audience in audiences}
     for buyer in sorted(suggestions.buyer_types, key=lambda item: -_strength(item)):
         if len(audiences) >= 8:
             break
-        if buyer.label.casefold() not in known:
+        if not any(same_kind(buyer.label, buyer.keywords, item.label, item.keywords) for item in audiences):
             audiences.append(_audience_from(buyer, selected=False))
-            known.add(buyer.label.casefold())
     by_url = {source.url: source for source in suggestions.public_sources}
     sources = [
         source.model_copy(update={"strength": found.strength}) if (found := by_url.get(source.url)) else source
         for source in spec.sources
+        if source.enabled or source.url not in dead_urls
     ]
-    urls = {source.url for source in sources}
+    any_on = any(source.enabled for source in sources)
+    hosts = {list_host(source.url) for source in sources}
+    switched_on = 0
     for source in sorted(suggestions.public_sources, key=lambda item: -_strength(item)):
         if len(sources) >= 6:
             break
-        if source.url not in urls:
-            sources.append(source.model_copy(update={"enabled": False}))
-            urls.add(source.url)
+        if list_host(source.url) in hosts or source.url in dead_urls:
+            continue
+        enable = not any_on and switched_on < AUTO_LISTS and _strength(source) >= AUTO_LIST_STRENGTH
+        switched_on += enable
+        sources.append(source.model_copy(update={"enabled": enable}))
+        hosts.add(list_host(source.url))
     return spec.model_copy(update={
         "audiences": audiences, "sources": sources,
         "evidence_main": spec.evidence_main or suggestions.evidence_main,
