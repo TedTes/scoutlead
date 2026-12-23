@@ -3,24 +3,17 @@ from __future__ import annotations
 import json
 import re
 from typing import Any, Protocol
-from urllib.parse import urlencode, urlparse
+from urllib.parse import urlparse
 
 import httpx
-from pydantic import BaseModel
 
 from campaigns.schemas import CampaignRead
 from products.schemas import DiscoverySource, DiscoverySourceType, ProductRead
 from shared.errors import ConfigurationError
+from tools.search_result import SearchResult
+from tools.web_search import WebSearchProvider, web_search_provider
 
-
-class SearchResult(BaseModel):
-    title: str
-    url: str | None = None
-    snippet: str | None = None
-    geography: str | None = None
-    contact_email: str | None = None
-    source: str = "search"
-    raw: dict[str, Any] = {}
+__all__ = ["SearchResult", "SearchTool", "SearchToolProtocol"]
 
 
 class SearchToolProtocol(Protocol):
@@ -32,6 +25,7 @@ class SearchToolProtocol(Protocol):
         source: DiscoverySource,
         limit: int,
         query: str | None = None,
+        page: int = 0,
     ) -> list[SearchResult]:
         raise NotImplementedError
 
@@ -53,12 +47,20 @@ class SearchTool:
         self.provider = provider
         self.timeout_seconds = timeout_seconds
         self.require_config = require_config
+        self.web_provider: WebSearchProvider | None = web_search_provider(
+            provider, api_key=api_key, endpoint=endpoint, timeout_seconds=timeout_seconds,
+        )
 
     @property
     def is_configured(self) -> bool:
-        if self.provider in {"tavily", "brave"}:
+        if self.web_provider is not None:
             return bool(self.api_key)
         return bool(self.endpoint)
+
+    @property
+    def supports_paging(self) -> bool:
+        """Whether ``search(page=1)`` can return further results for the same query."""
+        return bool(self.web_provider is not None and self.web_provider.supports_paging)
 
     def execute(self, args: dict[str, Any]) -> list[dict[str, Any]]:
         product = ProductRead.model_validate(args["product"])
@@ -86,11 +88,8 @@ class SearchTool:
                 )
             return []
 
-        source = DiscoverySource(type=DiscoverySourceType.WEB_SEARCH, value=query)
-        if self.provider == "tavily":
-            return self._search_tavily(query, source, limit)
-        if self.provider == "brave":
-            return self._search_brave(query, limit)
+        if self.web_provider is not None:
+            return self.web_provider.search(query, limit=limit)
         return self._lookup_generic(query, limit)
 
     def search(
@@ -101,8 +100,11 @@ class SearchTool:
         source: DiscoverySource,
         limit: int,
         query: str | None = None,
+        page: int = 0,
     ) -> list[SearchResult]:
         if source.type == DiscoverySourceType.SEED:
+            if page:
+                return []
             return [self._parse_seed(source.value, product.target_geography)]
 
         if not self.is_configured:
@@ -114,10 +116,10 @@ class SearchTool:
             return []
 
         query = query or self.build_query(product=product, campaign=campaign, source=source)
-        if self.provider == "tavily":
-            return self._search_tavily(query, source, limit)
-        if self.provider == "brave":
-            return self._search_brave(query, limit)
+        if self.web_provider is not None:
+            return self.web_provider.search(query, limit=limit, page=page)
+        if page:
+            return []  # The generic endpoint has no paging.
         return self._search_generic(query, product, campaign, source, limit)
 
     @staticmethod
@@ -175,53 +177,6 @@ class SearchTool:
         payload = response.json()
         rows = payload.get("results", payload) if isinstance(payload, dict) else payload
         return [SearchResult.model_validate(row) for row in rows[:limit]]
-
-    def _search_tavily(
-        self, query: str, source: DiscoverySource, limit: int
-    ) -> list[SearchResult]:
-        response = httpx.post(
-            str(self.endpoint or "https://api.tavily.com/search"),
-            timeout=self.timeout_seconds,
-            json={
-                "api_key": self.api_key,
-                "query": query,
-                "max_results": limit,
-                "search_depth": "basic",
-            },
-        )
-        response.raise_for_status()
-        rows = response.json().get("results", [])
-        return [
-            SearchResult(
-                title=row.get("title") or row.get("url") or source.value,
-                url=row.get("url"),
-                snippet=row.get("content"),
-                source="tavily",
-                raw={**row, "query": query, "source_value": source.value},
-            )
-            for row in rows[:limit]
-        ]
-
-    def _search_brave(self, query: str, limit: int) -> list[SearchResult]:
-        url = str(self.endpoint or "https://api.search.brave.com/res/v1/web/search")
-        separator = "&" if "?" in url else "?"
-        response = httpx.get(
-            f"{url}{separator}{urlencode({'q': query, 'count': min(limit, 20)})}",
-            timeout=self.timeout_seconds,
-            headers={"X-Subscription-Token": self.api_key or "", "Accept": "application/json"},
-        )
-        response.raise_for_status()
-        rows = response.json().get("web", {}).get("results", [])
-        return [
-            SearchResult(
-                title=row.get("title") or row.get("url") or query,
-                url=row.get("url"),
-                snippet=row.get("description"),
-                source="brave",
-                raw={**row, "query": query},
-            )
-            for row in rows[:limit]
-        ]
 
     @staticmethod
     def _parse_seed(value: str, default_geography: str) -> SearchResult:

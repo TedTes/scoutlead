@@ -194,6 +194,8 @@ class BusinessIndexRefreshService:
                         "cost_usd": cost,
                         "latency_ms": result.latency_ms,
                         "has_next_cursor": bool((result.raw or {}).get("next_page_token")),
+                        # Web search: how many results were dropped at each site check, and why.
+                        **({"screening": result.raw["screening"]} if (result.raw or {}).get("screening") else {}),
                     },
                     commit=False,
                 )

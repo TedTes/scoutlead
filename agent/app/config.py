@@ -56,7 +56,8 @@ class Settings(BaseSettings):
 
     search_api_endpoint: str | None = None
     search_api_key: str | None = None
-    search_provider: Literal["generic", "tavily", "brave"] = "generic"
+    # "generic" (a custom endpoint) or a provider registered in tools/web_search.py.
+    search_provider: str = "generic"
     discovery_source_recipes: str | None = None
     structured_sources: str | None = None
     google_places_api_key: str | None = None
@@ -280,6 +281,16 @@ class Settings(BaseSettings):
             parsed["id"] = configured_id or source_id
             sources.append(parsed)
         return sources
+
+    @field_validator("search_provider", mode="after")
+    @classmethod
+    def _known_search_provider(cls, value: str) -> str:
+        from tools.web_search import WEB_SEARCH_PROVIDERS
+
+        value = value.strip().lower()
+        if value != "generic" and value not in WEB_SEARCH_PROVIDERS:
+            raise ValueError(f"search_provider must be generic or one of: {', '.join(sorted(WEB_SEARCH_PROVIDERS))}")
+        return value
 
     @field_validator("cors_origins", mode="after")
     @classmethod
