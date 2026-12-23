@@ -187,6 +187,10 @@ def test_only_structured_business_sources_set_canonical_contact_email() -> None:
         )
         is None
     )
+    # The web search's site check read it from the business's own site.
+    assert _canonical_contact_email(
+        "hello@shop.example", provider_id="configured_search", raw={"business_proof": "site_contact"},
+    ) == "hello@shop.example"
 
 
 def test_shared_segment_survives_product_deletion_and_keeps_first_source_plan() -> None:

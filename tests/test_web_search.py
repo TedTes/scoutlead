@@ -32,8 +32,10 @@ def sites(monkeypatch):
 
     def fake_fetch(url, **_kwargs):
         visited.append(url)
-        host = httpx.URL(url).host.removeprefix("www.")
-        return (pages[host], url) if host in pages else None
+        parsed = httpx.URL(url)
+        host = parsed.host.removeprefix("www.")
+        key = host if parsed.path in {"", "/"} else f"{host}{parsed.path}"
+        return (pages[key], url) if key in pages else None
 
     monkeypatch.setattr(public_web, "fetch_public_content", fake_fetch)
     return SimpleNamespace(pages=pages, visited=visited)
@@ -116,7 +118,9 @@ def test_lists_articles_and_directories_are_not_businesses(sites):
         result("https://nocontact.ca/"),
     ], location="", country="CA")
     assert businesses == []
-    assert sites.visited == ["https://shopdirectory.ca/", "https://nocontact.ca/"]
+    # Only the two sites are opened (with the usual contact addresses tried for the one showing none).
+    assert sites.visited == ["https://shopdirectory.ca/", "https://nocontact.ca/", "https://nocontact.ca/contact",
+                             "https://nocontact.ca/pages/contact", "https://nocontact.ca/contact-us"]
     assert (counts["list_or_article"], counts["not_a_business_site"], counts["not_a_business"]) == (3, 1, 1)
 
 
@@ -215,3 +219,47 @@ def test_business_pages_and_names_that_look_like_lists_are_still_checked(sites):
     ], location="", country="CA")
     assert [item.title for item in businesses] == ["Clean Pressure", "Best Buy Canada", "Top Notch Plumbing"]
     assert counts["list_or_article"] == 3
+
+
+def test_magazines_and_news_sites_are_not_businesses(sites):
+    sites.pages["ellecanada.com"] = page("info@ellecanada.com Canada",
+                                         title="ELLE Canada Magazine | Beauty, Fashion and Lifestyle")
+    sites.pages["deals.ca"] = page(
+        '<script type="application/ld+json">{"@type":["NewsMediaOrganization","Organization"],"name":"Deals",'
+        '"url":"https://deals.ca/"}</script> info@deals.ca', title="Deals")
+    businesses, counts = screen_web_results(
+        [result("https://ellecanada.com/"), result("https://deals.ca/")], location="", country="CA")
+    assert businesses == [] and counts["media"] == 2
+
+
+def test_a_site_in_another_country_is_not_in_a_canada_search(sites):
+    sites.pages["tourist.fr"] = page("hello@tourist.fr", title="Tourist")
+    sites.pages["studio.io"] = page("hello@studio.io", title="Studio")
+    businesses, counts = screen_web_results(
+        [result("https://tourist.fr/"), result("https://studio.io/")], location="", country="CA")
+    assert [item.title for item in businesses] == ["Studio"] and counts["wrong_location"] == 1
+
+
+def test_the_contact_page_is_read_when_the_homepage_shows_no_contact(sites):
+    sites.pages["quietshop.ca"] = page('<a href="/pages/contact">Contact</a> Handmade gifts', title="Quiet Shop")
+    sites.pages["quietshop.ca/pages/contact"] = page(
+        '<a href="mailto:hello@quietshop.ca">Email</a> <a href="mailto:dev@webagency.com">Site by</a> 613-555-0199')
+    shop, = screen_web_results([result("https://quietshop.ca/")], location="", country="CA")[0]
+    assert sites.visited == ["https://quietshop.ca/", "https://quietshop.ca/pages/contact"]
+    assert shop.contact_email == "hello@quietshop.ca" and shop.raw["phone"] == "613-555-0199"
+
+
+def test_an_email_that_is_not_the_businesss_own_is_left_out(sites):
+    sites.pages["bakery.ca"] = page('<a href="mailto:dev@webagency.com">Site by</a> 613-555-0199', title="Bakery")
+    sites.pages["florist.ca"] = page('<a href="mailto:florist.owner@gmail.com">Email us</a>', title="Florist")
+    bakery, florist = screen_web_results(
+        [result("https://bakery.ca/"), result("https://florist.ca/")], location="", country="CA")[0]
+    assert bakery.contact_email is None and florist.contact_email == "florist.owner@gmail.com"
+
+
+def test_names_escaped_twice_read_normally(sites):
+    sites.pages["ellesboutique.ca"] = (
+        b'<html><head><meta property="og:site_name" content="Elle&amp;#39;s Boutique"></head>'
+        b'<body>info@ellesboutique.ca</body></html>')
+    shop, = screen_web_results([result("https://ellesboutique.ca/")], location="", country="CA")[0]
+    assert shop.title == "Elle's Boutique"

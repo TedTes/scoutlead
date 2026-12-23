@@ -759,6 +759,16 @@ def test_a_long_phrase_is_split_into_search_terms_once_by_the_ai(engine):
             QueueJobModel.type == JobType.PRODUCT_SEARCH_SUGGEST.value)).all()) == 2
 
 
+def test_a_lone_industry_word_is_not_used_as_a_search_term():
+    raw = AISuggestions(buyer_types=[
+        AIBuyerType(label="Online shops", keywords="online clothing store, fashion, boutique", channel="web"),
+        AIBuyerType(label="Fashion", keywords="fashion, retail", channel="web"),
+    ])
+    suggestions = validate_suggestions(raw, registry(web=True))
+    assert [(item.label, item.keywords) for item in suggestions.buyer_types] == [
+        ("Online shops", "online clothing store, boutique")]
+
+
 def test_an_ai_rewrite_never_replaces_keywords_the_user_changed_meanwhile():
     suggestions = BuyerSuggestions(rewritten_terms={"shops": "online boutique, gift shop"})
     sent = {"shops": "online shops boutiques fashion home decor product sellers"}

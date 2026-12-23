@@ -52,6 +52,7 @@ from source_items.schemas import (
 )
 from source_requests.schemas import SourceTask
 from source_requests.compiler import SourceRequestCompiler
+from source_providers.catalog import CONFIGURED_SEARCH_PROVIDER_ID
 from source_providers.registry import SourceProviderRegistry
 from source_requests.schemas import SourceRequestCreate, SourceRequestIntent
 from territories.opportunity_audit import (
@@ -272,6 +273,7 @@ class BusinessIndexRefreshService:
                         contact_email=_canonical_contact_email(
                             search_result.contact_email,
                             provider_id=task.provider_id,
+                            raw=search_result.raw,
                         ),
                         geography=search_result.geography,
                         description=search_result.snippet,
@@ -1213,10 +1215,15 @@ def _canonical_website_url(
     return value
 
 
-def _canonical_contact_email(value: str | None, *, provider_id: str) -> str | None:
-    if provider_id != "openstreetmap":
-        return None
-    return value
+def _canonical_contact_email(value: str | None, *, provider_id: str, raw: dict | None = None) -> str | None:
+    """An email the business itself published: its map listing, or its own website as read by the web
+    search's site check (which keeps only emails on the site's domain or a personal mailbox). A plain
+    search result's email may be a directory's, so it never counts."""
+    if provider_id == "openstreetmap":
+        return value
+    if provider_id == CONFIGURED_SEARCH_PROVIDER_ID and (raw or {}).get("business_proof"):
+        return value
+    return None
 
 
 def _audit_candidate_priority(

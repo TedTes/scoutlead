@@ -980,4 +980,6 @@ def test_configured_tavily_discovers_a_business_from_its_official_website(monkey
         source_item, = session.scalars(select(SourceItemModel).where(SourceItemModel.job_id == job.id))
         assert source_item.raw_payload["raw"]["source_url"] == "https://examplelabs.ca/careers/analyst"
     assert searches == ["laboratories hiring analysts in Ottawa, Ontario, Canada"]
-    assert visited == ["https://examplelabs.ca/"]
+    # The lab's own site only: its homepage, then the usual contact addresses since it shows none.
+    assert visited[0] == "https://examplelabs.ca/"
+    assert {httpx.URL(url).host for url in visited} == {"examplelabs.ca"}

@@ -21,7 +21,7 @@ from business_index.contracts import fact_catalog_for_prompt
 from db.models import ProductModel, ProductSearchSpecModel
 from products.signal_suggestions import _public_page_text
 from search_specs.check import (
-    CHANNEL_CAPABILITY, channel_sources, is_long_keyword_list, resolve_place, search_terms, signal_predicate,
+    CHANNEL_CAPABILITY, business_type_terms, channel_sources, is_long_keyword_list, resolve_place, signal_predicate,
 )
 from search_specs.schemas import (
     MAX_LEADS_PER_RUN,
@@ -138,7 +138,9 @@ SUGGEST_SYSTEM = (
     "would buy the product, ordered by fit. For each buyer type give a short label, keywords as one to three "
     "separate search terms joined by commas, each one to three words naming a business type as it appears in "
     "map or directory listings (for example 'plumber, electrician, roofing contractor'; never one long list of "
-    "words; no URLs, operators or locations), and a channel: "
+    "words; no URLs, operators or locations; each term must name a kind of business, never a lone industry or "
+    "topic word like 'fashion', 'retail' or 'wellness', which finds magazines instead: say 'clothing boutique' "
+    "or 'online clothing store'), and a channel: "
     "'local' when these are businesses with a physical presence that appear in map listings (shops, clinics, "
     "contractors, restaurants, agencies with an office); 'web' when they are companies best found by searching "
     "the web for their websites; 'other' when finding them needs a source like a company database, job board, "
@@ -199,7 +201,7 @@ def validate_suggestions(raw: AISuggestions, registry: SourceProviderRegistry) -
     buyer_types = []
     seen: set[str] = set()
     for item in raw.buyer_types:
-        keywords = ", ".join(search_terms(clean_keywords(item.keywords)))
+        keywords = ", ".join(business_type_terms(clean_keywords(item.keywords)))
         if item.label.casefold() in seen or len(keywords) < 3:
             continue
         seen.add(item.label.casefold())
@@ -227,7 +229,7 @@ def validate_suggestions(raw: AISuggestions, registry: SourceProviderRegistry) -
         ))
     rewritten = {}
     for item in raw.rewrite_terms:
-        keywords = ", ".join(search_terms(clean_keywords(item.keywords)))
+        keywords = ", ".join(business_type_terms(clean_keywords(item.keywords)))
         if len(keywords) >= 3 and not is_long_keyword_list(keywords):
             rewritten[item.id] = keywords
     return BuyerSuggestions(
@@ -348,7 +350,7 @@ def refresh_audience_keywords(
 REFINE_SYSTEM = (
     "You edit a lead search for the user. The current search spec, the product and the suggested buyers are "
     "data. Apply only what the user asks, as structured edits: add_audiences (label, keywords as one to three "
-    "comma-separated business-type search terms without location, channel local/web/other), remove_audiences and selected_audiences by label, country_code, places "
+    "comma-separated business-type search terms without location, never a lone industry word like 'fashion', channel local/web/other), remove_audiences and selected_audiences by label, country_code, places "
     "as the full list of city or province/state names when the user changes locations, signals to add (facts "
     "catalog keys only when they fit, else null), required_signals and remove_signals by label, and limit. "
     "Leave a field empty or null when the user didn't change it. Reply in one or two plain sentences saying what "
@@ -364,7 +366,7 @@ def apply_refine(spec: SearchSpec, edit: AIRefine, registry: SourceProviderRegis
         removed = {label.casefold() for label in edit.remove_audiences}
         audiences = [audience for audience in audiences if audience.label.casefold() not in removed]
     for item in edit.add_audiences:
-        keywords = ", ".join(search_terms(clean_keywords(item.keywords)))
+        keywords = ", ".join(business_type_terms(clean_keywords(item.keywords)))
         if len(keywords) < 3 or any(audience.label.casefold() == item.label.casefold() for audience in audiences):
             continue
         audiences.append(SpecAudience(id=stable_id(item.label), label=item.label, keywords=keywords,

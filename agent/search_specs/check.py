@@ -110,6 +110,22 @@ def search_terms(keywords: str) -> list[str]:
     return terms[:MAX_TERMS_PER_AUDIENCE]
 
 
+# One word naming an industry or a topic, not a kind of business: searched alone it finds magazines,
+# guides and brands rather than businesses ("fashion" instead of "clothing boutique").
+INDUSTRY_WORDS = frozenset({
+    "agriculture", "apparel", "automotive", "beauty", "business", "businesses", "commerce", "construction",
+    "design", "e-commerce", "ecommerce", "education", "energy", "entertainment", "fashion", "finance", "fitness",
+    "food", "health", "healthcare", "hospitality", "industry", "lifestyle", "logistics", "manufacturing",
+    "marketing", "media", "online", "real estate", "retail", "services", "shopping", "software", "sports",
+    "technology", "tech", "tourism", "travel", "wellness",
+})
+
+
+def business_type_terms(keywords: str) -> list[str]:
+    """The search terms that name a kind of business; lone industry words are left out."""
+    return [term for term in search_terms(keywords) if term.casefold() not in INDUSTRY_WORDS]
+
+
 def is_long_keyword_list(keywords: str) -> bool:
     """The old format: one long run of words instead of separate search terms."""
     terms = search_terms(keywords)
