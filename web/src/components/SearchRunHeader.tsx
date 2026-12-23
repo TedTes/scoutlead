@@ -43,11 +43,11 @@ export function runEmptyCopy(run: DiscoveryRun, view: "all" | "dismissed") {
     return { title: `Searching${where ? ` ${where}` : ""}…`, body: "Leads appear here as they’re found." };
   }
   if (state === "failed") {
-    return { title: "This search couldn’t finish.", body: run.failure_reason || "The sources didn’t respond. Use Edit & run again to try again." };
+    return { title: "This search couldn’t finish.", body: run.failure_reason || "The sources didn’t respond. Use run again (↻) to try again." };
   }
-  if (state === "stopped") return { title: "This search was stopped.", body: "Use Edit & run again to pick up where it left off." };
+  if (state === "stopped") return { title: "This search was stopped.", body: "Use run again (↻) to pick up where it left off." };
   if (state === "no_matches") {
-    return { title: "No businesses matched.", body: "Use Edit & run again to try more places, another audience, or fewer “Must have” filters." };
+    return { title: "No businesses matched.", body: "Use run again (↻) to try more places, another audience, or fewer “Must have” filters." };
   }
   return { title: "All of this search’s leads were dismissed.", body: "Show them below to restore any you want to keep." };
 }
@@ -111,8 +111,9 @@ export function SearchRunHeader({
         {running ? <button type="button" className="secondary" disabled={Boolean(busy)}
           onClick={() => void act("stop", onStop)}><Square size={13} />{busy === "stop" ? "Stopping…" : "Stop"}</button> : null}
         <button type="button" className="secondary" disabled={Boolean(busy)}
+          aria-label="Edit and run again" title="Edit and run again"
           onClick={() => void act("edit", onEditAndRun)}>
-          <RotateCcw size={13} />{busy === "edit" ? "Loading…" : "Edit & run again"}</button>
+          {busy === "edit" ? <LoaderCircle size={13} className="sl-spin-icon" /> : <RotateCcw size={13} />}</button>
         <button type="button" className="secondary" aria-label="Rename search" title="Rename" onClick={onRename}>
           <Pencil size={13} /></button>
       </div>

@@ -1004,9 +1004,10 @@ export function ResultsScreen({
         </div>
       )}
 
+      {/* A search's title sits above both the lead list and the open lead. */}
+      {runHeader}
       <div className={detailContact ? "results-body has-detail" : "results-body"}>
         <section className="lead-feed-pane" aria-label="Lead list">
-          {runHeader}
           {runId ? <RunPublicLists runId={runId} api={territoryApi} /> : null}
           {isGlobalView && workflowView === "inbox" && newLeadsSince && !runId ? (
             <div className="new-leads-banner">
