@@ -22979,11 +22979,36 @@ details.find-leads-notes ul {
   color: var(--text);
 }
 
-/* A search's name may take two lines, so searches that start alike still read differently. */
+/* A search's name may take two lines, so searches that start alike still read differently.
+   Same type as the nav links above it, with room between lines and rows. */
+.lead-workspace-list .spec-run-row .audience-list-main {
+  align-items: start;
+  min-height: 0;
+  padding-bottom: 8px;
+  padding-top: 8px;
+}
+.lead-workspace-list .spec-run-row .audience-list-main > .spec-run-dot,
+.lead-workspace-list .spec-run-row .audience-list-main > .lead-workspace-icon { align-self: start; margin-top: 6px; }
+.lead-workspace-list .spec-run-row .spec-run-count { align-self: start; line-height: 19px; }
+/* A search with re-runs has two buttons (runs, menu): give them their own column instead of overflowing. */
+.audience-list-row.spec-run-row { grid-template-columns: minmax(0, 1fr) auto; }
+.lead-workspace-list .spec-run-row .audience-row-actions { align-self: start; margin-top: 5px; padding-right: 4px; }
+.lead-workspace-list .spec-run-row .audience-row-actions > button { height: 24px; min-height: 24px; width: 22px; }
+.lead-workspace-list .spec-run-row .audience-list-main { padding-right: 30px; }
+.lead-workspace-list .spec-run-row:has(.search-sidebar-toggle) .audience-list-main { padding-right: 52px; }
+.search-sidebar-copy { gap: 3px; }
 .search-sidebar-copy strong {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   display: -webkit-box;
-  line-height: 1.3;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.45;
   white-space: normal;
 }
+.lead-workspace-list .active .search-sidebar-copy strong { font-weight: 600; }
+.search-sidebar-copy small { font-size: 11px; line-height: 1.35; }
+.lead-workspace-list .audience-folder-main span { font-size: 13px; font-weight: 500; }
+
+/* Heading actions (new folder) sit at the right edge, not stretched like the rows' buttons. */
+.lead-workspace-heading button { flex: none; width: auto; }
