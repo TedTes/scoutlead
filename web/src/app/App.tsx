@@ -16,6 +16,7 @@ import {
   Pencil,
   PlayCircle,
   RotateCcw,
+  RotateCw,
   Plus,
   Send,
   Star,
@@ -133,6 +134,7 @@ function AppShell({
   const [deleteAudience, setDeleteAudience] = useState<Territory | null>(null);
   const [editFolder, setEditFolder] = useState<AudienceFolder | "new" | null>(null);
   const [deleteFolder, setDeleteFolder] = useState<AudienceFolder | null>(null);
+  const [rerunSearch, setRerunSearch] = useState<SidebarSearch | null>(null);
   const [moveAudience, setMoveAudience] = useState<Territory | null>(null);
   const [newAudienceFolderId, setNewAudienceFolderId] = useState("");
   const [savedPromptRunId, setSavedPromptRunId] = useState<string>();
@@ -302,7 +304,20 @@ function AppShell({
       onOpenRun={(runId) => openSpecRun(runId)}
       onRename={() => { setRunMenuId(""); setRenameSearch(search); }}
       onMove={() => { setRunMenuId(""); setMoveSearch(search); }}
-      onReuse={() => void reuseRunSettings(search.runs[0])} />;
+      onReuse={() => void reuseRunSettings(search.runs[0])}
+      onRunAgain={() => { setRunMenuId(""); setRerunSearch(search); }} />;
+  };
+  const runSearchAgain = async (search: SidebarSearch) => {
+    if (!selectedProductId) return;
+    const current = await territoryApi.getSearchSpec(selectedProductId);
+    const restored = await territoryApi.restoreSearchSpec(selectedProductId, current.version, search.runs[0].id);
+    const started = await territoryApi.runSearchSpec(selectedProductId, restored.version, crypto.randomUUID());
+    await refreshDiscoveryRuns();
+    const known = new Set(search.runs.map((run) => run.id));
+    const newest = [...started.runs].filter((run) => !known.has(run.id))
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+    if (newest) openSpecRun(newest.id);
+    showToast({ title: "Search started", message: "New leads appear as they’re found.", tone: "green" });
   };
   const reuseRunSettings = async (run: DiscoveryRun) => {
     setRunMenuId("");
@@ -836,14 +851,8 @@ function AppShell({
                 toolbarHost: isGlobalResultsView ? workflowToolbarHost : undefined,
                 runId: runPageId || undefined,
                 runHeader: runPageId ? (runPageRun ? <SearchRunHeader run={runPageRun}
-                  counts={workspaceLeadPageProductId === `run:${runPageId}` ? workspaceLeadPage?.counts : undefined}
                   onPoll={refreshDiscoveryRuns} onMatchedChange={bumpLeadList}
-                  onStop={() => stopSpecRun(runPageRun)}
-                  onEditAndRun={() => reuseRunSettings(runPageRun)}
-                  onRename={() => {
-                    const search = sidebarSearches.find((item) => item.runs.some((run) => run.id === runPageRun.id));
-                    if (search) setRenameSearch(search);
-                  }} />
+                  onStop={() => stopSpecRun(runPageRun)} />
                   : <p className="search-run-loading" role="status">Loading this search…</p>) : undefined,
               },
               {
@@ -965,6 +974,20 @@ function AppShell({
               await renameAudienceFolder(editFolder.id, name);
             }
             setEditFolder(null);
+          }}
+        />
+      ) : null}
+      {rerunSearch ? (
+        <RunAgainDialog
+          name={rerunSearch.name}
+          onClose={() => setRerunSearch(null)}
+          onRun={async () => {
+            try {
+              await runSearchAgain(rerunSearch);
+              setRerunSearch(null);
+            } catch (cause) {
+              showToast({ title: "Couldn’t run this search again", message: cause instanceof Error ? cause.message : String(cause), tone: "red" });
+            }
           }}
         />
       ) : null}
@@ -1133,7 +1156,7 @@ function SidebarPager({ label, page, pages, onPage }: {
 }
 
 function SearchSidebarRow({
-  menuOpen, onMenuToggle, onMove, onOpenRun, onRename, onReuse, onToggle, open, search, selectedRunId,
+  menuOpen, onMenuToggle, onMove, onOpenRun, onRename, onReuse, onRunAgain, onToggle, open, search, selectedRunId,
 }: {
   menuOpen: boolean;
   onMenuToggle: () => void;
@@ -1141,6 +1164,7 @@ function SearchSidebarRow({
   onOpenRun: (runId: string) => void;
   onRename: () => void;
   onReuse: () => void;
+  onRunAgain: () => void;
   onToggle: () => void;
   open: boolean;
   search: SidebarSearch;
@@ -1179,6 +1203,7 @@ function SearchSidebarRow({
         <button ref={menuButtonRef} aria-expanded={menuOpen} aria-label={`Actions for ${search.name}`} type="button" onClick={onMenuToggle}><MoreVertical size={15} /></button>
         {menuOpen ? createPortal(
           <div ref={menuRef} className="audience-sidebar-menu" style={menuStyle}>
+            <button type="button" onClick={onRunAgain}><RotateCw size={13} />Run again</button>
             <button type="button" onClick={onReuse}><RotateCcw size={13} />Use these settings</button>
             <button type="button" onClick={onRename}><Pencil size={13} />Rename</button>
             <button type="button" onClick={onMove}><FolderInput size={13} />Move to folder</button>
@@ -1376,6 +1401,20 @@ function FolderEditorDialog({
       <label><span>Folder name</span><input autoFocus maxLength={100} placeholder="For example, Roofers" value={name} onChange={(event) => setName(event.target.value)} /></label>
       <div className="dialog-actions audience-dialog-actions"><button className="secondary" type="button" onClick={onClose}>Cancel</button><button className="runbtn" disabled={!cleaned || saving} type="submit">{saving ? "Saving…" : folder ? "Save" : <><Plus size={14} />Create folder</>}</button></div>
     </form>
+  </Modal>;
+}
+
+function RunAgainDialog({ name, onClose, onRun }: { name: string; onClose: () => void; onRun: () => Promise<void> }) {
+  const [running, setRunning] = useState(false);
+  return <Modal title="Run this search again?" onClose={onClose}>
+    <div className="audience-delete-dialog">
+      <p>Search the sources again for <strong>{name}</strong>, with the same settings. New leads are added to this search; leads you already have stay as they are.</p>
+      <p className="find-leads-muted">This replaces the settings currently open in Find leads, and uses source credits like any search.</p>
+      <div className="dialog-actions audience-dialog-actions">
+        <button className="secondary" type="button" onClick={onClose}>Cancel</button>
+        <button className="runbtn" disabled={running} type="button" onClick={async () => { setRunning(true); try { await onRun(); } finally { setRunning(false); } }}>{running ? "Starting…" : "Run again"}</button>
+      </div>
+    </div>
   </Modal>;
 }
 

@@ -22537,21 +22537,6 @@ details.find-leads-notes ul {
 }
 .run-lead-source:hover { color: var(--text); }
 
-.run-lead-type-only {
-  border-top: 1px dashed var(--line-strong);
-  margin-top: 16px;
-  padding-top: 12px;
-}
-.run-lead-type-only > header {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin-bottom: 8px;
-}
-.run-lead-type-only > header strong { font-size: 13px; }
-.run-lead-type-only > header span { color: var(--muted); font-size: 12px; }
-.run-lead-type-only .run-lead-card { opacity: 0.86; }
-
 /* Find leads: evidence ranking and public lists. */
 .find-leads-evidence {
   display: flex;
@@ -23013,29 +22998,37 @@ details.find-leads-notes ul {
 /* Heading actions (new folder) sit at the right edge, not stretched like the rows' buttons. */
 .lead-workspace-heading button { flex: none; width: auto; }
 
-/* A search's header spans the list and the open lead: one compact strip, the title as a subtitle. */
+/* A search's header spans the list and the open lead: one quiet line, the title as a subtitle. */
 .results-workspace > .search-run-header {
   background: var(--panel);
   border-bottom: 1px solid var(--line);
-  gap: 4px;
-  padding: 10px 18px;
+  gap: 0;
+  padding: 9px 18px;
 }
 .results-workspace:not(.has-detail) > .search-run-header {
   background: transparent;
-  padding: 4px 0 12px;
+  padding: 2px 0 12px;
 }
-.results-workspace > .search-run-header .search-run-title { align-items: center; }
-.results-workspace > .search-run-header .search-run-title > div:first-child {
+.results-workspace > .search-run-header .search-run-title {
   align-items: baseline;
-  display: flex;
   flex-wrap: wrap;
   gap: 2px 14px;
+  justify-content: flex-start;
 }
 .results-workspace > .search-run-header .search-run-title h1 {
   font-size: 14px;
-  font-weight: 650;
+  font-weight: 600;
   margin: 0;
   max-width: 100%;
 }
-.results-workspace > .search-run-header .search-run-actions button { padding: 5px 8px; }
-.results-workspace > .search-run-header .search-run-summary { font-size: 11.5px; }
+.results-workspace > .search-run-header .search-run-title p { font-size: 12px; }
+.results-workspace > .search-run-header .search-run-status { font-weight: 500; }
+.search-run-stop {
+  align-items: center;
+  align-self: center;
+  display: inline-flex;
+  font-size: 12px;
+  gap: 5px;
+  margin-left: auto;
+  padding: 4px 10px;
+}

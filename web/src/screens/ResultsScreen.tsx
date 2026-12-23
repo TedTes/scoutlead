@@ -835,12 +835,15 @@ export function ResultsScreen({
     }
   };
 
-  // Leads with evidence first; type-and-place-only leads are listed apart, never as matches.
+  // Leads with evidence first, then ones known only by business type and place. The "Type only" tag
+  // is shown only when the list mixes both, where it tells them apart; on its own it's noise.
   const typeOnlyContacts = visibleContacts.filter((contact) => contact.evidence?.label === "category");
   const matchedContacts = visibleContacts.filter((contact) => contact.evidence?.label !== "category");
+  const mixedEvidence = matchedContacts.length > 0 && typeOnlyContacts.length > 0;
   const renderLeadCard = (contact: DiscoveryResult) => runId ? (
     <RunLeadCard
       contact={contact}
+      showTypeOnly={mixedEvidence}
       dismissedView={workflowView === "dismissed"}
       key={contact.id}
       selectionChecked={bulkSelectedContactIds.includes(contact.id)}
@@ -1029,14 +1032,7 @@ export function ResultsScreen({
             </section>
           ) : visibleContacts.length ? (
             runId ? <>
-              {matchedContacts.length ? <ul className="contact-card-list">{matchedContacts.map(renderLeadCard)}</ul> : null}
-              {typeOnlyContacts.length ? <section className="run-lead-type-only" aria-label="Business type only">
-                <header>
-                  <strong>Business type only</strong>
-                  <span>These match the business type and place, with no other evidence yet. A plain list, not matches.</span>
-                </header>
-                <ul className="contact-card-list">{typeOnlyContacts.map(renderLeadCard)}</ul>
-              </section> : null}
+              <ul className="contact-card-list">{[...matchedContacts, ...typeOnlyContacts].map(renderLeadCard)}</ul>
             </> : <ul className="contact-card-list">
               {visibleContacts.map(renderLeadCard)}
             </ul>
@@ -4064,9 +4060,12 @@ const DISMISS_REASONS = [
 /** A lead on a Find leads run's page: what it is, why it matched, its stage, and quick triage. */
 function RunLeadCard({
   contact, dismissedView, onDismiss, onOpen, onRestore, onToggleSelection, onToggleShortlist, selected, selectionChecked,
+  showTypeOnly = false,
 }: {
   contact: DiscoveryResult;
   dismissedView: boolean;
+  /** Tag leads known only by business type, when the list also has leads with evidence. */
+  showTypeOnly?: boolean;
   onDismiss: (reason: string) => void;
   onOpen: () => void;
   onRestore: () => void;
@@ -4153,7 +4152,8 @@ function RunLeadCard({
             {dismissedView && contact.review_note
               ? <span className="run-lead-dismiss-note" title={contact.review_note}>{contact.review_note}</span>
               : <>
-                {evidence ? <span className={`run-lead-evidence is-${evidence.label}`} title={EVIDENCE_HINTS[evidence.label]}>
+                {evidence && (evidence.label !== "category" || showTypeOnly)
+                  ? <span className={`run-lead-evidence is-${evidence.label}`} title={EVIDENCE_HINTS[evidence.label]}>
                   {EVIDENCE_LABELS[evidence.label]}
                 </span> : null}
                 {evidence?.why && !found.includes(evidence.why) ? <span title={evidence.why}>
