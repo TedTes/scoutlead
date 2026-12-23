@@ -78,6 +78,7 @@ import type {
 import { defaultExportFileName } from "../utils/export-file";
 import { formatDate, publicLink } from "../utils/format";
 import { workflowViewLabel } from "../utils/status";
+import { SavedSearchHeader } from "../components/SearchRunHeader";
 import {
   getAddress,
   getContactName,
@@ -827,7 +828,8 @@ export function ResultsScreen({
   const changeRunLeadStage = async (contact: DiscoveryResult, change: LeadUpdateInput, done: string) => {
     try {
       await updateLead(contact.id, change);
-      await reloadLeads(workflowView, workspaceLeadPage?.offset || 0);
+      // A saved search's leads update in place; a run's page is reloaded.
+      if (runId) await reloadLeads(workflowView, workspaceLeadPage?.offset || 0);
       void refreshWorkspaceOverview().catch(() => {});
       showToast({ title: done, tone: "green" });
     } catch (error) {
@@ -840,7 +842,7 @@ export function ResultsScreen({
   const typeOnlyContacts = visibleContacts.filter((contact) => contact.evidence?.label === "category");
   const matchedContacts = visibleContacts.filter((contact) => contact.evidence?.label !== "category");
   const mixedEvidence = matchedContacts.length > 0 && typeOnlyContacts.length > 0;
-  const renderLeadCard = (contact: DiscoveryResult) => runId ? (
+  const renderLeadCard = (contact: DiscoveryResult) => runId || isAudienceView ? (
     <RunLeadCard
       contact={contact}
       showTypeOnly={mixedEvidence}
@@ -993,7 +995,7 @@ export function ResultsScreen({
     <section className={detailContact ? "results-workspace has-detail" : "results-workspace"}>
       {toolbarHost ? createPortal(toolbar, toolbarHost) : (
         <div className="results-controlbar">
-          {activeProfile ? (
+          {activeProfile && !isAudienceView ? (
             <nav aria-label="Saved search context" className="results-breadcrumb">
               <span>Saved searches</span>
               <span aria-hidden="true">/</span>
@@ -1007,8 +1009,10 @@ export function ResultsScreen({
         </div>
       )}
 
-      {/* A search's title sits above both the lead list and the open lead. */}
-      {runHeader}
+      {/* A search's title sits above both the lead list and the open lead. Saved audience searches
+          get the same header. */}
+      {runHeader ?? (isAudienceView && activeProfile
+        ? <SavedSearchHeader profile={activeProfile} leads={visibleProfileBatch?.result_count ?? contacts.length} /> : null)}
       <div className={detailContact ? "results-body has-detail" : "results-body"}>
         <section className="lead-feed-pane" aria-label="Lead list">
           {runId ? <RunPublicLists runId={runId} api={territoryApi} /> : null}
@@ -1031,7 +1035,7 @@ export function ResultsScreen({
               </div>
             </section>
           ) : visibleContacts.length ? (
-            runId ? <>
+            runId || isAudienceView ? <>
               <ul className="contact-card-list">{[...matchedContacts, ...typeOnlyContacts].map(renderLeadCard)}</ul>
             </> : <ul className="contact-card-list">
               {visibleContacts.map(renderLeadCard)}

@@ -1,6 +1,6 @@
 import { LoaderCircle, Square } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { DiscoveryRun } from "../types/domain";
+import type { DiscoveryRun, Territory } from "../types/domain";
 
 const RUN_STATE: Record<string, { label: string; tone: string }> = {
   running: { label: "Searching", tone: "running" },
@@ -32,6 +32,12 @@ export function specRunState(run: DiscoveryRun) {
 export function runPlaces(run: DiscoveryRun) {
   return Array.isArray(run.source_inputs?.search_places)
     ? (run.source_inputs.search_places as string[]).map((place) => place.split(",")[0]) : [];
+}
+
+export function savedSearchPlaces(profile: Territory) {
+  return profile.locations?.length
+    ? profile.locations.map((location) => location.label.split(",")[0]).join(", ")
+    : (profile.place_label || profile.city || "").split(",")[0];
 }
 
 /** What a run's empty lead list should say, by how the run went. */
@@ -105,6 +111,28 @@ export function SearchRunHeader({
       </p>
       {running ? <button type="button" className="secondary search-run-stop" disabled={stopping} onClick={() => void stop()}>
         <Square size={11} />{stopping ? "Stopping…" : "Stop"}</button> : null}
+    </div>
+  </header>;
+}
+
+/** The same one-line header for a saved search: its name, places, leads and last run. */
+export function SavedSearchHeader({ leads, profile }: { leads: number; profile: Territory }) {
+  const places = savedSearchPlaces(profile);
+  const when = new Date(profile.last_run_at || profile.created_at).toLocaleString(undefined, {
+    month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+  });
+  return <header className="search-run-header">
+    <div className="search-run-title">
+      <h1 title={profile.label}>{profile.label}</h1>
+      <p>
+        <span className="search-run-status is-done">
+          <span className={`spec-run-dot ${profile.status === "archived" ? "is-empty" : "is-done"}`} aria-hidden="true" />
+          {profile.status === "archived" ? "Archived" : "Finished"}
+        </span>
+        <span>{leads} {leads === 1 ? "lead" : "leads"}</span>
+        {places ? <span title={places}>{places}</span> : null}
+        <span>{when}</span>
+      </p>
     </div>
   </header>;
 }

@@ -38,7 +38,7 @@ import {
 import { createPortal } from "react-dom";
 import { AccountMenu } from "../components/AccountMenu";
 import { ProductSwitcher } from "../components/ProductSwitcher";
-import { SearchRunHeader, runEmptyCopy, searchTitle, specRunState } from "../components/SearchRunHeader";
+import { SearchRunHeader, runEmptyCopy, savedSearchPlaces, searchTitle, specRunState } from "../components/SearchRunHeader";
 import { renderScreen } from "../routes/screen-router";
 import { AccountSettingsNavigation, AccountSettingsScreen, settingsSections, type SettingsSection } from "../screens/AccountSettingsScreen";
 import { TraceDebugScreen } from "../screens/TraceDebugScreen";
@@ -1018,6 +1018,7 @@ function AppShell({
   );
 }
 
+/** A saved audience search, shown like a Find leads search: name, then where and when. */
 function AudienceSidebarRow({
   menuOpen,
   onDelete,
@@ -1040,18 +1041,25 @@ function AudienceSidebarRow({
   switching: boolean;
 }) {
   const { menuButtonRef, menuRef, menuStyle } = useSidebarMenu(menuOpen, onMenuToggle);
+  const places = savedSearchPlaces(profile);
+  const when = new Date(profile.last_run_at || profile.created_at)
+    .toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  const detail = [places, when].filter(Boolean).join(" · ");
+  const archived = profile.status === "archived";
 
-  return <div className="audience-list-row">
-    <button className={`audience-list-main ${selected ? "active" : ""}`} aria-label={profile.label} title={profile.label} type="button" onClick={onOpen}>
-      {switching ? <LoaderCircle className="lead-workspace-icon sl-spin-icon" size={15} /> : <Users className="lead-workspace-icon" size={15} />}
-      <span className="audience-list-copy"><strong>{profile.label}</strong><small>{profile.locations?.length ? (profile.locations.length === 1 ? profile.locations[0].label : `${profile.locations.length} cities`) : `${profile.place_label || profile.city} · ${profile.radius_km} km`}</small></span>
+  return <div className="audience-list-row spec-run-row">
+    <button className={`audience-list-main ${selected ? "active" : ""}`} aria-label={`${profile.label}, ${detail}`}
+      title={`${profile.label}\n${detail}`} type="button" onClick={onOpen}>
+      {switching ? <LoaderCircle className="lead-workspace-icon sl-spin-icon" size={15} />
+        : <span className={`spec-run-dot ${archived ? "is-empty" : "is-done"}`} aria-hidden="true" />}
+      <span className="audience-list-copy search-sidebar-copy"><strong>{profile.label}</strong><small>{detail}</small></span>
     </button>
     <div className="audience-row-actions">
       <button ref={menuButtonRef} aria-expanded={menuOpen} aria-label={`Actions for ${profile.label}`} type="button" onClick={onMenuToggle}><MoreVertical size={15} /></button>
       {menuOpen ? createPortal(
         <div ref={menuRef} className="audience-sidebar-menu" style={menuStyle}>
-          <button aria-label={`Move ${profile.label}`} type="button" onClick={onMove}><Folder size={13} />Move</button>
           <button aria-label={`Rename ${profile.label}`} type="button" onClick={onRename}><Pencil size={13} />Rename</button>
+          <button aria-label={`Move ${profile.label}`} type="button" onClick={onMove}><FolderInput size={13} />Move to folder</button>
           <button aria-label={`Delete ${profile.label}`} className="is-danger" type="button" onClick={onDelete}><Trash2 size={13} />Delete</button>
         </div>,
         document.body,
