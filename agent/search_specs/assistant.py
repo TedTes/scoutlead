@@ -20,7 +20,9 @@ from ai_controls.service import AIControl
 from business_index.contracts import fact_catalog_for_prompt
 from db.models import ProductModel, ProductSearchSpecModel
 from products.signal_suggestions import _public_page_text
-from search_specs.check import CHANNEL_CAPABILITY, channel_sources, resolve_place, search_terms, signal_predicate
+from search_specs.check import (
+    CHANNEL_CAPABILITY, channel_sources, is_long_keyword_list, resolve_place, search_terms, signal_predicate,
+)
 from search_specs.schemas import (
     MAX_LEADS_PER_RUN,
     BuyerSuggestions, BuyerType, MissingSource, SearchSpec, SpecAudience, SpecPublicSource, SpecSignal,
@@ -93,6 +95,11 @@ class AIPublicSource(BaseModel):
     short: str = Field(default="", max_length=40)
 
 
+class AITermRewrite(BaseModel):
+    id: str = Field(min_length=1, max_length=64)
+    keywords: str = Field(min_length=2, max_length=180)
+
+
 class AISuggestions(_TrimmedLists):
     summary: str = Field(default="", max_length=300)
     buyer_types: list[AIBuyerType] = Field(default_factory=list, max_length=5)
@@ -102,6 +109,7 @@ class AISuggestions(_TrimmedLists):
     evidence_main: Literal["need", "trigger", "fit_fact"] | None = None
     evidence_second: Literal["need", "trigger", "fit_fact"] | None = None
     public_sources: list[AIPublicSource] = Field(default_factory=list, max_length=4)
+    rewrite_terms: list[AITermRewrite] = Field(default_factory=list, max_length=8)
 
 
 class AIRefine(_TrimmedLists):
@@ -156,7 +164,10 @@ SUGGEST_SYSTEM = (
     "(for example 'Snow removal' or 'Contract awards'). "
     "Suggest only signals ScoutLead can check with the facts catalog; leave out ones it cannot check. "
     "When already_in_search is given, the user already has those buyer types and lists: suggest only kinds "
-    "of business and lists that are not there, never the same kind again under other words."
+    "of business and lists that are not there, never the same kind again under other words. "
+    "When long_search_terms is given, those buyer types search with one long run of words. For each, return "
+    "rewrite_terms with its id and keywords as one to three separate search terms joined by commas, following "
+    "the same rules as buyer type keywords and keeping the same kind of business."
 )
 
 
@@ -214,8 +225,14 @@ def validate_suggestions(raw: AISuggestions, registry: SourceProviderRegistry) -
             id=stable_id(item.name + url), name=item.name, url=url, shows=item.shows, filter=item.filter,
             strength=item.strength, short=item.short,
         ))
+    rewritten = {}
+    for item in raw.rewrite_terms:
+        keywords = ", ".join(search_terms(clean_keywords(item.keywords)))
+        if len(keywords) >= 3 and not is_long_keyword_list(keywords):
+            rewritten[item.id] = keywords
     return BuyerSuggestions(
         summary=raw.summary, buyer_types=buyer_types, signals=signals, missing_sources=missing,
+        rewritten_terms=rewritten,
         country_code=raw.country_code, evidence_main=raw.evidence_main,
         evidence_second=raw.evidence_second if raw.evidence_second != raw.evidence_main else None,
         public_sources=sources,
@@ -260,12 +277,16 @@ def generate_suggestions(
                       "facts": fact_catalog_for_prompt(registry)}
     if current_spec:
         prompt_context["already_in_search"] = _already_in_search(current_spec)
+    long_terms = long_keyword_audiences(current_spec)
+    if long_terms:
+        prompt_context["long_search_terms"] = long_terms
     raw = client.generate_object(
         task="product_buyer_suggestions", system=SUGGEST_SYSTEM,
         prompt="Suggest who to search for as potential customers of this product.",
         response_model=AISuggestions, context=prompt_context,
     )
-    suggestions = validate_suggestions(raw, registry)
+    suggestions = validate_suggestions(raw, registry).model_copy(
+        update={"rewrite_requested": [item["id"] for item in long_terms]})
     # Lists are AI suggestions: keep only those whose site answers, and find switched-off ones that died.
     waiting_lists = [str(item.get("url") or "") for item in current_spec.get("sources") or [] if not item.get("enabled")]
     suggested = [source.url for source in suggestions.public_sources]
@@ -286,28 +307,41 @@ def generate_suggestions(
         row.version = 1
     else:
         spec = SearchSpec.model_validate(row.spec)
-        refreshed = merge_suggestions(refresh_audience_keywords(spec, suggestions), suggestions, dead_urls=dead)
+        sent = {item["id"]: str(item.get("keywords") or "") for item in long_terms}
+        refreshed = merge_suggestions(
+            refresh_audience_keywords(spec, suggestions, sent=sent), suggestions, dead_urls=dead)
         if refreshed != spec:
             row.spec = refreshed.model_dump(mode="json")
             row.version += 1
     session.commit()
 
 
-def is_long_keyword_list(keywords: str) -> bool:
-    """The old format: one long run of words instead of separate search terms."""
-    terms = search_terms(keywords)
-    return len(terms) == 1 and len(terms[0].split()) > 4
+def long_keyword_audiences(spec: dict) -> list[dict]:
+    """Business types still searching with one long run of words, for the AI to split into terms."""
+    return [{"id": item["id"], "label": item.get("label"), "keywords": item.get("keywords")}
+            for item in spec.get("audiences") or []
+            if item.get("id") and is_long_keyword_list(str(item.get("keywords") or ""))]
 
 
-def refresh_audience_keywords(spec: SearchSpec, suggestions: BuyerSuggestions) -> SearchSpec:
-    """Give audiences still on an old long word list the new suggestion's terms, matched by label."""
+def refresh_audience_keywords(
+    spec: SearchSpec, suggestions: BuyerSuggestions, *, sent: dict[str, str] | None = None,
+) -> SearchSpec:
+    """Give audiences still on an old long word list short terms: the AI's rewrite for that audience,
+    else a new suggestion with the same label.
+
+    ``sent`` holds the keywords the AI saw, by audience id. When given, an audience changes only while
+    it still has exactly those keywords: an edit made while the AI worked is never replaced by anything
+    from that answer, neither the rewrite nor a same-named suggestion.
+    """
     by_label = {buyer.label.casefold(): buyer.keywords for buyer in suggestions.buyer_types}
-    audiences = [
-        audience.model_copy(update={"keywords": by_label[audience.label.casefold()]})
-        if is_long_keyword_list(audience.keywords) and audience.label.casefold() in by_label
-        else audience
-        for audience in spec.audiences
-    ]
+    audiences = []
+    for audience in spec.audiences:
+        unchanged = sent is None or sent.get(audience.id) == audience.keywords
+        if unchanged and is_long_keyword_list(audience.keywords):
+            keywords = suggestions.rewritten_terms.get(audience.id) or by_label.get(audience.label.casefold())
+            if keywords:
+                audience = audience.model_copy(update={"keywords": keywords})
+        audiences.append(audience)
     return spec.model_copy(update={"audiences": audiences})
 
 

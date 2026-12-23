@@ -146,6 +146,10 @@ class BuyerSuggestions(BaseModel):
     evidence_main: EvidenceKind | None = None
     evidence_second: EvidenceKind | None = None
     public_sources: list[SpecPublicSource] = Field(default_factory=list)
+    # Short search terms for business types still on one long phrase, by audience id.
+    rewritten_terms: dict[str, str] = Field(default_factory=dict)
+    # Audience ids a rewrite was asked for, so it's asked once rather than on every page load.
+    rewrite_requested: list[str] = Field(default_factory=list)
 
 
 class SpecRunRead(BaseModel):

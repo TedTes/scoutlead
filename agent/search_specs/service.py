@@ -21,7 +21,7 @@ from job_queue.schemas import JobStatus, JobType
 from products.discovery_policy import validate_google_places_query
 from products.schemas import ProductRead
 from business_index.public_lists import source_criteria
-from search_specs.check import COUNTRY_NAMES, check_spec, place_query_label, signal_predicate
+from search_specs.check import COUNTRY_NAMES, check_spec, is_long_keyword_list, place_query_label, signal_predicate
 from search_specs.naming import distinguishing_filter, search_key, search_name
 from search_specs.schemas import (
     BuyerSuggestions, BuyerType, PlannedSearch, SearchSpec, SearchSpecRead, SearchSpecRun, SearchSpecSave, SearchUpdate,
@@ -118,13 +118,25 @@ def recover_stuck_jobs(session: Session, row: ProductSearchSpecModel) -> None:
             row.refine_reply = error or REFINE_FAILED
 
 
+def _needs_term_rewrite(row: ProductSearchSpecModel) -> bool:
+    """A business type still on one long phrase searches badly: ask the AI once to split it into terms."""
+    if row.suggestions_status != "ready" or row.version == 0:
+        return False
+    asked = set((row.suggestions or {}).get("rewrite_requested") or [])
+    return any(
+        audience.get("id") and audience["id"] not in asked
+        and is_long_keyword_list(str(audience.get("keywords") or ""))
+        for audience in (row.spec or {}).get("audiences") or []
+    )
+
+
 def read_spec(
     session: Session, product: ProductModel, registry: SourceProviderRegistry, *, start_suggestions: bool = True,
 ) -> SearchSpecRead:
     row = get_spec_row(session, product)
     recover_stuck_jobs(session, row)
     if start_suggestions and not product.archived_at:
-        ensure_suggestions(session, product, row)
+        ensure_suggestions(session, product, row, force=_needs_term_rewrite(row))
     session.commit()
     spec = SearchSpec.model_validate(row.spec)
     suggestions = BuyerSuggestions.model_validate(row.suggestions) if row.suggestions else None

@@ -110,6 +110,12 @@ def search_terms(keywords: str) -> list[str]:
     return terms[:MAX_TERMS_PER_AUDIENCE]
 
 
+def is_long_keyword_list(keywords: str) -> bool:
+    """The old format: one long run of words instead of separate search terms."""
+    terms = search_terms(keywords)
+    return len(terms) == 1 and len(terms[0].split()) > 4
+
+
 def audience_query(keywords: str, channel: Channel, place: str | None, country: str | None) -> str:
     where = place or COUNTRY_NAMES.get(country or "", "")
     if channel == "local":

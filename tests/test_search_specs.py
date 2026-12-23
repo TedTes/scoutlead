@@ -719,6 +719,85 @@ def test_suggestions_keep_only_lists_whose_site_answers(engine):
         assert [item.name for item in view.spec.sources] == ["Real awards"]
 
 
+def test_a_long_phrase_is_split_into_search_terms_once_by_the_ai(engine):
+    from search_specs.assistant import AITermRewrite
+
+    reg = registry(web=True)
+    with Session(engine, expire_on_commit=False) as session:
+        product = _product(session)
+        read_spec(session, product, reg)
+        job = session.scalar(select(QueueJobModel).where(QueueJobModel.type == JobType.PRODUCT_SEARCH_SUGGEST.value))
+        generate_suggestions(session, FakeAI(AISuggestions(country_code="CA", buyer_types=[
+            AIBuyerType(label="General contractors", keywords="general contractor", channel="local")])), job, reg)
+        view = read_spec(session, product, reg)
+        long_phrase = SpecAudience(id="shops", label="E-commerce retailers", channel="web",
+                                   keywords="online shops boutiques fashion home decor product sellers")
+        save_spec(session, product, SearchSpecSave(base_version=view.version, spec=view.spec.model_copy(
+            update={"audiences": [*view.spec.audiences, long_phrase]})), reg)
+
+        # Opening the search asks once for terms; the AI sees which item to split.
+        read_spec(session, product, reg)
+        jobs = session.scalars(select(QueueJobModel).where(
+            QueueJobModel.type == JobType.PRODUCT_SEARCH_SUGGEST.value).order_by(QueueJobModel.created_at)).all()
+        assert len(jobs) == 2
+        contexts = []
+
+        class Capturing(FakeAI):
+            def generate_object(self, *, context, **kwargs):
+                contexts.append(context)
+                return super().generate_object(**kwargs)
+        ai = Capturing(AISuggestions(country_code="CA", rewrite_terms=[
+            AITermRewrite(id="shops", keywords="online boutique, home decor store, clothing store")]))
+        generate_suggestions(session, ai, jobs[-1], reg)
+        assert contexts[0]["long_search_terms"] == [{
+            "id": "shops", "label": "E-commerce retailers",
+            "keywords": "online shops boutiques fashion home decor product sellers"}]
+        view = read_spec(session, product, reg)
+        shops = next(audience for audience in view.spec.audiences if audience.id == "shops")
+        assert shops.keywords == "online boutique, home decor store, clothing store"
+        assert len(session.scalars(select(QueueJobModel).where(
+            QueueJobModel.type == JobType.PRODUCT_SEARCH_SUGGEST.value)).all()) == 2
+
+
+def test_an_ai_rewrite_never_replaces_keywords_the_user_changed_meanwhile():
+    suggestions = BuyerSuggestions(rewritten_terms={"shops": "online boutique, gift shop"})
+    sent = {"shops": "online shops boutiques fashion home decor product sellers"}
+    unchanged = SearchSpec(audiences=[SpecAudience(id="shops", label="Shops", keywords=sent["shops"])])
+    edited = SearchSpec(audiences=[SpecAudience(
+        id="shops", label="Shops", keywords="handmade jewellery makers and small craft studios")])
+    assert refresh_audience_keywords(unchanged, suggestions, sent=sent).audiences[0].keywords == \
+        "online boutique, gift shop"
+    assert refresh_audience_keywords(edited, suggestions, sent=sent).audiences[0].keywords == \
+        "handmade jewellery makers and small craft studios"
+    # Nor by a suggestion with the same name from that same answer.
+    same_name = BuyerSuggestions(buyer_types=[BuyerType(label="Shops", keywords="gift shop", channel="web")])
+    assert refresh_audience_keywords(edited, same_name, sent=sent).audiences[0].keywords == \
+        "handmade jewellery makers and small craft studios"
+    assert refresh_audience_keywords(edited, same_name, sent={}).audiences[0].keywords == \
+        "handmade jewellery makers and small craft studios"
+    assert refresh_audience_keywords(unchanged, same_name, sent=sent).audiences[0].keywords == "gift shop"
+
+
+def test_the_ai_is_asked_only_once_even_when_it_leaves_a_phrase_as_it_was(engine):
+    reg = registry(web=True)
+    with Session(engine, expire_on_commit=False) as session:
+        product = _product(session)
+        read_spec(session, product, reg)
+        job = session.scalar(select(QueueJobModel).where(QueueJobModel.type == JobType.PRODUCT_SEARCH_SUGGEST.value))
+        generate_suggestions(session, FakeAI(AISuggestions(country_code="CA")), job, reg)
+        save_spec(session, product, SearchSpecSave(base_version=read_spec(session, product, reg).version,
+                                                   spec=SearchSpec(country_code="CA", audiences=[SpecAudience(
+            id="shops", label="Shops", channel="web",
+            keywords="online shops boutiques fashion home decor product sellers")])), reg)
+        read_spec(session, product, reg)
+        jobs = session.scalars(select(QueueJobModel).where(
+            QueueJobModel.type == JobType.PRODUCT_SEARCH_SUGGEST.value).order_by(QueueJobModel.created_at)).all()
+        generate_suggestions(session, FakeAI(AISuggestions(country_code="CA")), jobs[-1], reg)
+        read_spec(session, product, reg)
+        assert len(session.scalars(select(QueueJobModel).where(
+            QueueJobModel.type == JobType.PRODUCT_SEARCH_SUGGEST.value)).all()) == 2
+
+
 def test_refine_reply_says_what_changed_when_part_of_the_request_was_dropped(engine):
     reg = registry()
     with Session(engine, expire_on_commit=False) as session:
