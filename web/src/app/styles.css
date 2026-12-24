@@ -22511,20 +22511,6 @@ details.find-leads-notes ul {
 }
 
 /* Evidence label on run leads: what the lead matched on. */
-.run-lead-facts > .run-lead-evidence {
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 18px;
-  margin-right: 6px;
-  padding: 0 7px;
-}
-.run-lead-facts > .run-lead-evidence + span::before { content: none; }
-.run-lead-evidence.is-need { background: var(--amber-bg); color: var(--amber); }
-.run-lead-evidence.is-trigger { background: var(--green-bg); color: var(--green); }
-.run-lead-evidence.is-fit_fact { background: var(--panel-muted); color: var(--text); }
-.run-lead-evidence.is-category { background: var(--panel-muted); color: var(--muted); }
-
 .run-lead-source {
   align-items: center;
   color: var(--muted);

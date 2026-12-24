@@ -841,11 +841,9 @@ export function ResultsScreen({
   // is shown only when the list mixes both, where it tells them apart; on its own it's noise.
   const typeOnlyContacts = visibleContacts.filter((contact) => contact.evidence?.label === "category");
   const matchedContacts = visibleContacts.filter((contact) => contact.evidence?.label !== "category");
-  const mixedEvidence = matchedContacts.length > 0 && typeOnlyContacts.length > 0;
   const renderLeadCard = (contact: DiscoveryResult) => runId || isAudienceView ? (
     <RunLeadCard
       contact={contact}
-      showTypeOnly={mixedEvidence}
       dismissedView={workflowView === "dismissed"}
       key={contact.id}
       selectionChecked={bulkSelectedContactIds.includes(contact.id)}
@@ -4064,12 +4062,9 @@ const DISMISS_REASONS = [
 /** A lead on a Find leads run's page: what it is, why it matched, its stage, and quick triage. */
 function RunLeadCard({
   contact, dismissedView, onDismiss, onOpen, onRestore, onToggleSelection, onToggleShortlist, selected, selectionChecked,
-  showTypeOnly = false,
 }: {
   contact: DiscoveryResult;
   dismissedView: boolean;
-  /** Tag leads known only by business type, when the list also has leads with evidence. */
-  showTypeOnly?: boolean;
   onDismiss: (reason: string) => void;
   onOpen: () => void;
   onRestore: () => void;
@@ -4156,10 +4151,6 @@ function RunLeadCard({
             {dismissedView && contact.review_note
               ? <span className="run-lead-dismiss-note" title={contact.review_note}>{contact.review_note}</span>
               : <>
-                {evidence && (evidence.label !== "category" || showTypeOnly)
-                  ? <span className={`run-lead-evidence is-${evidence.label}`} title={EVIDENCE_HINTS[evidence.label]}>
-                  {EVIDENCE_LABELS[evidence.label]}
-                </span> : null}
                 {evidence?.why && !found.includes(evidence.why) ? <span title={evidence.why}>
                   <Check size={11} aria-hidden="true" />{evidence.why}
                 </span> : null}
@@ -4932,6 +4923,9 @@ function ContactDrawer({
                     <section className="drawer-opportunity-panel">
                       <div className="drawer-section-heading">
                         <h3>Matched signals</h3>
+                        {contact.evidence ? <span title={EVIDENCE_HINTS[contact.evidence.label]}>
+                          {EVIDENCE_LABELS[contact.evidence.label]}
+                        </span> : null}
                       </div>
                       {opportunity.services?.length ? <div className="drawer-matched-services">{opportunity.services.map((service) => <span key={service}>{service}</span>)}</div> : null}
                       {opportunityReasons.length ? (
