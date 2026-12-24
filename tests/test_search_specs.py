@@ -302,7 +302,7 @@ def test_refine_applies_structured_edits_and_resolves_places():
     edit = AIRefine(
         reply="Added Ottawa and Narnia, and electricians.",
         add_audiences=[AIBuyerType(label="Electricians", keywords="electrician", channel="local")],
-        places=["Ottawa", "Narnia"], required_signals=["Has a website"], limit=40,
+        places=["Ottawa", "Narnia"], required_signals=["Has a working website"], limit=40,
     )
     updated, notes = apply_refine(spec, edit, reg)
     assert [a.label for a in updated.audiences] == ["General contractors", "Electricians"]
@@ -357,7 +357,7 @@ def test_run_requires_a_runnable_spec_and_keeps_choices(engine):
         assert [task["provider_id"] for task in inputs["discovery_tasks"]] == ["google_places"]
         assert inputs["discovery_tasks"][0]["query"] == "general contractor in Toronto, Ontario"
         # "Bids on public tenders" can't be checked, so it takes no part in the run.
-        assert [(c["label"], c["required"]) for c in inputs["buyer_criteria"]] == [("Has a website", True)]
+        assert [(c["label"], c["required"]) for c in inputs["buyer_criteria"]] == [("Has a working website", True)]
         assert inputs["business_index_contract"]["search_contract"]["all_of"]
         assert session.scalar(select(QueueJobModel).where(QueueJobModel.type == JobType.PRODUCT_SEARCH_RUN.value))
 
@@ -495,7 +495,7 @@ def test_reruns_keep_their_search_name_and_a_different_search_gets_its_own(engin
         save_spec(session, product, SearchSpecSave(base_version=2, spec=contractors.model_copy(update={"signals": [
             SpecSignal(id="b", label="Has a phone", mode="required", attribute_key="website_status",
                        operator="equals", value="missing")]})), reg)
-        assert run("request-0104", 3).source_inputs["search_name"] == "General contractors · Toronto · Has a phone"
+        assert run("request-0104", 3).source_inputs["search_name"] == "General contractors · Toronto · Has no website"
 
 
 def test_migration_files_existing_runs_into_folders(engine, monkeypatch):
@@ -846,7 +846,7 @@ def test_change_summary_names_what_was_switched_off_or_removed():
         "audiences": [before.audiences[0], before.audiences[1].model_copy(update={"selected": False})],
         "signals": [],
     })
-    assert describe_changes(before, after) == "I switched off Electricians; removed the filter Has a website."
+    assert describe_changes(before, after) == "I switched off Electricians; removed the filter Has a working website."
     keywords_only = before.model_copy(update={
         "audiences": [before.audiences[0].model_copy(update={"keywords": "builder"}), before.audiences[1]]})
     assert describe_changes(before, keywords_only) == "I updated the search."
@@ -864,3 +864,42 @@ def test_an_ai_answer_with_one_item_too_many_or_a_plain_true_still_parses():
     assert [signal.value for signal in raw.signals] == ["true", "4.5"]
     assert AISuggestions.model_json_schema()["properties"]["buyer_types"]["maxItems"] == 5
     assert len(AIRefine.model_validate({"reply": "Done.", "places": ["Toronto"] * 7}).places) == 5
+
+
+def test_filters_are_named_after_what_they_check_and_only_the_strongest_start_on():
+    raw = AISuggestions(signals=[
+        AISignal(label="Business shows contact info but no booking link", attribute_key="public_phone_present",
+                 operator="equals", value="true", strength=2),
+        AISignal(label="Business lacks online booking system", attribute_key="online_booking_present",
+                 operator="equals", value="false", strength=5),
+        AISignal(label="Has no way to book online", attribute_key="online_booking_present",
+                 operator="equals", value="false", strength=5),
+        AISignal(label="Business has high online engagement", attribute_key="google_review_count",
+                 operator="greater_than", value="50", strength=2),
+        AISignal(label="Business is newly opened", attribute_key="domain_age_days",
+                 operator="less_than", value="365", strength=4),
+        AISignal(label="Has no working site", attribute_key="website_status", operator="in",
+                 value=None, strength=1),
+    ])
+    suggestions = validate_suggestions(raw, registry())
+    # The name says what is checked; two suggestions that check the same thing are one filter.
+    assert [signal.label for signal in suggestions.signals] == [
+        "Phone number on its website", "No online booking", "More than 50 Google reviews",
+        "Website domain under 1 year old",
+    ]
+    seeded = seed_from_suggestions(SearchSpec(), suggestions)
+    assert [(signal.label, signal.enabled) for signal in seeded.signals] == [
+        ("No online booking", True), ("Website domain under 1 year old", True),
+        ("Phone number on its website", False), ("More than 50 Google reviews", False),
+    ]
+
+
+def test_saved_filters_get_their_checked_name_and_keep_their_id():
+    signal = SpecSignal(id="kept", label="Business shows contact info but no booking link",
+                        attribute_key="public_phone_present", operator="equals", value=True)
+    assert (signal.id, signal.label) == ("kept", "Phone number on its website")
+    status = SpecSignal(id="s", label="x", attribute_key="website_status", operator="in",
+                        value=["missing", "not_listed", "unavailable", "parked"])
+    assert status.label == "No working website"
+    note = SpecSignal(id="n", label="Lists open job postings")
+    assert note.label == "Lists open job postings"

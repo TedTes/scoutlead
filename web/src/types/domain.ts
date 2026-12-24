@@ -1872,6 +1872,8 @@ export type SpecSignal = {
   value?: string | number | boolean | string[] | null;
   evidence_needed: string;
   enabled: boolean;
+  /** How directly it shows the need, 1 to 5, as the AI rated it. */
+  strength?: number | null;
 };
 export type EvidenceKind = "need" | "trigger" | "fit_fact";
 export type SpecPublicSource = {

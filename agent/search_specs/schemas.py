@@ -9,7 +9,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from business_index.contracts import fact_label
 
 # Most leads one run may ask for; keeps a run inside the daily source allowance.
 MAX_LEADS_PER_RUN = 40
@@ -57,6 +59,15 @@ class SpecSignal(SpecModel):
     value: str | float | bool | list[str] | None = None
     evidence_needed: str = Field(default="Public business evidence", max_length=240)
     enabled: bool = True
+    strength: Strength | None = Field(default=None, ge=1, le=5)
+
+    @model_validator(mode="after")
+    def _name_from_check(self) -> SpecSignal:
+        """A checkable filter is named after what it checks, so the name can't promise more than it filters."""
+        label = fact_label(self.attribute_key, self.operator, self.value)
+        if label and label != self.label:
+            object.__setattr__(self, "label", label)
+        return self
 
 
 EvidenceKind = Literal["need", "trigger", "fit_fact"]

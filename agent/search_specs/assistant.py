@@ -65,6 +65,7 @@ class AIBuyerType(BaseModel):
 
 class AISignal(BaseModel):
     label: str = Field(min_length=2, max_length=240)
+    strength: int = Field(default=3, ge=1, le=5)
     attribute_key: str | None = Field(default=None, max_length=120)
     operator: str | None = Field(default=None, max_length=40)
     value: str | None = Field(default=None, max_length=120)
@@ -165,6 +166,9 @@ SUGGEST_SYSTEM = (
     "Give each buyer type and public source a short name of one to three words, as a person would say it "
     "(for example 'Snow removal' or 'Contract awards'). "
     "Suggest only signals ScoutLead can check with the facts catalog; leave out ones it cannot check. "
+    "Rate every signal with strength 1 to 5: how directly the fact it checks shows that a business needs this "
+    "product. 5 means the fact itself is the need (for example no online booking, for a booking tool); 1 means "
+    "it only loosely goes with buyers (for example a review count). "
     "When already_in_search is given, the user already has those buyer types and lists: suggest only kinds "
     "of business and lists that are not there, never the same kind again under other words. "
     "When long_search_terms is given, those buyer types search with one long run of words. For each, return "
@@ -178,10 +182,12 @@ def _signal_from_ai(item: AISignal, registry: SourceProviderRegistry) -> SpecSig
         id=stable_id(item.label), label=item.label, mode="preferred",
         attribute_key=item.attribute_key, operator=(item.operator or None),
         value=_typed_value(item.value), evidence_needed=item.evidence_needed or "Public business evidence",
+        strength=item.strength,
     )
     if signal_predicate(signal, registry) is None:
-        signal = signal.model_copy(update={"attribute_key": None, "operator": None, "value": None})
-    return signal
+        return signal.model_copy(update={"attribute_key": None, "operator": None, "value": None, "label": item.label})
+    # Named after its check: two suggestions that check the same thing become one filter.
+    return signal.model_copy(update={"id": stable_id(signal.label)})
 
 
 def _typed_value(value: str | None) -> str | float | bool | None:

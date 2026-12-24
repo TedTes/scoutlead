@@ -197,7 +197,9 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
   const whoDone = onCount > 0 && !check.issues.some(({ field }) => field === "audiences");
   const whereDone = Boolean(spec.country_code && spec.places.length)
     && !check.issues.some(({ field }) => field === "country" || field === "places");
-  const blocker = check.issues[0]?.message
+  // Issues about business types, places and filters already show beside them; repeat only the others here.
+  const blocker = check.issues.find(({ field, target_id }) => field === "limit" || field === "sources"
+    || (field === "signals" && !target_id))?.message
     ?? (check.runnable ? "No connected source can run this search right now." : "");
   const typing = Boolean(refineText.trim());
   const setLimit = (value: number) => {
@@ -259,7 +261,6 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
               <div className="find-leads-criterion">
                 <span className="find-leads-criterion-title">
                   <strong title={criterion.item.label}>{criterion.item.label}</strong>
-                  <span className="find-leads-criterion-kind">Business type</span>
                 </span>
                 {criterion.item.why ? <p>{criterion.item.why}</p> : null}
                 {criterion.inSpec ? <input aria-label={`Search words for ${criterion.item.label}`} defaultValue={criterion.item.keywords}

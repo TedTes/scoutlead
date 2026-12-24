@@ -22879,8 +22879,8 @@ details.find-leads-notes ul {
   transition: background 0.15s ease, opacity 0.2s ease;
 }
 .find-leads-criteria > li:hover { background: var(--panel-soft); }
-.find-leads-criteria > li.is-off { opacity: 0.6; }
-.find-leads-criteria > li.is-off:hover { opacity: 0.85; }
+/* Left out of the search: the switch says so; its search words only matter once it is switched on. */
+.find-leads-criteria > li.is-off .find-leads-criterion > input { display: none; }
 .find-leads-criteria .find-leads-switch { margin-top: 2px; }
 .find-leads-criterion { display: grid; gap: 4px; min-width: 0; }
 .find-leads-criterion-title { align-items: baseline; display: flex; flex-wrap: wrap; gap: 4px 10px; min-width: 0; }

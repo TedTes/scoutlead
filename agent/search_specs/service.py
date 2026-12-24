@@ -222,6 +222,8 @@ def request_refine(
 # Lists the AI rates at least this strong start switched on, at most this many.
 AUTO_LIST_STRENGTH = 4
 AUTO_LISTS = 2
+AUTO_SIGNAL_STRENGTH = 4
+AUTO_SIGNALS = 2
 
 
 def _strength(item) -> int:
@@ -241,7 +243,11 @@ def seed_from_suggestions(spec: SearchSpec, suggestions: BuyerSuggestions) -> Se
     findable = [buyer for buyer in buyers if buyer.reach != "none"]
     best = min(findable, key=lambda buyer: (buyer.reach != "good", -_strength(buyer)), default=None)
     audiences = [_audience_from(buyer, selected=buyer is best) for buyer in buyers]
-    signals = [signal.model_copy(update={"mode": "preferred"}) for signal in suggestions.signals]
+    # Strongest first; only the one or two that directly show the need start switched on.
+    ranked = sorted(suggestions.signals, key=lambda signal: -_strength(signal))
+    signals = [signal.model_copy(update={
+        "mode": "preferred", "enabled": index < AUTO_SIGNALS and _strength(signal) >= AUTO_SIGNAL_STRENGTH,
+    }) for index, signal in enumerate(ranked)]
     second = suggestions.evidence_second if suggestions.evidence_second != suggestions.evidence_main else None
     lists = sorted(suggestions.public_sources, key=lambda source: -_strength(source))
     sources = spec.sources or [

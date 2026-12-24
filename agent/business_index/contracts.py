@@ -67,6 +67,62 @@ for _key, _fact in WEBSITE_FACTS.items():
 
 SUPPORTED_CONTACT_REQUIREMENTS = {"email", "phone", "any_contact"}
 
+# How a filter on each fact reads to a person. The name comes from what is checked, never from the AI's
+# wording, so a filter can't promise more than it filters ("no booking link" when only a phone is checked).
+_YES_NO_LABELS = {
+    BusinessAttributeKey.BUSINESS_OPERATIONAL.value: ("Open for business", "Closed"),
+    "online_booking_present": ("Takes bookings online", "No online booking"),
+    "online_payment_or_financing_present": ("Takes payment or offers financing online", "No online payment or financing"),
+    "public_email_present": ("Email address on its website", "No email address on its website"),
+    "public_phone_present": ("Phone number on its website", "No phone number on its website"),
+    "testimonials_present": ("Customer testimonials on its website", "No customer testimonials on its website"),
+    "privacy_policy_present": ("Privacy policy on its website", "No privacy policy on its website"),
+}
+_WEBSITE_STATUS_LABELS = {
+    "present": "a working website", "missing": "no website", "not_listed": "no website listed",
+    "unavailable": "a website that doesn't load", "parked": "a parked website", "unknown": "an unchecked website",
+}
+_COUNT_WORDS = {"less_than": "Fewer than", "less_than_or_equal": "At most",
+                "greater_than": "More than", "greater_than_or_equal": "At least"}
+_LEVEL_WORDS = {"less_than": "under", "less_than_or_equal": "at most",
+                "greater_than": "over", "greater_than_or_equal": "at least"}
+
+
+def _number(value: float) -> str:
+    return f"{value:g}"
+
+
+def _age(days: float) -> str:
+    for size, unit in ((365, "year"), (30, "month")):
+        if days >= size and days % size == 0:
+            count = int(days // size)
+            return f"{count} {unit}{'' if count == 1 else 's'}"
+    return f"{_number(days)} days"
+
+
+def fact_label(key: str | None, operator: str | None, value: Any) -> str | None:
+    """A filter's name, written from the fact, operator and value it checks; None for a fact with no wording."""
+    if key in _YES_NO_LABELS and operator == "equals" and isinstance(value, bool):
+        yes, no = _YES_NO_LABELS[key]
+        return yes if value else no
+    if key == BusinessAttributeKey.WEBSITE_STATUS.value and operator in {"equals", "in"}:
+        values = value if isinstance(value, list) else [value]
+        names = [_WEBSITE_STATUS_LABELS[item] for item in values if item in _WEBSITE_STATUS_LABELS]
+        if not names or len(names) != len(values):
+            return None
+        if set(values) <= {"missing", "not_listed", "unavailable", "parked"} and len(values) > 1:
+            return "No working website"
+        return "Has " + " or ".join(names)
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    if key == BusinessAttributeKey.GOOGLE_REVIEW_COUNT.value and operator in _COUNT_WORDS:
+        return f"{_COUNT_WORDS[operator]} {_number(value)} Google reviews"
+    if key == BusinessAttributeKey.GOOGLE_RATING.value and operator in _LEVEL_WORDS:
+        return f"Google rating {_LEVEL_WORDS[operator]} {_number(value)}"
+    if key == "domain_age_days" and operator in _LEVEL_WORDS:
+        return f"Website domain {_LEVEL_WORDS[operator]} {_age(value)} old"
+    return None
+
 
 def website_fact_keys(source_inputs: dict[str, Any] | None) -> list[str]:
     """Website facts a run's filters depend on, in the order they appear."""
