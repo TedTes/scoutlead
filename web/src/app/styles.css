@@ -22882,6 +22882,12 @@ details.find-leads-notes ul {
 /* Left out of the search: the switch says so; its search words only matter once it is switched on. */
 .find-leads-criteria > li.is-off .find-leads-criterion > input { display: none; }
 .find-leads-criteria .find-leads-switch { margin-top: 2px; }
+/* Remove shows on the row being pointed at or worked in; touch screens, with no hover, keep it visible. */
+@media (hover: hover) {
+  .find-leads-criteria > li > .find-leads-icon { opacity: 0; transition: opacity 0.15s ease; }
+  .find-leads-criteria > li:hover > .find-leads-icon,
+  .find-leads-criteria > li:focus-within > .find-leads-icon { opacity: 1; }
+}
 .find-leads-criterion { display: grid; gap: 4px; min-width: 0; }
 .find-leads-criterion-title { align-items: baseline; display: flex; flex-wrap: wrap; gap: 4px 10px; min-width: 0; }
 .find-leads-criterion-title strong { font-size: 13px; line-height: 1.3; }
