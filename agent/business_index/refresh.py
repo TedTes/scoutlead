@@ -21,7 +21,7 @@ from business_index.public_lists import (
 from business_index.contracts import website_fact_keys
 from business_index.repository import BusinessIndexRepository
 from business_index.schemas import BusinessIndexSearch, OpportunityType, SearchContract
-from business_index.search import BusinessIndexSearchService
+from business_index.search import BusinessIndexSearchService, preference_shortfall
 from campaign_sources.schemas import (
     CampaignSourceMode,
     CampaignSourceRead,
@@ -97,6 +97,10 @@ class BusinessIndexRefreshService:
         self.segments = BusinessIndexRepository(session)
         self.fact_collector = None
         self._fact_checked: dict[str, set[str]] = {}
+        # Per run: businesses not shown to meet every "nice to have" filter, with (filters failed, filters
+        # unchecked). While the run searches, only businesses shown to meet them all become leads; the rest
+        # wait for the room left at the end, unchecked before failing.
+        self._held_back: dict[str, dict[str, tuple[int, int]]] = {}
         # Reads the public lists a search switched on; the worker supplies it with the workspace's AI.
         self.public_lists = None
         self._list_rows: dict[str, list] = {}
@@ -429,7 +433,12 @@ class BusinessIndexRefreshService:
                         },
                     )
 
-        if tasks and successful_sources == 0 and (prepared_run is None or progress_active):
+        if prepared_run is not None and self._prepared_run_active(prepared_run.id):
+            # Every source has answered or failed: room left goes to held-back businesses before the run is
+            # judged, so a source outage can't keep out leads already found or indexed.
+            matched = self._fill_held_back(prepared_run, segment, pipeline_events, job_id, matched)
+
+        if tasks and successful_sources == 0 and (prepared_run is None or (progress_active and matched == 0)):
             if prepared_run is None:
                 self.segments.complete_refresh(segment, succeeded=False)
             if prepared_run is not None and quota_failure and quota_failures == len(tasks):
@@ -648,13 +657,42 @@ class BusinessIndexRefreshService:
                 self._apply_list_rows(campaign.id, batch, pipeline_events, segment.id, job_id)
             if not self._prepared_run_active(campaign.id):
                 break
-            self._fill_expanding_campaigns(
-                segment.id, complete=False, pipeline_events=pipeline_events, job_id=job_id,
-                prepared_run=campaign, candidate_business_ids=frozenset(batch), result_limit=remaining,
-            )
+            shortfall = self._preference_shortfall(campaign, batch)
+            self._held_back.setdefault(campaign.id, {}).update(shortfall)
+            admitted = [business_id for business_id in batch if business_id not in shortfall]
+            if admitted:
+                self._fill_expanding_campaigns(
+                    segment.id, complete=False, pipeline_events=pipeline_events, job_id=job_id,
+                    prepared_run=campaign, candidate_business_ids=frozenset(admitted), result_limit=remaining,
+                )
             checked.update(batch)
             matched = self.session.scalar(count_matches) or 0
             self._set_search_progress(campaign.id, checked=len(checked), matched=matched)
+        return matched
+
+    def _preference_shortfall(self, campaign, business_ids) -> dict[str, tuple[int, int]]:
+        inputs = campaign.source_inputs or {}
+        max_age_days = int((inputs.get("business_index_contract") or {}).get("evidence_max_age_days") or 30)
+        return preference_shortfall(
+            self.session, business_ids, inputs.get("buyer_criteria", []),
+            evidence_fresh_after=utcnow() - timedelta(days=max_age_days),
+        )
+
+    def _fill_held_back(self, campaign, segment, pipeline_events, job_id, matched: int) -> int:
+        """Room left once every candidate was checked goes to held-back businesses: fewest failed filters
+        first, then fewest unchecked."""
+        held = self._held_back.pop(campaign.id, {})
+        count_matches = select(func.count()).select_from(LeadModel).where(LeadModel.campaign_id == campaign.id)
+        for standing in sorted(set(held.values())):
+            remaining = campaign.max_leads - matched
+            if remaining <= 0 or not self._prepared_run_active(campaign.id):
+                break
+            group = frozenset(business_id for business_id, value in held.items() if value == standing)
+            self._fill_expanding_campaigns(
+                segment.id, complete=False, pipeline_events=pipeline_events, job_id=job_id,
+                prepared_run=campaign, candidate_business_ids=group, result_limit=remaining,
+            )
+            matched = self.session.scalar(count_matches) or 0
         return matched
 
     def _collect_website_facts(self, campaign_id, business_ids, keys, pipeline_events, segment_id, job_id) -> None:

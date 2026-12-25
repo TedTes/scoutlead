@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -479,6 +480,29 @@ def _buyer_findings(facts: dict, request: BusinessIndexSearch) -> list[dict]:
             "event_date": _event_date(fact) if known else None,
         })
     return findings
+
+
+def preference_shortfall(
+    session: Session, business_ids: list[str], buyer_criteria: tuple[dict, ...] | list[dict], *,
+    evidence_fresh_after: datetime,
+) -> dict[str, tuple[int, int]]:
+    """For each business not shown to meet every "nice to have" filter: (filters it fails, filters unchecked).
+
+    Businesses missing from the result meet all of them, or the search has none.
+    """
+    preferred = tuple(criterion for criterion in buyer_criteria
+                      if criterion.get("effect") == "alternative" and criterion.get("predicate"))
+    if not preferred or not business_ids:
+        return {}
+    request = SimpleNamespace(buyer_criteria=preferred, evidence_fresh_after=evidence_fresh_after)
+    facts = BusinessAttributeRepository(session).map_for_businesses(list(business_ids))
+    shortfall = {}
+    for business_id in business_ids:
+        statuses = [finding["status"] for finding in _buyer_findings(facts.get(business_id, {}), request)]
+        fails, unchecked = statuses.count("contradicted"), statuses.count("unknown")
+        if fails or unchecked:
+            shortfall[business_id] = (fails, unchecked)
+    return shortfall
 
 
 def _event_date(fact) -> str | None:

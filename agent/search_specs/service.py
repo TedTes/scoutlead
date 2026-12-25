@@ -240,6 +240,8 @@ def request_refine(
 AUTO_LIST_STRENGTH = 4
 AUTO_LISTS = 2
 AUTO_SIGNAL_STRENGTH = 4
+# Results one map or web search returns for a single request.
+FULL_PAGE = 20
 AUTO_SIGNALS = 2
 
 
@@ -490,25 +492,29 @@ def _compile_search(
         country=country, search_query=planned.query, rationale=audience.label,
     )
     limit = spec.limit
+    # Map and web searches cost the same per request for a full page, so a search that filters reads one:
+    # a filter can only put the right businesses first when it has more of them to choose from.
+    page = (max(limit, FULL_PAGE)
+            if any(signal.enabled and signal_predicate(signal, registry) for signal in spec.signals) else limit)
     if planned.source_id == GOOGLE_PLACES_PROVIDER_ID:
         validate_google_places_query(planned.query)
         compiler = SourceRequestCompiler(registry)
         product_data = ProductRead.model_validate(product).model_copy(update={"target_geography": ""})
         request = SourceRequestCreate(product_id=product.id, prompt=planned.query, source=planned.source_id,
-                                      max_results=limit, apply_product_defaults=False)
+                                      max_results=page, apply_product_defaults=False)
         return compiler.compile_google_places(
             request=request, product=product_data, intent=intent, use_search_query=True,
         ).tasks
     if planned.source_id == OPENSTREETMAP_PROVIDER_ID:
         return [SourceTask(
-            provider_id=provider.id, query=planned.query, max_results=min(limit, 25),
+            provider_id=provider.id, query=planned.query, max_results=min(page, 25),
             stage=provider.stage, priority=provider.priority,
             reason=f"Find {audience.label} on the map.",
             input={"business_category": keywords, "location": planned.place or ""},
         )]
     if planned.source_id == CONFIGURED_SEARCH_PROVIDER_ID or provider.adapter_kind == "configured_search":
         return [SourceTask(
-            provider_id=provider.id, query=planned.query, max_results=min(limit, 20),
+            provider_id=provider.id, query=planned.query, max_results=min(page, 20),
             stage=provider.stage, priority=provider.priority,
             reason=f"Find {audience.label} on the public web.",
             input={"business_category": keywords, "location": planned.place or "", "country": country,

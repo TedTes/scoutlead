@@ -171,8 +171,9 @@ class ClinicWebsites(MapListings):
 class BookingChecker:
     """Stands in for the website crawl: records which sites were read and what they showed."""
 
-    def __init__(self, session, takes_bookings):
+    def __init__(self, session, takes_bookings, unreachable=()):
         self.session, self.takes_bookings, self.collected = session, takes_bookings, []
+        self.unreachable = set(unreachable)  # Sites that time out: nothing is learned about them.
 
     def collect(self, definition_id, *, expected_version, business_ids):
         from datetime import timedelta
@@ -183,6 +184,8 @@ class BookingChecker:
 
         for business in self.session.scalars(select(BusinessModel).where(BusinessModel.id.in_(business_ids))):
             self.collected.append(business.display_name)
+            if business.display_name in self.unreachable:
+                continue
             BusinessAttributeRepository(self.session).upsert(business.id, BusinessAttributeValue(
                 key="online_booking_present", value=business.display_name in self.takes_bookings,
                 observed_at=utcnow(), expires_at=utcnow() + timedelta(days=30), evidence_hash=f"crawl:{business.id}",
@@ -210,10 +213,10 @@ def test_website_facts_are_offered_as_filters():
     assert catalog["domain_age_days"]["type"] == "number"
     criteria = {"buyer_criteria": [
         {"required": True, "predicate": {"key": "online_booking_present"}},
-        {"required": False, "predicate": {"key": "public_email_present"}},  # preferred: nothing to collect
+        {"required": False, "predicate": {"key": "public_email_present"}},  # nice to have: read too
         {"required": True, "predicate": {"key": "google_rating"}},  # not read from the website
     ]}
-    assert website_fact_keys(criteria) == ["online_booking_present"]
+    assert website_fact_keys(criteria) == ["online_booking_present", "public_email_present"]
 
 
 def test_a_run_checks_websites_for_a_required_fact_and_keeps_only_matches(monkeypatch):
@@ -238,6 +241,99 @@ def test_a_run_checks_websites_for_a_required_fact_and_keeps_only_matches(monkey
         leads = session.scalars(select(LeadModel).where(LeadModel.campaign_id == run.id)).all()
         assert [lead.company_name for lead in leads] == ["Bloor Smiles Dental"]
         assert sorted(checker.collected) == ["Annex Family Dentistry", "Bloor Smiles Dental"]
+
+
+class ManyClinics(MapListings):
+    """Six dentists with websites, found in this order: the first five take bookings online."""
+
+    NAMES = ["Bloor Smiles Dental", "Queen West Dental", "Yonge Dental Care", "Danforth Dentistry",
+             "College Street Smiles", "Annex Family Dentistry"]
+
+    def run(self, source, context):
+        self.calls.append(source)
+        return ToolResult(provider=source.provider_id, slot=ToolSlot.DISCOVERY, confidence=90, data=[{
+            "title": name, "url": f"https://clinic{index}.example", "snippet": None, "geography": "Toronto, ON",
+            "contact_email": None, "source": source.provider_id,
+            "raw": {"id": f"place-{index}", "types": ["dentist"], "businessStatus": "OPERATIONAL",
+                    "nationalPhoneNumber": f"41655501{index:02d}", "websiteUri": f"https://clinic{index}.example",
+                    "googleMapsUri": f"https://maps.example/{index}"},
+        } for index, name in enumerate(self.NAMES)])
+
+
+def test_a_nice_to_have_filter_is_checked_and_businesses_that_fail_it_wait_for_room(monkeypatch):
+    from search_specs.schemas import SpecSignal
+
+    engine = create_engine("sqlite:///:memory:")
+    create_database(engine)
+    providers = _facts_registry(monkeypatch)
+    no_booking = SpecSignal(id="no-booking", label="No online booking", mode="preferred",
+                            attribute_key="online_booking_present", operator="equals", value=False)
+    with Session(engine, expire_on_commit=False) as session:
+        _booking_definition(session)
+        products = ProductService(session, workspace_id="workspace:preferred")
+        checker = BookingChecker(session, takes_bookings=set(ManyClinics.NAMES[:5]))
+        # The five found first already take bookings online: the one lead goes to the sixth. A search that
+        # filters reads a full page of results, so it has them to choose from.
+        product = products.create(BasicProductCreate(product_name="Clinic booking"))
+        run = _run_search(monkeypatch, session, product, ManyClinics(), providers, limit=1,
+                          signals=[no_booking], fact_collector=checker)
+        leads = session.scalars(select(LeadModel).where(LeadModel.campaign_id == run.id)).all()
+        assert [lead.company_name for lead in leads] == ["Annex Family Dentistry"]
+        assert sorted(checker.collected) == sorted(ManyClinics.NAMES)
+        assert run.source_inputs["discovery_tasks"][0]["max_results"] == 20
+
+        # Nice to have, not must have: with room for all, the clinics that fail it still come.
+        other = products.create(BasicProductCreate(product_name="Clinic scheduling"))
+        run = _run_search(monkeypatch, session, other, ManyClinics(), providers, limit=10,
+                          signals=[no_booking], fact_collector=checker)
+        leads = session.scalars(select(LeadModel).where(LeadModel.campaign_id == run.id)).all()
+        assert len(leads) == 6
+
+
+def test_a_business_whose_site_couldnt_be_checked_waits_behind_one_shown_to_match(monkeypatch):
+    from search_specs.schemas import SpecSignal
+
+    engine = create_engine("sqlite:///:memory:")
+    create_database(engine)
+    providers = _facts_registry(monkeypatch)
+    no_booking = SpecSignal(id="no-booking", label="No online booking", mode="preferred",
+                            attribute_key="online_booking_present", operator="equals", value=False)
+    with Session(engine, expire_on_commit=False) as session:
+        _booking_definition(session)
+        # The first clinic's site times out; the next four take bookings; the sixth is shown not to.
+        checker = BookingChecker(session, takes_bookings=set(ManyClinics.NAMES[1:5]),
+                                 unreachable={ManyClinics.NAMES[0]})
+        product = ProductService(session, workspace_id="workspace:unchecked").create(
+            BasicProductCreate(product_name="Clinic booking"))
+        run = _run_search(monkeypatch, session, product, ManyClinics(), providers, limit=1,
+                          signals=[no_booking], fact_collector=checker)
+        leads = session.scalars(select(LeadModel).where(LeadModel.campaign_id == run.id)).all()
+        assert [lead.company_name for lead in leads] == ["Annex Family Dentistry"]
+
+
+def test_a_source_outage_doesnt_keep_out_a_lead_already_in_the_index(monkeypatch):
+    from search_specs.schemas import SpecSignal
+
+    engine = create_engine("sqlite:///:memory:")
+    create_database(engine)
+    providers = _facts_registry(monkeypatch)
+    no_booking = SpecSignal(id="no-booking", label="No online booking", mode="preferred",
+                            attribute_key="online_booking_present", operator="equals", value=False)
+    with Session(engine, expire_on_commit=False) as session:
+        _booking_definition(session)
+        products = ProductService(session, workspace_id="workspace:outage")
+        # Every site times out, so the filter stays unchecked and the clinics are held back.
+        checker = BookingChecker(session, takes_bookings=set(), unreachable=set(ManyClinics.NAMES))
+        _run_search(monkeypatch, session, products.create(BasicProductCreate(product_name="Clinic booking")),
+                    ManyClinics(), providers, limit=10, signals=[no_booking], fact_collector=checker)
+        # The next search's source is down. It can finish with fewer leads than requested.
+        run = _run_search(monkeypatch, session, products.create(BasicProductCreate(product_name="Clinic scheduling")),
+                          FailingListings(), providers, limit=10, signals=[no_booking], fact_collector=checker)
+        leads = session.scalars(select(LeadModel).where(LeadModel.campaign_id == run.id)).all()
+        assert len(leads) == len(ManyClinics.NAMES)
+        assert run.status == "completed"
+        assert run.source_inputs["buyer_progress"]["matched"] == len(leads)
+        assert run.source_inputs["source_failures"] == 1
 
 
 # --- admin views of sources and searches --------------------------------------------------------------

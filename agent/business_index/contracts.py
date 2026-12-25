@@ -131,11 +131,13 @@ def fact_label(key: str | None, operator: str | None, value: Any) -> str | None:
 
 
 def website_fact_keys(source_inputs: dict[str, Any] | None) -> list[str]:
-    """Website facts a run's filters depend on, in the order they appear."""
+    """Website facts a run's switched-on filters depend on, in the order they appear.
+
+    "Nice to have" filters count too: a filter that is never read can't put the businesses that meet it first.
+    """
     keys = [
         (criterion.get("predicate") or {}).get("key")
         for criterion in (source_inputs or {}).get("buyer_criteria", [])
-        if criterion.get("required")
     ]
     return list(dict.fromkeys(key for key in keys if key in WEBSITE_FACTS))
 
