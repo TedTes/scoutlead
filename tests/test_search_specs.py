@@ -903,3 +903,37 @@ def test_saved_filters_get_their_checked_name_and_keep_their_id():
     assert status.label == "No working website"
     note = SpecSignal(id="n", label="Lists open job postings")
     assert note.label == "Lists open job postings"
+
+
+def test_a_filter_that_checks_the_same_thing_is_never_added_twice():
+    reg = registry()
+    saved = SpecSignal(id="old-id", label="No scheduling widget", attribute_key="online_booking_present",
+                       operator="equals", value=False)
+    assert saved.label == "No online booking" and saved.id == "old-id"
+    spec = SearchSpec(country_code="CA", audiences=[SpecAudience(id="gc", label="Salons", keywords="hair salon")],
+                      signals=[saved])
+    edit = AIRefine(reply="Added it.", add_signals=[AISignal(
+        label="Has no way to book online", attribute_key="online_booking_present", operator="equals", value="false")])
+    updated, _ = apply_refine(spec, edit, reg)
+    assert [signal.id for signal in updated.signals] == ["old-id"]
+
+
+def test_saving_merges_filters_that_check_the_same_thing_and_keeps_the_one_switched_on():
+    from search_specs.service import _normalized
+
+    off = SpecSignal(id="a", label="x", attribute_key="online_booking_present", operator="equals", value=False,
+                     enabled=False)
+    on = SpecSignal(id="b", label="y", attribute_key="online_booking_present", operator="equals", value=False)
+    note = SpecSignal(id="c", label="Lists open job postings")
+    spec = _normalized(SearchSpec(signals=[off, on, note]))
+    assert [(signal.id, signal.enabled) for signal in spec.signals] == [("b", True), ("c", True)]
+
+
+def test_saving_keeps_an_exclude_and_a_nice_to_have_on_the_same_check_apart():
+    from search_specs.service import _normalized
+
+    prefer = SpecSignal(id="p", label="x", attribute_key="website_branch_page", operator="equals", value=True)
+    exclude = SpecSignal(id="e", label="y", mode="excluded", attribute_key="website_branch_page",
+                         operator="equals", value=True)
+    spec = _normalized(SearchSpec(signals=[prefer, exclude]))
+    assert [(signal.id, signal.mode) for signal in spec.signals] == [("p", "preferred"), ("e", "excluded")]

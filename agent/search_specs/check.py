@@ -100,6 +100,17 @@ def signal_predicate(signal: SpecSignal, registry: SourceProviderRegistry) -> Fa
     return compile_fact_predicate(criterion, registry)
 
 
+def same_check(signal: SpecSignal) -> tuple | None:
+    """What a filter checks (fact, operator, value), so two filters that check the same thing count as one.
+
+    None for a note with no fact: those are told apart by their wording.
+    """
+    if not signal.attribute_key:
+        return None
+    value = tuple(signal.value) if isinstance(signal.value, list) else signal.value
+    return signal.attribute_key, signal.operator, value
+
+
 def search_terms(keywords: str) -> list[str]:
     """Separate search terms: "plumbers, electricians" runs two searches, not one long query."""
     terms: list[str] = []

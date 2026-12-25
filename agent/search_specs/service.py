@@ -21,7 +21,9 @@ from job_queue.schemas import JobStatus, JobType
 from products.discovery_policy import validate_google_places_query
 from products.schemas import ProductRead
 from business_index.public_lists import source_criteria
-from search_specs.check import COUNTRY_NAMES, check_spec, is_long_keyword_list, place_query_label, signal_predicate
+from search_specs.check import (
+    COUNTRY_NAMES, check_spec, is_long_keyword_list, place_query_label, same_check, signal_predicate,
+)
 from search_specs.naming import distinguishing_filter, search_key, search_name
 from search_specs.schemas import (
     BuyerSuggestions, BuyerType, PlannedSearch, SearchSpec, SearchSpecRead, SearchSpecRun, SearchSpecSave, SearchUpdate,
@@ -180,7 +182,22 @@ def _normalized(spec: SearchSpec) -> SearchSpec:
         seen.add(key)
         audiences.append(audience.model_copy(update={"keywords": " ".join(audience.keywords.split())}))
     places = list({place.id: place for place in spec.places}.values())
-    return spec.model_copy(update={"audiences": audiences, "places": places})
+    # Two filters that check the same thing the same way (same mode) are one row. The one switched on stays,
+    # since it is the one that applies; between two alike, the first. A "Nice to have" and an "Exclude" on
+    # the same check are different rules, so both stay in view.
+    signals: list = []
+    position: dict[tuple, int] = {}
+    for signal in spec.signals:
+        check = same_check(signal)
+        check = check and (*check, signal.mode)
+        if check is None:
+            signals.append(signal)
+        elif check not in position:
+            position[check] = len(signals)
+            signals.append(signal)
+        elif signal.enabled and not signals[position[check]].enabled:
+            signals[position[check]] = signal
+    return spec.model_copy(update={"audiences": audiences, "places": places, "signals": signals})
 
 
 def request_suggestions(session: Session, product: ProductModel, registry: SourceProviderRegistry) -> SearchSpecRead:

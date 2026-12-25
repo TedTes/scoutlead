@@ -21,7 +21,8 @@ from business_index.contracts import fact_catalog_for_prompt
 from db.models import ProductModel, ProductSearchSpecModel
 from products.signal_suggestions import _public_page_text
 from search_specs.check import (
-    CHANNEL_CAPABILITY, business_type_terms, channel_sources, is_long_keyword_list, resolve_place, signal_predicate,
+    CHANNEL_CAPABILITY, business_type_terms, channel_sources, is_long_keyword_list, resolve_place, same_check,
+    signal_predicate,
 )
 from search_specs.schemas import (
     MAX_LEADS_PER_RUN,
@@ -404,7 +405,7 @@ def apply_refine(spec: SearchSpec, edit: AIRefine, registry: SourceProviderRegis
         signal = _signal_from_ai(item, registry)
         if not signal.attribute_key:
             notes.append(f"ScoutLead can't check “{signal.label}” with the connected sources, so I didn't add it.")
-        elif all(existing.id != signal.id for existing in signals):
+        elif all(existing.id != signal.id and same_check(existing) != same_check(signal) for existing in signals):
             signals.append(signal)
     if edit.required_signals:
         required = {label.casefold() for label in edit.required_signals}
