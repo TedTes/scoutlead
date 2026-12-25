@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
+from business_attributes.core_attributes import sync_branch_page_attributes
 from business_attributes.operational import explicit_operating_fact
 from business_attributes.repository import (
     BusinessAttributeKey,
@@ -37,6 +38,7 @@ def reconcile_business_attributes(session: Session, business_id: str) -> dict[st
     business = session.get(BusinessModel, business_id)
     if business is None:
         return {}
+    previous_website = (business.website_url, business.domain)
     observations = [
         observation
         for observation in session.scalars(
@@ -95,6 +97,8 @@ def reconcile_business_attributes(session: Session, business_id: str) -> dict[st
             business=business,
             website_status=str(website_fact.value),
         )
+    if previous_website != (business.website_url, business.domain):
+        sync_branch_page_attributes(session, business)
     return {key: fact.value for key, fact in resolved.items()}
 
 

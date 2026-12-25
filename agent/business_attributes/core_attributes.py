@@ -5,6 +5,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from business_attributes.branch_pages import branch_path, classify_site, site_domain
 from business_attributes.repository import BusinessAttributeRepository, BusinessAttributeValue, attribute_value
 from business_attributes.operational import OPERATIONAL_KEY, assess_business_operational
 from canonical.normalization import external_id_from_raw, first_raw_text, nested_raw
@@ -15,6 +16,7 @@ from db.models import (
     ContactModel,
     BusinessAttributeModel,
 )
+from shared.utils import utcnow
 
 
 VALID_CONTACT_STATUSES = frozenset({"valid", "verified", "passed"})
@@ -135,6 +137,51 @@ def sync_observed_business_attributes(
             track_change=track_changes,
         )
         written += 1
+    return written + sync_branch_page_attributes(session, business, track_changes=track_changes)
+
+
+def sync_branch_page_attributes(session: Session, business: BusinessModel, *, track_changes: bool = True) -> int:
+    """Recheck both sites if a listing changes domains or loses its website."""
+    key = "website_branch_page"
+    definition = session.scalar(select(BusinessAttributeDefinitionModel.id).where(
+        BusinessAttributeDefinitionModel.key == key,
+        BusinessAttributeDefinitionModel.status.in_(("active", "derived")),
+    ))
+    if definition is None:
+        return 0
+    previous = session.scalar(select(BusinessAttributeModel).where(
+        BusinessAttributeModel.business_id == business.id, BusinessAttributeModel.attribute_key == key,
+    ))
+    # Canonical ingestion may already have flushed the website change. Keep the last classified domain
+    # on the fact so the old site can still be rechecked.
+    evidence = (previous.evidence or {}) if previous is not None else {}
+    previous_domain = evidence.get("domain") or site_domain(evidence.get("website_url"))
+    host = site_domain(business.website_url)
+    domain = (business.domain or host) if host else None
+    now = utcnow()
+    if domain is None and previous_domain and previous is not None:
+        previous.expires_at = now
+        previous.evidence = {}
+
+    repository = BusinessAttributeRepository(session)
+    written = 0
+    for site in sorted({value for value in (previous_domain, domain) if value}):
+        listings = list(session.execute(select(BusinessModel.id, BusinessModel.website_url, BusinessModel.address).where(
+            BusinessModel.domain == site, BusinessModel.id != business.id,
+            BusinessModel.website_url.is_not(None),
+        ).order_by(BusinessModel.id)))
+        if site == domain:
+            listings.append((business.id, business.website_url, business.address))
+        verdicts = classify_site(listings)
+        for business_id, url, _ in listings:
+            branch = verdicts[business_id]
+            if branch is None or (business_id != business.id and not branch_path(url)):
+                continue
+            repository.upsert(business_id, BusinessAttributeValue(
+                key=key, value=branch, observed_at=now, confidence=90,
+                evidence={"domain": site, "website_url": url},
+            ), track_change=track_changes)
+            written += 1
     return written
 
 

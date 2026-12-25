@@ -23,6 +23,7 @@ from canonical.website_enrichment import (
     WebsiteEnrichmentClient,
     enrich_business_pool,
 )
+from business_attributes.core_attributes import sync_branch_page_attributes
 from business_attributes.source_payloads import SOURCE_PAYLOAD_PREFIX
 from business_index.eligibility import searchable_business_conditions
 from db.models import (
@@ -345,9 +346,11 @@ class BusinessOpportunityAuditor:
                     )
                     business.website_url = trusted.url
                     business.domain = normalize_domain(trusted.url)
+                    sync_branch_page_attributes(self.session, business)
                     continue
                 business.website_url = None
                 business.domain = None
+                sync_branch_page_attributes(self.session, business)
             if not phone and not source_url:
                 continue
             confirmation = self._confirm_website(

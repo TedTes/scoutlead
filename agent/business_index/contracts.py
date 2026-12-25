@@ -33,6 +33,11 @@ SUPPORTED_FACTS: dict[str, dict[str, Any]] = {
         "type": "boolean",
         "operators": ["equals"],
     },
+    "website_branch_page": {
+        "type": "boolean", "operators": ["equals"],
+        "label": "Its listed website is one branch's page on a larger company's site (a chain, franchise or "
+                 "national firm), not a site of its own",
+    },
 }
 
 # Facts ScoutLead reads from a business's own website. A run collects them for
@@ -71,6 +76,7 @@ SUPPORTED_CONTACT_REQUIREMENTS = {"email", "phone", "any_contact"}
 # wording, so a filter can't promise more than it filters ("no booking link" when only a phone is checked).
 _YES_NO_LABELS = {
     BusinessAttributeKey.BUSINESS_OPERATIONAL.value: ("Open for business", "Closed"),
+    "website_branch_page": ("Branch of a larger company", "Has its own website, not a branch page"),
     "online_booking_present": ("Takes bookings online", "No online booking"),
     "online_payment_or_financing_present": ("Takes payment or offers financing online", "No online payment or financing"),
     "public_email_present": ("Email address on its website", "No email address on its website"),

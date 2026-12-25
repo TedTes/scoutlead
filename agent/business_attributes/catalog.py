@@ -9,7 +9,7 @@ TRACKED_ATTRIBUTE_GROUPS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "business_name", "business_operational", "trade_category",
             "provider_business_id", "address", "city", "region", "postal_code",
             "latitude", "longitude", "phone", "website_url", "domain",
-            "is_directory", "is_chain", "is_franchise",
+            "is_directory", "is_chain", "is_franchise", "website_branch_page",
         ),
     ),
     (
