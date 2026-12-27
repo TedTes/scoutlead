@@ -22523,6 +22523,12 @@ details.find-leads-notes ul {
 }
 .run-lead-source:hover { color: var(--text); }
 
+.lead-name-link {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 /* Find leads: evidence ranking and public lists. */
 .find-leads-evidence {
   display: flex;

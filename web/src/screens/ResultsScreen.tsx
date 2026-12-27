@@ -1862,12 +1862,11 @@ function OutreachWorkspace({
         <header className="outreach-workspace-header">
           <div className="outreach-header-content">
             <div className="outreach-header-identity">
-              <strong>{leadDisplayName(contact)}</strong>
+              <strong><LeadName contact={contact} /></strong>
               {!mapsListing ? <small className="outreach-business-address">{[address, contactListCategoryLabel(contact)].filter(Boolean).join(" · ")}</small> : null}
               <div className="outreach-business-links">
                 {!mapsListing && websiteUrl ? <a href={websiteUrl} target="_blank" rel="noreferrer"
                   title={websiteUrl}>{displayUrl(websiteUrl)}</a> : null}
-                <RetainedLeadMapsLink contact={contact} />
               </div>
             </div>
           </div>
@@ -2412,9 +2411,8 @@ export function LegacyOutreachWorkspace({
         <header className="outreach-workspace-header">
           <div className="outreach-header-content">
             <div className="outreach-header-identity">
-              <strong>{leadDisplayName(contact)}</strong>
+              <strong><LeadName contact={contact} /></strong>
               {!usesGoogleListing(contact) ? <small>{[contact.geography, contactListCategoryLabel(contact)].filter(Boolean).join(" · ")}</small> : null}
-              <RetainedLeadMapsLink contact={contact} />
             </div>
           </div>
           <div className="outreach-header-actions">
@@ -4059,15 +4057,26 @@ const DISMISS_REASONS = [
   "Other reason",
 ];
 
-/** A lead on a Find leads run's page: what it is, why it matched, its stage, and quick triage. */
-function RetainedLeadMapsLink({ contact }: { contact: DiscoveryResult }) {
+function LeadName({ contact }: { contact: DiscoveryResult }) {
+  const name = leadDisplayName(contact);
   const url = getGooglePlaceUrl(contact);
-  return url ? <a className="run-lead-source" href={url} target="_blank" rel="noreferrer noopener"
-    onClick={(event) => event.stopPropagation()}>
-    View on Google Maps <ExternalLink size={12} aria-hidden="true" />
-  </a> : null;
+  if (!url) return <>{name}</>;
+
+  return (
+    <a
+      className="lead-name-link"
+      href={url}
+      target="_blank"
+      rel="noreferrer noopener"
+      aria-label={`${name} on Google Maps`}
+      onClick={(event) => event.stopPropagation()}
+    >
+      {name}
+    </a>
+  );
 }
 
+/** A lead on a Find leads run's page: what it is, why it matched, its stage, and quick triage. */
 function RunLeadCard({
   contact, dismissedView, onDismiss, onOpen, onRestore, onToggleSelection, onToggleShortlist, selected, selectionChecked,
 }: {
@@ -4145,10 +4154,9 @@ function RunLeadCard({
         </label>
         <div className="run-lead-main">
           <span className="run-lead-title">
-            <strong>{leadDisplayName(contact)}</strong>
+            <strong><LeadName contact={contact} /></strong>
             {stage ? <em className={`run-lead-stage is-${stage.toLowerCase()}`}>{stage}</em> : null}
           </span>
-          <RetainedLeadMapsLink contact={contact} />
           {!mapsListing ? <span className="run-lead-meta">
             {type ? <span>{type}</span> : null}
             {place ? <span>{place}</span> : null}
@@ -4332,10 +4340,9 @@ function ContactCard({
         <div className="contact-main">
           <span className="contact-identity">
             <span className="contact-title-line">
-              <strong>{leadDisplayName(contact)}</strong>
+              <strong><LeadName contact={contact} /></strong>
             </span>
             {contactedView ? <ContactedRowStatus contact={contact} /> : null}
-            <RetainedLeadMapsLink contact={contact} />
             {!mapsListing && evidenceLine ? (
               <span className={needsVerification ? "contact-evidence-line is-unverified" : "contact-evidence-line"}>
                 {evidenceLine}
@@ -4794,14 +4801,13 @@ function ContactDrawer({
         <header className="contact-drawer-header">
           <div className="drawer-title-row">
             <div className="drawer-title-copy">
-              <h2>{leadDisplayName(contact)}</h2>
+              <h2><LeadName contact={contact} /></h2>
               {shortlisted ? (
                 <span className="drawer-ready-status">
                   <span />
                   Shortlisted
                 </span>
               ) : null}
-              <RetainedLeadMapsLink contact={contact} />
               {mapsListing ? null : showEvaluation ? (
                 <LeadIdentityDetails contact={contact} />
               ) : (
