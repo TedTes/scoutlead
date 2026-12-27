@@ -4,11 +4,13 @@ from website_scoring.findings import effective_evidence, effective_value, normal
 from website_scoring.rubric import RUBRIC_VERSION
 
 POLICY_VERSION = f"lead-findings-v1:{RUBRIC_VERSION}"
+INDEPENDENT_POLICY_VERSION = f"lead-findings-independent-v1:{RUBRIC_VERSION}"
 MIN_GOOGLE_REVIEWS = 10
 
 
 def assess_lead(
     evidence: dict, website_checks: dict | None, *, has_recorded_url: bool, website_url: str | None,
+    independent: bool = False,
 ) -> tuple[str, str, dict]:
     """Qualify a website opportunity from observed findings and current Google reviews."""
     website_status = evidence.get("website_status", {}).get("value")
@@ -42,12 +44,14 @@ def assess_lead(
         "website_state": website_state,
         "website_detail": website_detail,
         "review_count": review_count,
-        "minimum_reviews": MIN_GOOGLE_REVIEWS,
+        "minimum_reviews": None if independent else MIN_GOOGLE_REVIEWS,
     }
     if website_state == "no_findings":
         return "not_qualified", website_detail, assessment
     if website_state in {"unverified", "unchecked"}:
         return "insufficient_evidence", website_detail, assessment
+    if independent:
+        return "qualified", website_detail, assessment
     if review_count is None:
         return "insufficient_evidence", "A current Google review count is unavailable.", assessment
     if review_count < MIN_GOOGLE_REVIEWS:
@@ -69,6 +73,7 @@ def normalize_review(review: dict, *, stored_url: str | None = None) -> dict:
     _, _, assessment = assess_lead(
         {item["key"]: item for item in evidence}, website_checks,
         has_recorded_url=bool(stored_url or website_url), website_url=website_url,
+        independent=review.get("policy_version") == INDEPENDENT_POLICY_VERSION,
     )
     state = assessment["website_state"]
     if state == "missing":

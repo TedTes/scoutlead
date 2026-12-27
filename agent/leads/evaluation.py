@@ -16,11 +16,12 @@ from sqlalchemy.orm import Session
 from ai_controls.service import AIControl
 from business_attributes.eligibility import DEFAULT_MINIMUM_FACT_CONFIDENCE, fact_is_eligible
 from business_attributes.repository import BusinessAttributeRepository, attribute_value
+from business_index.eligibility import without_google_inventory
 from canonical.business_entity import GOOGLE_PLACES_SOURCES
 from db.models import BusinessAttributeModel, BusinessModel, LeadEvaluationModel, QueueJobModel, WorkspaceModel
 from job_queue.repository import QueueRepository
 from job_queue.schemas import JobStatus, JobType
-from leads.assessment import POLICY_VERSION, assess_lead, normalize_review
+from leads.assessment import INDEPENDENT_POLICY_VERSION, POLICY_VERSION, assess_lead, normalize_review
 from leads.evaluated import save_evaluation, update_evaluation_review
 from leads.workspace import WorkspaceLeadService
 from shared.errors import ConfigurationError, ConflictError, ValidationError
@@ -110,7 +111,9 @@ class LeadEvaluationService:
         existing = self._latest_jobs(targets)
         pending = [
             key for key in targets
-            if key not in existing or not _reusable(existing[key])
+            if key not in existing or not _reusable(
+                existing[key], independent=bool(self.session.info.get("google_places_paused")),
+            )
         ]
         business_ids = [key.removeprefix("business:") for key in pending if key.startswith("business:")]
         websites = self.session.scalars(select(BusinessModel.website_url).where(BusinessModel.id.in_(business_ids)))
@@ -280,19 +283,20 @@ def _digest(value: tuple) -> str:
     return sha256(json.dumps(value, separators=(",", ":")).encode()).hexdigest()
 
 
-def _reusable(job: QueueJobModel) -> bool:
+def _reusable(job: QueueJobModel, *, independent: bool = False) -> bool:
     """Active jobs and completed evaluations made with the current policy are reused."""
     if job.status in ACTIVE_STATUSES:
         return True
     review = job.payload.get("review") or {}
+    policy = INDEPENDENT_POLICY_VERSION if independent else POLICY_VERSION
     if review.get("verdict") == "insufficient_evidence":
         return False
     if job.status in {JobStatus.FAILED, JobStatus.DEAD_LETTER} and job.payload.get("mode") == "rejudge":
         # A failed re-review leaves the earlier evaluation in place.
-        return review.get("policy_version") == POLICY_VERSION
+        return review.get("policy_version") == policy
     return (
         job.status == JobStatus.COMPLETED
-        and review.get("policy_version") == POLICY_VERSION
+        and review.get("policy_version") == policy
     )
 
 
@@ -326,10 +330,15 @@ def _evidence_entry(row: BusinessAttributeModel, key: str, value: str | int | fl
 
 
 def evaluate_lead(session: Session, ai: AIControl, job: QueueJobModel) -> None:
+    independent = bool(session.info.get("google_places_paused"))
     job_id = job.id
     payload = dict(job.payload)
     kind, identifier = payload["target"].split(":", 1)
     business = session.get(BusinessModel, identifier) if kind == "business" else None
+    if business is not None and independent and not session.scalar(
+        select(BusinessModel.id).where(BusinessModel.id == business.id, BusinessModel.status == "active", without_google_inventory())
+    ):
+        return
     stored_url = (business.website_url or "").strip() if business is not None else ""
     now = utcnow()
     evidence = {}
@@ -342,6 +351,8 @@ def evaluate_lead(session: Session, ai: AIControl, job: QueueJobModel) -> None:
         for key in EVIDENCE_KEYS:
             row = rows.get(key)
             if row is None or not _current_evidence(row, now):
+                continue
+            if independent and (key in {"google_rating", "google_review_count"} or row.source_provider in GOOGLE_PLACES_SOURCES):
                 continue
             if key == "google_review_count" and (
                 row.source_provider not in GOOGLE_PLACES_SOURCES
@@ -411,12 +422,14 @@ def evaluate_lead(session: Session, ai: AIControl, job: QueueJobModel) -> None:
 
     verdict, reason, assessment = assess_lead(
         evidence, website_checks, has_recorded_url=bool(stored_url), website_url=website_url,
+        independent=independent,
     )
     payload["review"] = {
         "verdict": verdict, "reason": reason, "model": model_id,
         "checked_at": utcnow().isoformat(),
         "website_url": website_url,
-        "rubric_version": RUBRIC_VERSION, "policy_version": POLICY_VERSION,
+        "rubric_version": RUBRIC_VERSION,
+        "policy_version": INDEPENDENT_POLICY_VERSION if independent else POLICY_VERSION,
         "assessment": assessment,
         "evidence": list(evidence.values()),
         "verdict_stale": False,

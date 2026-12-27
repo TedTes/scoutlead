@@ -14,7 +14,7 @@ from business_attributes.eligibility import (
 )
 from business_attributes.repository import attribute_value
 from business_attributes.source_payloads import SOURCE_PAYLOAD_PREFIX
-from business_index.eligibility import lead_eligible_business_conditions
+from business_index.eligibility import lead_eligible_business_conditions, searchable_business_conditions, without_google_inventory
 from business_index.evidence import FIT_FACT, NEED, summarize as summarize_evidence
 from canonical.normalization import (
     email_from_raw,
@@ -37,11 +37,26 @@ from signal_validation.pitch_scope import pitch_scope_decision
 from seeding.batches import active_membership_condition, observation_is_quarantined
 from territories.location_keys import market_key_aliases
 from territories.opportunities import OPPORTUNITY_BY_KEY
+from source_providers.places_retirement import GOOGLE_ONLY_FILTERS, GOOGLE_PLACES_SOURCES
 
 
 WEBSITE_UPGRADE_SIGNAL_KEYS = frozenset({"website_quality_score"})
 WEBSITE_PRESENT_STATES = ("present", "available", "thin", "unreachable", "parked")
 LEGACY_UNBOUNDED_REVIEW_COUNT = 500
+
+
+def profile_uses_google_filters(profile, workflow=None) -> bool:
+    return bool(
+        (profile.min_google_rating or 0) > 0
+        or (profile.max_google_rating is not None and profile.max_google_rating < 5)
+        or (profile.min_review_count or 0) > 0
+        or (profile.max_review_count is not None and profile.max_review_count < LEGACY_UNBOUNDED_REVIEW_COUNT)
+        or workflow and any(
+            rule.attribute in GOOGLE_ONLY_FILTERS
+            or (rule.providers and set(rule.providers) <= GOOGLE_PLACES_SOURCES)
+            for rule in (*workflow.rules, *workflow.exclude_rules)
+        )
+    )
 RETIRED_WEBSITE_UPGRADE_SIGNAL_KEYS = frozenset(
     {
         "mobile_viewport_present",
@@ -118,14 +133,19 @@ class ProfileMatchService:
             for rank_position, (business_id, item) in enumerate(zip(business_ids, ranked), start=1)
         ]
 
-    def candidate_ids(self, *, profile, niche_ids, limit, condition, exclude_business_ids=None):
+    def candidate_ids(self, *, profile, niche_ids, limit, condition, exclude_business_ids=None, for_evaluation=False):
         statement, _, _ = self._ranked_candidates(
-            profile, niche_ids, limit, exclude_business_ids, condition,
+            profile, niche_ids, limit, exclude_business_ids, condition, for_evaluation=for_evaluation,
         )
         return list(self.session.scalars(statement))
 
-    def _ranked_candidates(self, profile, niche_ids, limit, exclude_business_ids, condition, workflow=None):
+    def _ranked_candidates(self, profile, niche_ids, limit, exclude_business_ids, condition, workflow=None, *, for_evaluation=False):
         cutoff = utcnow() - timedelta(days=profile.evidence_max_age_days)
+        independent = bool(self.session.info.get("google_places_paused"))
+        eligibility = (
+            (*searchable_business_conditions(), without_google_inventory())
+            if independent and for_evaluation else lead_eligible_business_conditions(independent=independent)
+        )
         statement = (
             select(BusinessModel.id)
             .join(
@@ -134,7 +154,7 @@ class ProfileMatchService:
             )
             .where(BusinessNicheMembershipModel.niche_id.in_(niche_ids))
             .where(active_membership_condition())
-            .where(*lead_eligible_business_conditions())
+            .where(*eligibility)
         )
         if condition is not None:
             statement = statement.where(condition)

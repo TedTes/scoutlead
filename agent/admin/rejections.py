@@ -32,7 +32,8 @@ def list_rejected_businesses(
             evaluation.review["assessment"]["review_count"].as_integer().label("review_count"),
             evaluation.review["assessment"]["minimum_reviews"].as_integer().label("minimum_reviews"),
             evaluation.updated_at.label("decided_at"),
-            case((and_(*current_evaluation_conditions()), True), else_=False).label("current"),
+            case((and_(*current_evaluation_conditions(independent=bool(session.info.get("google_places_paused")))), True),
+                 else_=False).label("current"),
         ).select_from(evaluation).join(business, business.id == evaluation.business_id)
         .join(WorkspaceModel, WorkspaceModel.id == evaluation.workspace_id)
         .where(evaluation.verdict.in_(("not_qualified", "medium_fit", "insufficient_evidence"))),

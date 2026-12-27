@@ -14,7 +14,7 @@ from leads.evaluation import LeadEvaluationService
 from outcomes.follow_ups import OUTREACH_ZONE
 from shared.errors import ConfigurationError, ConflictError
 from shared.utils import utcnow
-from territories.matching import ProfileMatchService
+from territories.matching import ProfileMatchService, profile_uses_google_filters
 from website_capture.playwright_provider import VIEWPORTS
 
 HAS_WEBSITE = func.nullif(func.trim(BusinessModel.website_url), "").is_not(None)
@@ -23,6 +23,7 @@ HAS_WEBSITE = func.nullif(func.trim(BusinessModel.website_url), "").is_not(None)
 def enqueue_lead_evaluations(session, ai, *, daily_limit: int) -> int:
     if not daily_limit:
         return 0
+    independent = bool(session.info.get("google_places_paused"))
     # Serialize counting and enqueueing across worker replicas. The transaction
     # contains only database work. Model calls happen when a job is claimed.
     if session.get_bind().dialect.name == "postgresql" and not session.scalar(
@@ -58,6 +59,8 @@ def enqueue_lead_evaluations(session, ai, *, daily_limit: int) -> int:
     models = {}
     queued = 0
     for profile in profiles:
+        if independent and profile_uses_google_filters(profile):
+            continue
         workspace = profile.workspace_id
         if workspace not in models:
             estimate = ai.estimate("vetting", workspace_id=workspace, image_count=len(VIEWPORTS))
@@ -73,8 +76,9 @@ def enqueue_lead_evaluations(session, ai, *, daily_limit: int) -> int:
         try:
             candidates = matcher.candidate_ids(
                 profile=profile, niche_ids=[profile.niche_id], limit=1,
+                for_evaluation=True,
                 condition=_evaluation_candidate(
-                    workspace, profile.product_id, now, include_websites=model is not None,
+                    workspace, profile.product_id, now, include_websites=model is not None, independent=independent,
                 ),
             )
         except ConflictError:
@@ -89,7 +93,7 @@ def enqueue_lead_evaluations(session, ai, *, daily_limit: int) -> int:
     return queued
 
 
-def _evaluation_candidate(workspace: str, product_id: str, now, *, include_websites: bool):
+def _evaluation_candidate(workspace: str, product_id: str, now, *, include_websites: bool, independent: bool = False):
     recent_attempt = exists(select(QueueJobModel.id).where(
         QueueJobModel.type == JobType.LEAD_EVALUATION,
         QueueJobModel.payload["workspace_id"].as_string() == workspace,
@@ -112,8 +116,8 @@ def _evaluation_candidate(workspace: str, product_id: str, now, *, include_websi
         or_(BusinessAttributeModel.expires_at.is_(None), BusinessAttributeModel.expires_at > now),
     ).correlate(BusinessModel))
     return and_(
-        ~current_evaluation_exists(workspace), ~worked, ~recent_attempt,
-        current_google_reviews_meet_minimum(now=now),
+        ~current_evaluation_exists(workspace, independent=independent), ~worked, ~recent_attempt,
+        *([] if independent else [current_google_reviews_meet_minimum(now=now)]),
         or_(HAS_WEBSITE, missing_website) if include_websites else and_(~HAS_WEBSITE, missing_website),
     )
 
@@ -138,14 +142,16 @@ def enqueue_searches_with_new_evaluations(session) -> int:
             ),
         ).correlate(TerritoryModel)
     )
-    profiles = list(session.scalars(select(TerritoryModel.id)
+    profiles = list(session.scalars(select(TerritoryModel)
         .join(ProductModel, ProductModel.id == TerritoryModel.product_id).where(
         TerritoryModel.status == "active", ProductModel.lead_workflow.is_(None),
                TerritoryModel.search_contract["attribute_workflow"]["kind"].as_string().is_(None),
         ProductModel.archived_at.is_(None), new_review,
     ).order_by(TerritoryModel.match_started_at, TerritoryModel.id).limit(20)))
     queue = QueueService(session)
-    for profile_id in profiles:
-        queue.enqueue_audience_run(profile_id, commit=False)
+    if session.info.get("google_places_paused"):
+        profiles = [profile for profile in profiles if not profile_uses_google_filters(profile)]
+    for profile in profiles:
+        queue.enqueue_audience_run(profile.id, commit=False)
     session.commit()
     return len(profiles)

@@ -49,6 +49,8 @@ class AudienceLeadRead(BaseModel):
     """Lead-shaped audience match used by the existing review UI."""
 
     id: str
+    google_place_id: str | None = None
+    business_details_unavailable: bool = False
     campaign_id: str
     territory_id: str
     product_id: str

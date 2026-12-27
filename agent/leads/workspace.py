@@ -101,6 +101,7 @@ class _Candidate:
     email_status: str | None = None
     qualifying_match: bool = False
     attribute_search: bool = False
+    maps_only: bool = False
 
     @property
     def business_id(self) -> str:
@@ -285,7 +286,7 @@ class WorkspaceLeadService:
                 LeadEvaluationModel.workspace_id == self.workspace_id,
                 LeadEvaluationModel.business_id.in_(business_ids),
                 LeadEvaluationModel.verdict == "qualified",
-                *current_evaluation_conditions(),
+                *current_evaluation_conditions(independent=bool(self.session.info.get("google_places_paused"))),
             )
         )
         return {
@@ -332,7 +333,7 @@ class WorkspaceLeadService:
                 evaluation.workspace_id == self.workspace_id,
                 evaluation.business_id.in_(business_ids),
                 evaluation.verdict == "qualified",
-                *current_evaluation_conditions(),
+                *current_evaluation_conditions(independent=bool(self.session.info.get("google_places_paused"))),
             )
         )
         return {
@@ -430,10 +431,11 @@ class WorkspaceLeadService:
 
     def _visible_candidates(self, *, product_id: str | None = None) -> list[_Candidate]:
         canonical = self._canonical_candidates(product_id=product_id)
-        reviewable = set(self.session.scalars(reviewable_business_ids(self.workspace_id)))
+        independent = bool(self.session.info.get("google_places_paused"))
+        reviewable = set(self.session.scalars(reviewable_business_ids(self.workspace_id, independent=independent)))
         return [
             item for item in canonical
-            if not self._matches_view(item, "inbox") or (
+            if item.maps_only or (independent and item.kind == "lead") or not self._matches_view(item, "inbox") or (
                 item.qualifying_match if self._uses_attributes(item)
                 else item.business_id in reviewable
             )
@@ -624,6 +626,7 @@ class WorkspaceLeadService:
                 due_at=representative.due_at,
                 outreach_stage=representative.outreach_stage,
                 qualifying_match=current.qualifying_match or candidate.qualifying_match,
+                maps_only=current.maps_only or candidate.maps_only,
                 created_at=min(
                     current.created_at,
                     candidate.created_at,
@@ -660,6 +663,8 @@ class WorkspaceLeadService:
                 AudienceResultModel.match_snapshot["title"].as_string().label("title"),
                 AudienceResultModel.match_snapshot["geography"].as_string().label("geography"),
                 AudienceResultModel.match_snapshot["snippet"].as_string().label("snippet"),
+                or_(AudienceResultModel.match_snapshot["business_details_unavailable"].as_boolean().is_(True),
+                    AudienceResultModel.match_snapshot["places_history_retained"].as_boolean().is_(True)).label("maps_only"),
                 LeadModel.review_status,
                 LeadModel.shortlisted_at,
                 LeadModel.last_contacted_at,
@@ -705,7 +710,9 @@ class WorkspaceLeadService:
             for group in groups.values():
                 eligible.update(self.session.scalars(
                     select(AudienceResultModel.id).where(
-                        *AudienceRunService._visible_results(group[0], [audience.id for audience in group])
+                        *AudienceRunService(self.session, workspace_id=self.workspace_id)._visible_results(
+                            group[0], [audience.id for audience in group],
+                        )
                     )
                 ))
         candidates: list[_Candidate] = []
@@ -742,6 +749,7 @@ class WorkspaceLeadService:
                     email_status=item.verification_status,
                     qualifying_match=item.id in eligible,
                     attribute_search=bool(item.attribute_search),
+                    maps_only=bool(item.maps_only),
                 )
             )
         return candidates
@@ -757,6 +765,7 @@ class WorkspaceLeadService:
                 LeadModel.company_name,
                 LeadModel.geography,
                 LeadModel.description,
+                LeadModel.business_details_unavailable,
                 LeadModel.review_status,
                 LeadModel.shortlisted_at,
                 LeadModel.last_contacted_at,
@@ -824,6 +833,7 @@ class WorkspaceLeadService:
                 email_status=lead.verification_status,
                 qualifying_match=lead.buyer_search and lead.visible_search,
                 attribute_search=lead.buyer_search,
+                maps_only=lead.business_details_unavailable,
                 searchable=" ".join(
                     value or "" for value in (lead.company_name, lead.geography, lead.description)
                 ).casefold(),

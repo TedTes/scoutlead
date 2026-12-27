@@ -30,8 +30,9 @@ from leads.schemas import ContactPolicyStatus, LeadContactPolicyUpdate, LeadRevi
 from products.lead_workflow import effective_workflow, saved_search_workflow
 from shared.errors import ConflictError, NotFoundError, WorkflowBoundaryError
 from shared.utils import new_id, utcnow
+from source_providers.places_retirement import existing_place_id
 from suppressions.repository import ContactSuppressionRepository
-from territories.matching import ProfileMatchService
+from territories.matching import ProfileMatchService, profile_uses_google_filters
 
 
 class AudienceRunService:
@@ -58,6 +59,8 @@ class AudienceRunService:
         audience = self._audience(audience_id)
         if audience.product.archived_at:
             raise WorkflowBoundaryError("This product is archived.")
+        if self.session.info.get("google_places_paused") and profile_uses_google_filters(audience, effective_workflow(audience)):
+            raise WorkflowBoundaryError("Turn off this saved search's Google filters before rerunning it.")
         now = utcnow()
         audience.match_state = AudienceRunState.QUEUED.value
         audience.match_requested_count = audience.batch_size
@@ -80,6 +83,13 @@ class AudienceRunService:
             .with_for_update().execution_options(populate_existing=True)
         )
         now = utcnow()
+        independent = bool(self.session.info.get("google_places_paused"))
+        if independent and profile_uses_google_filters(audience, effective_workflow(audience)):
+            audience.match_state = AudienceRunState.FAILED.value
+            audience.match_failure_reason = "This saved search requires Google Places, which is paused."
+            audience.match_completed_at = now
+            self.session.commit()
+            return audience, False
         audience.match_state = AudienceRunState.MATCHING.value
         audience.match_started_at = now
         audience.match_index_snapshot_at = now
@@ -99,7 +109,7 @@ class AudienceRunService:
             exclude_business_ids=dismissed,
             evaluation_condition=(
                 None if workflow is not None
-                else current_evaluation_exists(audience.workspace_id, qualified_only=True)
+                else current_evaluation_exists(audience.workspace_id, qualified_only=True, independent=independent)
             ),
             workflow=workflow,
         )
@@ -146,10 +156,15 @@ class AudienceRunService:
                 result.is_new = False
                 result.match_snapshot = row
         history_rank = 0
+        retained_rank = len(selected)
         for business_id, result in existing.items():
             if business_id in selected_ids:
                 continue
-            if result.outreach_lead_id is None:
+            if result.match_snapshot.get("places_history_retained") or result.match_snapshot.get("business_details_unavailable"):
+                retained_rank += 1
+                result.rank_position = retained_rank
+                result.is_new = False
+            elif result.outreach_lead_id is None:
                 self.session.delete(result)
             else:
                 # Keep the result ID available to the existing outreach record.
@@ -159,7 +174,7 @@ class AudienceRunService:
         if selected and audience.folder_id is None:
             self._assign_trade_folder(audience)
 
-        audience.match_result_count = len(selected)
+        audience.match_result_count = retained_rank
         audience.match_new_result_count = new_count
         audience.match_state = (
             AudienceRunState.READY.value
@@ -351,13 +366,13 @@ class AudienceRunService:
             )
         return int(self.session.scalar(statement) or 0)
 
-    @staticmethod
-    def _visible_results(audience: TerritoryModel, audience_ids: list[str] | None = None):
+    def _visible_results(self, audience: TerritoryModel, audience_ids: list[str] | None = None):
         product = audience.product
-        business_ids = reviewable_business_ids(audience.workspace_id)
+        independent = bool(self.session.info.get("google_places_paused"))
+        business_ids = reviewable_business_ids(audience.workspace_id, independent=independent)
         if workflow := effective_workflow(audience):
             business_ids = select(BusinessModel.id).where(
-                *lead_eligible_business_conditions(), workflow.condition(audience),
+                *lead_eligible_business_conditions(independent=independent), workflow.condition(audience),
             )
         return (
             AudienceResultModel.audience_id.in_(audience_ids) if audience_ids is not None
@@ -368,7 +383,11 @@ class AudienceRunService:
             func.coalesce(
                 AudienceResultModel.match_snapshot["criteria_version"].as_integer(), audience.criteria_version,
             ) == audience.criteria_version,
-            AudienceResultModel.business_id.in_(business_ids),
+            or_(
+                AudienceResultModel.business_id.in_(business_ids),
+                AudienceResultModel.match_snapshot["places_history_retained"].as_boolean().is_(True),
+                AudienceResultModel.match_snapshot["business_details_unavailable"].as_boolean().is_(True),
+            ),
         )
 
     def _dismissed(self, audience: TerritoryModel) -> set[str]:
@@ -541,6 +560,12 @@ class AudienceRunService:
                 ),
                 None,
             )
+        details_unavailable = bool((lead and lead.business_details_unavailable) or snapshot.get("business_details_unavailable"))
+        retained_place_id = (
+            existing_place_id(lead.google_place_id, lead.raw_sources, source=lead.source) if lead else None
+        ) or existing_place_id(snapshot.get("google_place_id"), snapshot, source=snapshot.get("source"))
+        if details_unavailable:
+            snapshot, raw, attributes = {}, {}, {}
         return AudienceLeadRead(
             id=result.id,
             campaign_id=(lead.campaign_id if lead and lead.campaign_id else audience.id),
@@ -550,10 +575,13 @@ class AudienceRunService:
             audience_result_id=result.id,
             outreach_lead_id=result.outreach_lead_id,
             contact_id=lead.contact_id if lead else None,
-            company_name=str(snapshot.get("title") or (business.name if business else "Unnamed business")),
-            website_url=_optional_string(snapshot.get("url") or (business.website_url if business else None)),
+            google_place_id=retained_place_id,
+            business_details_unavailable=details_unavailable,
+            company_name=("Business details unavailable" if details_unavailable
+                          else str(snapshot.get("title") or (business.name if business else "Unnamed business"))),
+            website_url=None if details_unavailable else _optional_string(snapshot.get("url") or (business.website_url if business else None)),
             contact_email=lead.contact_email if lead else contact_email,
-            contact_phone=_optional_string(business.phone) if business else None,
+            contact_phone=_optional_string(business.phone) if business and not details_unavailable else None,
             google_rating=_optional_float(attributes.get("google_rating")),
             google_review_count=_optional_int(attributes.get("google_review_count")),
             geography=_optional_string(snapshot.get("geography")),

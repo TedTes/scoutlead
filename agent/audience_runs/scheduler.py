@@ -3,6 +3,8 @@ from sqlalchemy.orm import Session
 
 from db.models import BusinessAttributeModel, BusinessNicheMembershipModel, ProductModel, TerritoryModel
 from job_queue.service import QueueService
+from products.lead_workflow import effective_workflow
+from territories.matching import profile_uses_google_filters
 
 
 def enqueue_waiting_audience_runs(session: Session, *, limit: int = 50) -> int:
@@ -26,7 +28,7 @@ def enqueue_waiting_audience_runs(session: Session, *, limit: int = 50) -> int:
 def enqueue_searches_with_new_attributes(session: Session) -> int:
     """Refresh attribute searches when evidence relevant to their offer changes."""
     searches = session.execute(
-        select(TerritoryModel.id, TerritoryModel.search_contract, ProductModel.lead_workflow)
+        select(TerritoryModel, TerritoryModel.search_contract, ProductModel.lead_workflow)
         .join(ProductModel, ProductModel.id == TerritoryModel.product_id)
         .where(
             TerritoryModel.status == "active", ProductModel.archived_at.is_(None),
@@ -38,17 +40,19 @@ def enqueue_searches_with_new_attributes(session: Session) -> int:
             ),
         )
     ).all()
+    if session.info.get("google_places_paused"):
+        searches = [row for row in searches if not profile_uses_google_filters(row[0], effective_workflow(row[0]))]
     if not searches:
         return 0
     relevant = or_(*(
         and_(
-            TerritoryModel.id == search_id,
+            TerritoryModel.id == profile.id,
             BusinessAttributeModel.attribute_key.in_({
                 "business_operational", "google_rating", "google_review_count",
                 *(rule["attribute"] for rule in _workflow_rules(contract.get("attribute_workflow") or workflow)),
             }),
         )
-        for search_id, contract, workflow in searches
+        for profile, contract, workflow in searches
     ))
     new_evidence = exists(
         select(BusinessAttributeModel.id)

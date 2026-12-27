@@ -40,7 +40,8 @@ class AudienceOutreachService:
             return LeadRead.model_validate(leads.get(result.outreach_lead_id))
         if effective_workflow(audience) is not None and self.session.scalar(
             select(AudienceResultModel.id).where(
-                AudienceResultModel.id == result.id, *AudienceRunService._visible_results(audience),
+                AudienceResultModel.id == result.id,
+                *AudienceRunService(self.session, workspace_id=self.workspace_id)._visible_results(audience),
             )
         ) is None:
             raise ConflictError("The saved-search match is no longer current. Refresh the search.")
