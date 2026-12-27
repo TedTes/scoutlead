@@ -19,8 +19,9 @@ class ScoutLeadSession(Session):
 
 @event.listens_for(ScoutLeadSession, "before_flush")
 def block_google_places_content(session, _flush_context, _instances) -> None:
+    deleted_rows = session.deleted
     for row in session.new | session.dirty:
-        if row in session.deleted:
+        if row in deleted_rows:
             continue
         state = inspect(row)
 
