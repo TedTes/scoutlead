@@ -9,7 +9,10 @@ from math import isfinite
 from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session
 
-from canonical.normalization import first_raw_text, nested_raw, normalize_business_name, normalize_domain, normalize_phone, phone_from_raw
+from canonical.normalization import (
+    first_raw_text, iter_raw_layers, nested_raw, normalize_business_name, normalize_domain,
+    normalize_phone, observed_phones_from_raw, phone_from_raw,
+)
 from canonical.website_evidence import trusted_website_evidence
 from db import models as db
 from source_providers.places_retirement import (
@@ -22,6 +25,7 @@ HISTORY = (db.LeadModel, db.MessageModel, db.ConversationModel, db.LeadOutcomeMo
            db.ContactSuppressionModel, db.CampaignModel, db.TerritoryModel, db.ProductSearchSpecModel)
 DERIVED_OBSERVATIONS = {"business_index", "canonical_cache", "website_presence_check", "company_website_seed",
                         "company_website_signal", "website_enrichment"}
+WEBSITE_PHONE_SOURCES = {"company_website_seed", "website_enrichment"}
 
 
 @dataclass
@@ -101,6 +105,9 @@ def build_reset_plan(session: Session) -> ResetPlan:
     google_businesses = set()
     google_ids = defaultdict(set)
     candidates = defaultdict(list)
+    google_phones = defaultdict(set)
+    independent_phones = defaultdict(set)
+    non_google_phone_facts = defaultdict(set)
 
     def update(row, **fields):
         changed = {key: value for key, value in fields.items() if getattr(row, key) != value}
@@ -123,6 +130,12 @@ def build_reset_plan(session: Session) -> ResetPlan:
             payload = getattr(row, payload_field) or {}
             attribute = getattr(row, "attribute_key", None)
             direct = google_source(source) or google_source(attribute)
+            observation = model is db.SourceItemModel or (attribute or "").startswith("__source_payload__:")
+            if direct and observation:
+                google_phones[row.business_id].update(observed_phones_from_raw(payload))
+            if source and attribute == "phone" and (number := normalize_phone(row.value_text)):
+                facts = google_phones if direct else non_google_phone_facts
+                facts[row.business_id].add(number.lstrip("+"))
             if direct or attribute in GOOGLE_ONLY_FILTERS:
                 remember(row.business_id, payload, getattr(row, id_field) if direct else None, source=source)
                 removals.append(row)
@@ -135,16 +148,27 @@ def build_reset_plan(session: Session) -> ResetPlan:
             if clean != payload:
                 remember(row.business_id, payload)
                 update(row, **{payload_field: clean})
+            if source in WEBSITE_PHONE_SOURCES and observation:
+                # Top-level phones can be copied from the canonical record. Use only extracted numbers.
+                for layer in iter_raw_layers(clean):
+                    enrichment = layer.get("website_enrichment")
+                    numbers = enrichment.get("phones") if isinstance(enrichment, dict) else None
+                    if isinstance(numbers, list):
+                        independent_phones[row.business_id].update(
+                            phone.lstrip("+") for value in numbers
+                            if isinstance(value, str) and (phone := normalize_phone(value))
+                        )
             if model is db.BusinessAttributeModel:
                 clean_value = strip_google_places_content(row.value_json)
                 if clean_value != row.value_json:
                     remember(row.business_id, row.value_json)
                     update(row, value_json=clean_value)
-            if (source and row.business_id and clean == payload
-                    and (model is db.SourceItemModel or (attribute or "").startswith("__source_payload__:"))):
+            if source and row.business_id and clean == payload and observation:
                 # Only explicit observation payloads support identity fields. Derived facts may copy old canonical data.
                 candidates[row.business_id].append((row.observed_at if model is db.BusinessAttributeModel else row.fetched_at,
                                                     source, clean))
+                if source not in DERIVED_OBSERVATIONS:
+                    independent_phones[row.business_id].update(observed_phones_from_raw(clean))
 
     leads = list(session.scalars(select(db.LeadModel).order_by(db.LeadModel.id)))
     results = list(session.scalars(select(db.AudienceResultModel).order_by(db.AudienceResultModel.id)))
@@ -233,10 +257,19 @@ def build_reset_plan(session: Session) -> ResetPlan:
             clean["google_place_id"] = identifier
         update(result, match_snapshot=clean)
 
-    for row in session.scalars(select(db.ContactModel).where(db.ContactModel.business_id.in_(google_businesses))):
-        phone = profiles.get(row.business_id, {}).get("phone")
-        if row.phone and row.phone != phone:
+    contact_phones = Counter()
+    contacts = select(db.ContactModel).where(
+        db.ContactModel.business_id.in_(google_businesses), db.ContactModel.phone.is_not(None),
+    )
+    for row in session.scalars(contacts):
+        phone = (normalize_phone(row.phone) or "").lstrip("+")
+        if phone in independent_phones[row.business_id]:
+            contact_phones["retained_independent"] += 1
+        elif phone in google_phones[row.business_id] and phone not in non_google_phone_facts[row.business_id]:
             update(row, phone=None)
+            contact_phones["cleared_google_only"] += 1
+        else:
+            contact_phones["retained_uncertain"] += 1
     for row in session.scalars(select(db.RunPipelineEventModel).order_by(db.RunPipelineEventModel.id)):
         if google_source(row.provider_id):
             removals.append(row)
@@ -293,6 +326,7 @@ def build_reset_plan(session: Session) -> ResetPlan:
         "leads_by_product": {product_id: dict(counts) for product_id, counts in sorted(statuses.items())},
         "updated_rows": dict(sorted(Counter(row.__tablename__ for row, _ in updates).items())),
         "remove_google_rows": dict(sorted(Counter(row.__tablename__ for row in removals).items())),
+        "contact_phones": dict(contact_phones),
         "maps_only_leads": maps_only, "retained_place_links": links, "blockers": blockers,
     }
     def identity(row):

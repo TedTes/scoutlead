@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.config import Settings
 from app.service_factory import source_provider_registry
 from business_index.eligibility import lead_eligible_business_conditions
-from db.models import BusinessAttributeModel, BusinessModel, LeadModel, MessageModel, WorkspaceModel
+from db.models import BusinessAttributeModel, BusinessModel, ContactModel, LeadModel, MessageModel, WorkspaceModel
 from db.places_write_policy import ScoutLeadSession
 from db.session import create_database
 from leads.assessment import assess_lead
@@ -83,6 +83,30 @@ def test_preview_and_reset_preserve_exact_workflow_history():
                                    source_provider="company_website_signal", evidence_hash="independent",
                                    confidence=95, observed_at=now, expires_at=now.replace(year=now.year + 1)),
         ])
+        for key, phone in (
+            ("google-only", "+14165550101"),
+            ("website-confirmed", "+14165550102"),
+            ("uncertain", "+14165550103"),
+            ("independent-fact", "+14165550104"),
+        ):
+            session.add(ContactModel(id=key, business_id="business-contacted", email=f"{key}@example.com",
+                                     phone=phone, first_seen_at=now, last_seen_at=now))
+        session.add_all([
+            BusinessAttributeModel(
+                id="google-phone", business_id="business-contacted", attribute_key="phone",
+                source_provider="company_website_seed", value_type="text", value_text="+14165550104", observed_at=now,
+            ),
+            BusinessAttributeModel(
+                id="phone-observation", business_id="business-contacted", attribute_key="__source_payload__:company_website_seed",
+                source_provider="company_website_seed", value_type="json",
+                evidence={"phone": "+14165550101", "website_enrichment": {"phones": ["+1 (416) 555-0102"]}},
+                observed_at=now,
+            ),
+        ])
+        session.get(BusinessAttributeModel, "fact-contacted").evidence = {
+            "raw": {"id": "ChIJ_contacted", "nationalPhoneNumber": "+1 (416) 555-0101",
+                    "internationalPhoneNumber": "+14165550102", "contact_phone": "+14165550104"},
+        }
         session.add(MessageModel(id="email", product_id=product.id, lead_id="contacted", channel="email",
                                  status="sent", body="Our earlier conversation", approach_tag="manual",
                                  personalization_notes=[]))
@@ -96,6 +120,9 @@ def test_preview_and_reset_preserve_exact_workflow_history():
         preview = build_reset_plan(session).report
         assert preview["leads_by_status"] == {"shortlisted": 1, "dismissed": 1, "contacted": 1, "leads": 2}
         assert preview["clear_leads"] == 0 and preview["retained_place_links"] == 4
+        assert preview["contact_phones"] == {
+            "cleared_google_only": 1, "retained_independent": 1, "retained_uncertain": 2,
+        }
         assert session.get(LeadModel, "untouched") is not None
         with pytest.raises(ValueError, match="no longer matches"):
             apply_reset(session, preview_id="stale")
@@ -110,7 +137,13 @@ def test_preview_and_reset_preserve_exact_workflow_history():
         card = LeadRead.model_validate(session.get(LeadModel, "shortlisted"))
         assert card.business_details_unavailable and card.google_place_id == "ChIJ_shortlisted"
         assert card.website_url is None and card.raw_sources == []
-        assert set(session.scalars(select(BusinessAttributeModel.id))) == {"osm-observation", "independent-operating"}
+        assert set(session.scalars(select(BusinessAttributeModel.id))) == {
+            "osm-observation", "independent-operating", "google-phone", "phone-observation",
+        }
+        assert session.get(ContactModel, "google-only").phone is None
+        assert session.get(ContactModel, "website-confirmed").phone == "+14165550102"
+        assert session.get(ContactModel, "uncertain").phone == "+14165550103"
+        assert session.get(ContactModel, "independent-fact").phone == "+14165550104"
         mixed = session.get(BusinessModel, "business-contacted")
         assert mixed.display_name == "Independent Salon" and mixed.address == "12 King St"
         assert mixed.phone == "+14165550190"

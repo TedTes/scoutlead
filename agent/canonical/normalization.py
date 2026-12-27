@@ -222,5 +222,19 @@ def phone_from_raw(raw: dict[str, Any] | None) -> str | None:
     return normalize_phone(first_raw_text(nested_raw(raw), _PHONE_KEYS))
 
 
+def observed_phones_from_raw(raw: dict[str, Any] | None) -> set[str]:
+    """Collect each listed number, including alternate numbers and OSM tags."""
+    phones = set()
+    for layer in iter_raw_layers(raw):
+        tags = layer.get("tags")
+        values = [layer.get(key) for key in _PHONE_KEYS]
+        if isinstance(tags, dict):
+            values.extend((tags.get("contact:phone"), tags.get("phone")))
+        for value in values:
+            if isinstance(value, (str, int)) and (phone := normalize_phone(value)):
+                phones.add(phone.lstrip("+"))
+    return phones
+
+
 def source_url_from_raw(raw: dict[str, Any] | None) -> str | None:
     return normalize_url(first_raw_text(nested_raw(raw), _SOURCE_URL_KEYS))
