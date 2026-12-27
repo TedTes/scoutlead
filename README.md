@@ -198,7 +198,6 @@ GOOGLE_OAUTH_STATE_SECRET=...
 GOOGLE_TOKEN_ENCRYPTION_KEY=...
 CONTACT_VERIFICATION_PROVIDER=bouncer
 BOUNCER_API_KEY=...
-GOOGLE_PLACES_API_KEY=...
 OPENSTREETMAP_ENABLED=true
 # Optional search recipes for permitted directories, chambers, or registries.
 DISCOVERY_SOURCE_RECIPES=[{"id":"local_chamber","domain":"examplechamber.ca","query_template":"site:{{domain}} {{business_category}} {{location}}"}]
@@ -210,15 +209,27 @@ If you use Resend instead of Gmail, set `EMAIL_PROVIDER=resend`, `RESEND_API_KEY
 
 Use one `APIFY_SOURCE_<NAME>` env var per Apify-backed source, on both the API and worker. The suffix must match the object `id`. For example, `APIFY_SOURCE_HOMESTARS` maps to `homestars`. Define an `input_template` or URL template that matches the Actor's expected input. ScoutLead interprets the search request and renders the template. Template values include `{{query}}`, `{{business_category}}`, `{{business_slug}}`, `{{location}}`, `{{location_slug}}`, `{{city}}`, `{{region}}`, `{{country}}`, `{{limit}}`, and `{{source_url}}`. Optional `capabilities` names the kinds of discovery the Actor supports, `country_codes` limits it to `CA` or `US`, and `detail` tells the search planner what the source covers. The old `APIFY_SOURCES` array is read when no per-source variables are present.
 
-Automatic discovery runs configured providers in stages: Google Places first, OpenStreetMap and web search next, then configured recipes and Apify sources as fallbacks. `DISCOVERY_SOURCE_RECIPES` is a JSON array of permitted domain/query templates and uses `{{business_category}}`, `{{location}}`, `{{city}}`, `{{region}}`, `{{country}}`, `{{query}}`, and `{{domain}}` values.
+Automatic discovery runs enabled providers in stages. Google Places is disconnected from discovery, and old Google key or pause environment settings have no effect. Cached Google-backed results are excluded from new matching. `DISCOVERY_SOURCE_RECIPES` is a JSON array of permitted domain/query templates and uses `{{business_category}}`, `{{location}}`, `{{city}}`, `{{region}}`, `{{country}}`, `{{query}}`, and `{{domain}}` values.
 
 ### Live product searches
 
-Find leads selects enabled sources by capability. It can run Google Places, OpenStreetMap, public web search, Apify, and configured structured datasets through the same search. It checks each completed source batch and publishes qualifying leads while other sources are running.
+Find leads selects enabled sources by capability. It can run OpenStreetMap, public web search, Apify, and configured structured datasets through the same search. It checks each completed source batch and publishes qualifying leads while other sources are running.
 
 Set `STRUCTURED_SOURCES` to a JSON array on the API and worker. The example in `.env.example` maps a CSV feed. A JSON feed can contain an array directly or under the configured `records_key`. Each feed has its own field mappings, typed filters, and namespaced evidence keys. For an HTTPS endpoint that supports server-side filtering, set `request_parameters` for common inputs and `query_parameter` on individual filters. ScoutLead checks the returned records against the filters before using them. Set `retain_records` to true only for a source that permits retention of the mapped fields.
 
-For public web search, set `SEARCH_PROVIDER=tavily` (or `brave`) and `SEARCH_API_KEY` on the API and worker. Google Places uses the existing shared request allowance.
+For public web search, set `SEARCH_PROVIDER=tavily` (or `brave`) and `SEARCH_API_KEY` on the API and worker. ScoutLead rejects Google Places discovery payloads at the source and evidence writers. A saved lead with a known Place ID can open its listing in Google Maps without an API request. Review, contact, and outreach updates follow the usual lead workflow.
+
+### One-time discovery reset
+
+After the retained-lead migration is installed, preview the cleanup across all products:
+
+```bash
+python scripts/reset_discovery_history.py --all-products
+```
+
+The preview is read-only. It counts preserved lead history, retained Maps links, and Google-derived discovery data across all products. Every lead is kept. Where independent observations support the business details, the cleanup uses those observations. Otherwise the card links out by Place ID or shows a placeholder. Existing outreach text remains part of the history.
+
+Apply only after reviewing the report and stopping writers. Passing `--apply-preview PREVIEW_ID` requires a matching preview. The transaction verifies the lead IDs, workflow statuses, notes, and linked outreach records before committing.
 
 Set `CONTACT_VERIFICATION_PROVIDER=bouncer` to verify discovered email addresses through Bouncer before drafts can be generated. The verifier is provider-backed, so `syntax`, generic `http`, and `zerobounce` remain available for local/testing or future swaps.
 
