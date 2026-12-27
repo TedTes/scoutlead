@@ -83,14 +83,16 @@ import {
   getAddress,
   getContactName,
   getContactUrl,
-  getGoogleProfileUrl,
+  getGooglePlaceUrl,
   getPhone,
   getRating,
   getRawObjects,
   getRawValue,
   getReviewCount,
   isRecord,
+  leadDisplayName,
   rawValueToString,
+  usesGoogleListing,
 } from "../utils/contact-fields";
 import type { LeadWorkflowView } from "../types/navigation";
 
@@ -1595,7 +1597,7 @@ function OutreachWorkspace({
     return () => { current = false; };
   }, [territoryApi, leadId]);
 
-  const googleProfileUrl = getGoogleProfileUrl(contact);
+  const mapsListing = usesGoogleListing(contact);
   const websiteUrl = publicLink(contact.website_url) || publicLink(contact.research?.website_url);
   const address = getAddress(contact) || contact.geography || contact.research?.geography;
 
@@ -1839,7 +1841,7 @@ function OutreachWorkspace({
         statement: item.statement,
         value: item.value as string | number | boolean | null,
       }));
-  const businessJsonPanel = isContactedHistory ? (
+  const businessJsonPanel = isContactedHistory && !mapsListing ? (
     <section className="outreach-business-json">
       <header>
         <button type="button" onClick={() => void copyBusinessContext()}>
@@ -1856,20 +1858,17 @@ function OutreachWorkspace({
   return (
     <div className={persistent ? "contact-drawer-overlay outreach-overlay open is-persistent" : "contact-drawer-overlay outreach-overlay open"}>
       {persistent ? null : <button className="contact-drawer-backdrop" type="button" aria-label="Close outreach" onClick={closeWorkspace} />}
-      <aside className="contact-drawer-panel outreach-workspace" aria-label={`Outreach for ${contact.company_name}`}>
+      <aside className="contact-drawer-panel outreach-workspace" aria-label={`Outreach for ${leadDisplayName(contact)}`}>
         <header className="outreach-workspace-header">
           <div className="outreach-header-content">
             <div className="outreach-header-identity">
-              <strong>{contact.company_name}</strong>
-              <small className="outreach-business-address">{[address, contactListCategoryLabel(contact)].filter(Boolean).join(" · ")}</small>
-              {websiteUrl || googleProfileUrl ? (
-                <div className="outreach-business-links">
-                  {websiteUrl ? <a href={websiteUrl} target="_blank" rel="noreferrer"
-                    title={websiteUrl}>{displayUrl(websiteUrl)}</a> : null}
-                  {googleProfileUrl ? <a href={googleProfileUrl} target="_blank" rel="noreferrer"
-                    aria-label={`Open ${contact.company_name} on Google Maps`}>Google Maps</a> : null}
-                </div>
-              ) : null}
+              <strong>{leadDisplayName(contact)}</strong>
+              {!mapsListing ? <small className="outreach-business-address">{[address, contactListCategoryLabel(contact)].filter(Boolean).join(" · ")}</small> : null}
+              <div className="outreach-business-links">
+                {!mapsListing && websiteUrl ? <a href={websiteUrl} target="_blank" rel="noreferrer"
+                  title={websiteUrl}>{displayUrl(websiteUrl)}</a> : null}
+                <RetainedLeadMapsLink contact={contact} />
+              </div>
             </div>
           </div>
           <div className="outreach-header-actions">
@@ -2413,8 +2412,9 @@ export function LegacyOutreachWorkspace({
         <header className="outreach-workspace-header">
           <div className="outreach-header-content">
             <div className="outreach-header-identity">
-              <strong>{contact.company_name}</strong>
-              <small>{[contact.geography, contactListCategoryLabel(contact)].filter(Boolean).join(" · ")}</small>
+              <strong>{leadDisplayName(contact)}</strong>
+              {!usesGoogleListing(contact) ? <small>{[contact.geography, contactListCategoryLabel(contact)].filter(Boolean).join(" · ")}</small> : null}
+              <RetainedLeadMapsLink contact={contact} />
             </div>
           </div>
           <div className="outreach-header-actions">
@@ -4060,6 +4060,14 @@ const DISMISS_REASONS = [
 ];
 
 /** A lead on a Find leads run's page: what it is, why it matched, its stage, and quick triage. */
+function RetainedLeadMapsLink({ contact }: { contact: DiscoveryResult }) {
+  const url = getGooglePlaceUrl(contact);
+  return url ? <a className="run-lead-source" href={url} target="_blank" rel="noreferrer noopener"
+    onClick={(event) => event.stopPropagation()}>
+    View on Google Maps <ExternalLink size={12} aria-hidden="true" />
+  </a> : null;
+}
+
 function RunLeadCard({
   contact, dismissedView, onDismiss, onOpen, onRestore, onToggleSelection, onToggleShortlist, selected, selectionChecked,
 }: {
@@ -4118,6 +4126,7 @@ function RunLeadCard({
   const facts = found.length ? found.slice(0, 2) : evidence?.label === "category" ? [] : [contactListPrimarySignal(contact)];
   const stage = dismissedView ? "Dismissed" : contact.last_contacted_at ? "Contacted" : contact.shortlisted_at ? "Shortlisted" : "";
   const needsVerification = searchMatchStatus(contact) === "unknown";
+  const mapsListing = usesGoogleListing(contact);
   return (
     <li>
       <article
@@ -4132,25 +4141,26 @@ function RunLeadCard({
         }}
       >
         <label className="contact-select-control" onClick={(event) => event.stopPropagation()}>
-          <input aria-label={`Select ${contact.company_name}`} type="checkbox" checked={selectionChecked} onChange={onToggleSelection} />
+          <input aria-label={`Select ${leadDisplayName(contact)}`} type="checkbox" checked={selectionChecked} onChange={onToggleSelection} />
         </label>
         <div className="run-lead-main">
           <span className="run-lead-title">
-            <strong>{contact.company_name}</strong>
+            <strong>{leadDisplayName(contact)}</strong>
             {stage ? <em className={`run-lead-stage is-${stage.toLowerCase()}`}>{stage}</em> : null}
           </span>
-          <span className="run-lead-meta">
+          <RetainedLeadMapsLink contact={contact} />
+          {!mapsListing ? <span className="run-lead-meta">
             {type ? <span>{type}</span> : null}
             {place ? <span>{place}</span> : null}
             {website ? <span>{website}</span> : null}
             {email || phone ? <span className="run-lead-reach" aria-label={[email ? "Email" : "", phone ? "Phone" : ""].filter(Boolean).join(" and ")}>
               {email ? <Mail size={12} aria-hidden="true" /> : null}{phone ? <Phone size={12} aria-hidden="true" /> : null}
             </span> : <span className="run-lead-noreach">No contact found</span>}
-          </span>
+          </span> : null}
           <span className="run-lead-facts">
             {dismissedView && contact.review_note
               ? <span className="run-lead-dismiss-note" title={contact.review_note}>{contact.review_note}</span>
-              : <>
+              : mapsListing ? null : <>
                 {evidence?.why && !found.includes(evidence.why) ? <span title={evidence.why}>
                   <Check size={11} aria-hidden="true" />{evidence.why}
                 </span> : null}
@@ -4283,6 +4293,7 @@ function ContactCard({
   const evidenceLine = !inboxView
     ? needsVerification ? "Not yet verified against the saved-search criteria" : contactListPrimarySignal(contact)
     : null;
+  const mapsListing = usesGoogleListing(contact);
   const cardClass = [
     "contact-card",
     inboxView ? "is-compact is-inbox-row" : "",
@@ -4311,7 +4322,7 @@ function ContactCard({
         {selectionEnabled ? (
           <label className="contact-select-control" onClick={(event) => event.stopPropagation()}>
             <input
-              aria-label={`Select ${contact.company_name}`}
+              aria-label={`Select ${leadDisplayName(contact)}`}
               type="checkbox"
               checked={selectionChecked}
               onChange={onToggleSelection}
@@ -4321,15 +4332,16 @@ function ContactCard({
         <div className="contact-main">
           <span className="contact-identity">
             <span className="contact-title-line">
-              <strong>{contact.company_name}</strong>
+              <strong>{leadDisplayName(contact)}</strong>
             </span>
             {contactedView ? <ContactedRowStatus contact={contact} /> : null}
-            {evidenceLine ? (
+            <RetainedLeadMapsLink contact={contact} />
+            {!mapsListing && evidenceLine ? (
               <span className={needsVerification ? "contact-evidence-line is-unverified" : "contact-evidence-line"}>
                 {evidenceLine}
               </span>
             ) : null}
-            {!inboxView && (displayCategory || geography) ? (
+            {!mapsListing && !inboxView && (displayCategory || geography) ? (
               <small className="contact-meta-line">
                 {displayCategory ? <span>{displayCategory}</span> : null}
                 {geography ? (
@@ -4346,7 +4358,7 @@ function ContactCard({
                 <span>{audienceLabel}</span>
               </span>
             ) : null}
-            {inboxView ? <LeadRowMeta contact={contact} opportunity={opportunity} /> : null}
+            {inboxView && !mapsListing ? <LeadRowMeta contact={contact} opportunity={opportunity} /> : null}
           </span>
         </div>
         <div className="contact-actions" aria-label="Contact availability">
@@ -4355,7 +4367,7 @@ function ContactCard({
               title={`Last touch ${contactDate((contact.last_touch_at || contact.last_contacted_at)!)}`}>
               {formatLeadAge((contact.last_touch_at || contact.last_contacted_at)!)}
             </time>
-          ) : inboxView ? (
+          ) : inboxView && !mapsListing ? (
             opportunity ? <OpportunityMeter opportunity={opportunity} /> : null
           ) : <time dateTime={contact.updated_at || contact.created_at}>{formatLeadAge(contact.updated_at || contact.created_at)}</time>}
           {contactedView ? null : <button
@@ -4456,9 +4468,11 @@ function ContactDrawer({
   const [draftSubject, setDraftSubject] = useState("");
   const [draftBody, setDraftBody] = useState("");
   const [savingDraft, setSavingDraft] = useState(false);
-  const defaultTab = showEvaluation ? "evaluation" : "overview";
+  const mapsListing = usesGoogleListing(contact);
+  const showEvaluationTab = showEvaluation && !mapsListing;
+  const defaultTab = showEvaluationTab ? "evaluation" : "overview";
   const [selectedTab, setActiveTab] = useState<DrawerTab | null>(null);
-  const activeTab = selectedTab === (showEvaluation ? "evidence" : "evaluation")
+  const activeTab = selectedTab === (showEvaluationTab ? "evidence" : "evaluation")
     ? defaultTab
     : selectedTab ?? defaultTab;
   const [outreachOpen, setOutreachOpen] = useState(false);
@@ -4780,14 +4794,15 @@ function ContactDrawer({
         <header className="contact-drawer-header">
           <div className="drawer-title-row">
             <div className="drawer-title-copy">
-              <h2>{contact.company_name}</h2>
+              <h2>{leadDisplayName(contact)}</h2>
               {shortlisted ? (
                 <span className="drawer-ready-status">
                   <span />
                   Shortlisted
                 </span>
               ) : null}
-              {showEvaluation ? (
+              <RetainedLeadMapsLink contact={contact} />
+              {mapsListing ? null : showEvaluation ? (
                 <LeadIdentityDetails contact={contact} />
               ) : (
                 <p className="drawer-subtitle">
@@ -4803,7 +4818,7 @@ function ContactDrawer({
             </div>
           </div>
           <div className="drawer-header-actions">
-            {website ? (
+            {!mapsListing && website ? (
               <a aria-label="Open website" href={website} target="_blank" rel="noreferrer" title="Open website">
                 <ExternalLink size={17} />
               </a>
@@ -4821,7 +4836,7 @@ function ContactDrawer({
         </header>
 
             <nav className={`drawer-tabs${showEvaluation ? " lead-detail-tabs" : ""}`} aria-label="Contact detail sections">
-              {showEvaluation ? (
+              {showEvaluationTab ? (
                 <button
                   aria-pressed={activeTab === "evaluation"}
                   className={activeTab === "evaluation" ? "active" : ""}
@@ -4839,22 +4854,21 @@ function ContactDrawer({
               >
                 {showEvaluation ? "Details" : "Overview"}
               </button>
-              {!showEvaluation ? (
+              {!showEvaluationTab ? (
                 <button
                   aria-pressed={activeTab === "evidence"}
                   className={activeTab === "evidence" ? "active" : ""}
                   type="button"
                   onClick={() => setActiveTab("evidence")}
                 >
-                  Evidence
-                  <span>{evidenceCount}</span>
+                  {mapsListing ? "Review" : <>Evidence <span>{evidenceCount}</span></>}
                 </button>
               ) : null}
             </nav>
 
             {activeTab === "overview" || activeTab === "evidence" ? (
               <>
-                <section className="drawer-location-banner">
+                {!mapsListing ? <section className="drawer-location-banner">
                   <MapPin size={20} />
                   <div>
                     <strong>{contact.company_name}</strong>
@@ -4870,7 +4884,7 @@ function ContactDrawer({
                       <ExternalLink size={15} />
                     </a>
                   ) : null}
-                </section>
+                </section> : null}
 
                 {!contact.territory_id && !contact.id.startsWith("audience_result_") ? (
                   <label className="drawer-audience-assignment">
@@ -4919,7 +4933,7 @@ function ContactDrawer({
               ) : null}
               {activeTab === "overview" ? (
                 <>
-                  {!showEvaluation ? (
+                  {!mapsListing && !showEvaluation ? (
                     <section className="drawer-opportunity-panel">
                       <div className="drawer-section-heading">
                         <h3>Matched signals</h3>
@@ -4944,7 +4958,7 @@ function ContactDrawer({
                     </section>
                   ) : null}
 
-                  <p className="drawer-summary">{drawerSummary}</p>
+                  {!mapsListing ? <p className="drawer-summary">{drawerSummary}</p> : null}
 
                   {contact.approach ? (
                     <section className="drawer-approach-panel">
@@ -4973,7 +4987,7 @@ function ContactDrawer({
                     </section>
                   ) : null}
 
-                  <section className="drawer-structured-section">
+                  {!mapsListing ? <section className="drawer-structured-section">
                     <h3>Evidence</h3>
                     <dl className="drawer-detail-list drawer-info-card">
                     <DrawerRow icon={<Sparkles size={16} />} label="Source">
@@ -4989,7 +5003,7 @@ function ContactDrawer({
                       )}
                     </DrawerRow>
                     </dl>
-                  </section>
+                  </section> : null}
 
                   <section className="drawer-structured-section">
                     <h3>Contact</h3>
@@ -5008,16 +5022,16 @@ function ContactDrawer({
                         <span>No email found</span>
                       )}
                     </DrawerRow>
-                    <DrawerRow icon={<ExternalLink size={16} />} label="Form / Contact URL">
+                    {!mapsListing ? <DrawerRow icon={<ExternalLink size={16} />} label="Form / Contact URL">
                       {contactUrl ? (
                         <a href={contactUrl} target="_blank" rel="noreferrer">Open contact page</a>
                       ) : (
                         <span>No contact page found</span>
                       )}
-                    </DrawerRow>
-                    <DrawerRow icon={<Phone size={16} />} label="Phone">
+                    </DrawerRow> : null}
+                    {!mapsListing ? <DrawerRow icon={<Phone size={16} />} label="Phone">
                       {phone || "No phone found"}
-                    </DrawerRow>
+                    </DrawerRow> : null}
                   </dl>
                   </section>
 
@@ -5180,13 +5194,13 @@ function ContactDrawer({
                     </div>
                   </section>
 
-                  <div className="drawer-chip-row">
+                  {!mapsListing ? <div className="drawer-chip-row">
                     {signals.slice(0, 6).map((signal) => (
                       <span key={signal}>{signal}</span>
                     ))}
-                  </div>
+                  </div> : null}
 
-                  {evidenceNotes.length ? (
+                  {!mapsListing && evidenceNotes.length ? (
                     <section className="drawer-section">
                       <h3>Evidence notes</h3>
                       <ul className="drawer-notes">

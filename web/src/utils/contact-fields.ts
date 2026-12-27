@@ -102,7 +102,24 @@ export function getContactName(contact: DiscoveryResult) {
   ]);
 }
 
+export function usesGoogleListing(contact: DiscoveryResult) {
+  return Boolean(contact.business_details_unavailable || /^(google_places|google_places_seed)$/i.test(contact.source));
+}
+
+export function getGooglePlaceUrl(contact: DiscoveryResult) {
+  if (!contact.google_place_id || !/^[A-Za-z0-9_-]{4,255}$/.test(contact.google_place_id)) return "";
+  const params = new URLSearchParams({ api: "1", query: "Business", query_place_id: contact.google_place_id });
+  return `https://www.google.com/maps/search/?${params.toString()}`;
+}
+
+export function leadDisplayName(contact: DiscoveryResult) {
+  if (!usesGoogleListing(contact)) return contact.company_name;
+  return getGooglePlaceUrl(contact) ? "Saved business" : "Business details unavailable";
+}
+
 export function getGoogleProfileUrl(contact: DiscoveryResult) {
+  const exactUrl = getGooglePlaceUrl(contact);
+  if (exactUrl || usesGoogleListing(contact)) return exactUrl;
   const directUrl = getRawString(contact, [
     "googleMapsUri",
     "google_maps_uri",
