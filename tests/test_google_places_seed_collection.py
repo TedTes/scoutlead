@@ -1,16 +1,12 @@
 from __future__ import annotations
 
-import json
-
 from seeding.google_places import (
     GooglePlacesSeedCollector,
     GooglePlacesSeedQuery,
     build_home_service_painting_queries,
     build_niche_queries,
-    seed_dedupe_key,
     seed_from_place,
 )
-from scripts.collect_google_places_seed import read_existing_seeds, write_jsonl
 
 
 class FakePlacesResponse:
@@ -371,28 +367,3 @@ def test_google_places_exact_queries_can_limit_each_query_to_one_result(monkeypa
     )
 
     assert [row.company_name for row in result.rows] == ["Exact Painter"]
-
-
-def test_seed_jsonl_round_trips_with_dedupe(tmp_path) -> None:
-    rows = [
-        {
-            "company_name": "Apex Painting",
-            "external_id": "place_1",
-            "source": "google_places_seed",
-        },
-        {
-            "company_name": "Apex Painting duplicate",
-            "external_id": "place_1",
-            "source": "google_places_seed",
-        },
-    ]
-    path = tmp_path / "seed.jsonl"
-    path.write_text("\n".join(json.dumps(row) for row in rows), encoding="utf-8")
-
-    seeds = read_existing_seeds(path)
-    rewritten = tmp_path / "rewritten.jsonl"
-    write_jsonl(rewritten, seeds)
-
-    assert len(seeds) == 1
-    assert seed_dedupe_key(seeds[0]) == "external:google_places_seed:place_1"
-    assert len(rewritten.read_text(encoding="utf-8").splitlines()) == 1

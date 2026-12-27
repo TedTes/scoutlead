@@ -4,8 +4,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from canonical.normalization import nested_raw
-
-GOOGLE_PLACES_SOURCES = frozenset({"google_places", "google_places_seed"})
+from source_providers.places_retirement import GOOGLE_PLACES_SOURCES as GOOGLE_PLACES_SOURCES
 
 
 GOOGLE_NON_BUSINESS_TYPES = frozenset(

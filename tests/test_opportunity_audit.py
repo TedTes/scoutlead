@@ -28,6 +28,8 @@ def test_campaign_opportunity_audit_refreshes_existing_evidence(monkeypatch) -> 
     captured: dict[str, object] = {}
 
     class EmptySession:
+        info = {}
+
         def scalars(self, statement):
             return []
 
@@ -336,12 +338,6 @@ def test_failed_confirmation_keeps_website_status_unknown(monkeypatch) -> None:
         def lookup(self, query: str, limit: int = 5):
             raise RuntimeError("provider unavailable")
 
-    class FailedGoogleLookup:
-        is_configured = True
-
-        def lookup(self, query: str, limit: int = 5):
-            raise RuntimeError("google unavailable")
-
     with session_factory() as session:
         link = CanonicalRepository(session).upsert_from_discovery_result(
             company_name="Salivan Landscape Ltd",
@@ -360,7 +356,6 @@ def test_failed_confirmation_keeps_website_status_unknown(monkeypatch) -> None:
             session=session,
             verifier=None,
             search=FailedSearch(),
-            google_places=FailedGoogleLookup(),
             timeout_seconds=1,
         ).audit_businesses(
             [business.id],
@@ -380,23 +375,21 @@ def test_failed_confirmation_keeps_website_status_unknown(monkeypatch) -> None:
         assert presence["google_website_listed"] is None
         assert latest.raw_payload["digital_opportunity"]["signals"] == []
         assert any(
-            "google unavailable" in failure
-            for failure in presence["confirmation_failures"]
-        )
-        assert any(
             "provider unavailable" in failure
             for failure in presence["confirmation_failures"]
         )
 
 
-def test_osm_candidate_is_cross_checked_with_google_places(monkeypatch) -> None:
+def test_osm_candidate_can_get_an_independently_verified_website(monkeypatch) -> None:
     session_factory = _session_factory()
     monkeypatch.setattr(
         "territories.opportunity_audit.enrich_business_pool",
         lambda session, **kwargs: EnrichmentSummary(dry_run=False),
     )
 
-    class ExactGoogleLookup:
+    monkeypatch.setattr(BusinessOpportunityAuditor, "_inspect_active_website", lambda self, business, url: url)
+
+    class WebsiteSearch:
         is_configured = True
 
         def __init__(self) -> None:
@@ -409,25 +402,12 @@ def test_osm_candidate_is_cross_checked_with_google_places(monkeypatch) -> None:
                     title="Salivan Landscape Ltd",
                     url="https://salivanlandscape.com/",
                     geography="75 Nashdene Rd, Toronto, ON M1V 2W3, Canada",
-                    source="google_places",
-                    raw={
-                        "id": "place_salivan",
-                        "displayName": {"text": "Salivan Landscape Ltd"},
-                        "formattedAddress": (
-                            "75 Nashdene Rd, Toronto, ON M1V 2W3, Canada"
-                        ),
-                        "location": {
-                            "latitude": 43.821,
-                            "longitude": -79.245,
-                        },
-                        "websiteUri": "https://salivanlandscape.com/",
-                        "googleMapsUri": "https://maps.google.com/?cid=salivan",
-                        "businessStatus": "OPERATIONAL",
-                    },
+                    snippet="Official website of Salivan Landscape Ltd, 75 Nashdene Rd, Toronto.",
+                    source="configured_search",
                 )
             ]
 
-    google = ExactGoogleLookup()
+    search = WebsiteSearch()
     with session_factory() as session:
         link = CanonicalRepository(session).upsert_from_discovery_result(
             company_name="Salivan Landscape Ltd",
@@ -445,7 +425,7 @@ def test_osm_candidate_is_cross_checked_with_google_places(monkeypatch) -> None:
         BusinessOpportunityAuditor(
             session=session,
             verifier=None,
-            google_places=google,
+            search=search,
             timeout_seconds=1,
         ).audit_businesses(
             [business.id],
@@ -456,7 +436,10 @@ def test_osm_candidate_is_cross_checked_with_google_places(monkeypatch) -> None:
 
         session.refresh(business)
         assert business.website_url == "https://salivanlandscape.com/"
-        assert "Salivan Landscape Ltd" in google.queries[0]
+        assert "Salivan Landscape Ltd" in search.queries[0]
+        assert session.query(BusinessAttributeModel).filter_by(
+            business_id=business.id, source_provider="google_places",
+        ).count() == 0
         presence = session.query(BusinessAttributeModel).filter(
             BusinessAttributeModel.business_id == business.id,
             BusinessAttributeModel.source == "website_presence_check",

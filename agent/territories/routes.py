@@ -196,7 +196,7 @@ def create_audience(
         enqueue_profile_source_expansion(
             session,
             profile,
-            google_places_configured=bool(services.settings.google_places_api_key),
+            google_places_configured=False,
             search_configured=services.search.is_configured,
             openstreetmap_enabled=services.settings.openstreetmap_enabled,
             apify_sources=[

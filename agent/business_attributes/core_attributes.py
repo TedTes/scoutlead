@@ -10,6 +10,7 @@ from business_attributes.repository import BusinessAttributeRepository, Business
 from business_attributes.operational import OPERATIONAL_KEY, assess_business_operational
 from canonical.normalization import external_id_from_raw, first_raw_text, nested_raw
 from canonical.website_evidence import assess_website_ownership
+from business_index.eligibility import without_google_inventory
 from db.models import (
     BusinessModel,
     BusinessAttributeDefinitionModel,
@@ -36,6 +37,10 @@ def sync_observed_business_attributes(
     """
 
     raw = nested_raw(observation.raw_payload or {})
+    if session.info.get("google_places_paused") and not session.scalar(
+        select(BusinessModel.id).where(BusinessModel.id == business.id, without_google_inventory())
+    ):
+        return 0
     values: dict[str, Any] = {
         "business_name": business.display_name,
         "trade_category": business.category_key,

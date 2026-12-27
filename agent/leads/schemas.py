@@ -5,6 +5,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
 from business_index.evidence import lead_evidence
+from source_providers.places_retirement import existing_place_id
 
 
 class LeadStatus(StrEnum):
@@ -238,6 +239,8 @@ class LeadRead(LeadCreate):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
+    google_place_id: str | None = None
+    business_details_unavailable: bool = False
     territory_id: str | None = None
     business_id: str | None = None
     audience_result_id: str | None = None
@@ -271,6 +274,11 @@ class LeadRead(LeadCreate):
     rank_score: float | None = None
     created_at: datetime
     updated_at: datetime
+
+    @model_validator(mode="after")
+    def use_existing_place_id(self) -> "LeadRead":
+        self.google_place_id = existing_place_id(self.google_place_id, self.raw_sources, source=self.source)
+        return self
 
     @computed_field
     @property

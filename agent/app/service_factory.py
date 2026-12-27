@@ -8,7 +8,6 @@ from business_index.pipeline import BusinessIndexPipelineService
 from campaigns.service import CampaignService
 from source_providers.registry import SourceProviderRegistry
 from territories.opportunity_audit import BusinessOpportunityAuditor
-from tools.discovery.google_places import GooglePlacesDiscoveryAdapter
 from tools.verify import EmailVerificationTool
 from tools.source_registry import SourceAdapterRegistry
 
@@ -26,8 +25,6 @@ def campaign_service(
         search_tool=services.search,
         browser=services.browser,
         email=services.email,
-        google_places_api_key=settings.google_places_api_key,
-        google_places_api_endpoint=settings.google_places_api_endpoint,
         apify_api_token=settings.apify_api_token,
         apify_api_base_url=settings.apify_api_base_url,
         apify_source_provider_id=settings.apify_source_provider_id,
@@ -52,7 +49,6 @@ def campaign_service(
             session=session,
             verifier=_verification_tool(services),
             search=services.search,
-            google_places=_google_places_verifier(services),
             timeout_seconds=settings.request_timeout_seconds,
             browser_render_endpoint=settings.browser_render_endpoint,
             browser_render_api_key=settings.browser_render_api_key,
@@ -73,14 +69,12 @@ def business_index_refresh_service(
             search_tool=services.search,
             timeout_seconds=settings.request_timeout_seconds,
             provider_registry=provider_registry,
-            google_places_budget=services.google_places_budget,
         ),
         campaigns=campaign_service(session=session, services=services, workspace_id=None),
         auditor=BusinessOpportunityAuditor(
             session=session,
             verifier=_verification_tool(services),
             search=services.search,
-            google_places=_google_places_verifier(services),
             timeout_seconds=settings.request_timeout_seconds,
             browser_render_endpoint=settings.browser_render_endpoint,
             browser_render_api_key=settings.browser_render_api_key,
@@ -95,16 +89,13 @@ def source_provider_registry(services: AppServices) -> SourceProviderRegistry:
     if not isinstance(structured_sources, list):
         raise ValueError("STRUCTURED_SOURCES must be a JSON array")
     return SourceProviderRegistry.configured(
-        google_places_configured=bool(settings.google_places_api_key),
+        google_places_configured=False,
         search_configured=services.search.is_configured,
         openstreetmap_enabled=settings.openstreetmap_enabled,
         apify_sources=settings.apify_source_configs,
         structured_sources=structured_sources,
         source_templates=settings.source_template_configs,
-        google_places_config={
-            "api_key": settings.google_places_api_key,
-            "endpoint": settings.google_places_api_endpoint,
-        },
+        google_places_config={"paused": True},
     )
 
 
@@ -134,17 +125,5 @@ def _verification_tool(services: AppServices) -> EmailVerificationTool:
         bouncer_api_endpoint=settings.bouncer_api_endpoint,
         zerobounce_api_key=settings.zerobounce_api_key,
         zerobounce_api_endpoint=settings.zerobounce_api_endpoint,
-        timeout_seconds=settings.request_timeout_seconds,
-    )
-
-
-def _google_places_verifier(services: AppServices) -> GooglePlacesDiscoveryAdapter | None:
-    settings = services.settings
-    if not settings.google_places_api_key:
-        return None
-    return GooglePlacesDiscoveryAdapter(
-        api_key=settings.google_places_api_key,
-        request_budget=services.google_places_budget,
-        endpoint=settings.google_places_api_endpoint,
         timeout_seconds=settings.request_timeout_seconds,
     )

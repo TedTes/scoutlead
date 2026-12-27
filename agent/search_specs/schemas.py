@@ -121,6 +121,7 @@ class PlannedSearch(BaseModel):
 
 
 class SignalCheck(BaseModel):
+    unavailable_reason: str | None = None
     id: str
     verifiable: bool
 

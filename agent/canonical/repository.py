@@ -41,6 +41,7 @@ from business_attributes.source_payloads import (
 )
 from business_attributes.service import reconcile_business_attributes
 from business_attributes.core_attributes import sync_observed_business_attributes
+from business_index.eligibility import without_google_inventory
 from business_validation.policy import business_is_publishable
 from db.models import (
     BusinessModel,
@@ -56,6 +57,7 @@ from niches.resolver import (
 from seeding.batches import active_membership_condition, observation_is_quarantined
 from shared.utils import new_id, normalize_text, normalize_url, utcnow
 from shared.geospatial import haversine_distance_km
+from source_providers.places_retirement import GOOGLE_PAUSED_MESSAGE, GOOGLE_PLACES_SOURCES
 
 
 @dataclass(frozen=True)
@@ -116,6 +118,8 @@ class CanonicalRepository:
             raw_payload["website_url"] = mapped_url
             raw_payload[MAPPED_OFFICIAL_WEBSITE] = mapped_url
         source_name = normalize_text(source) or "unknown"
+        if self.session.info.get("google_places_paused") and source_name in GOOGLE_PLACES_SOURCES:
+            raise ValueError(GOOGLE_PAUSED_MESSAGE)
         trusted_website = trusted_website_evidence(
             source=source_name,
             payload=raw_payload,
@@ -219,6 +223,8 @@ class CanonicalRepository:
         contact_email: str | None = None,
     ) -> CanonicalLeadLink:
         """Attach evidence, contact data, and explicit structured attributes."""
+        if self.session.info.get("google_places_paused") and source in GOOGLE_PLACES_SOURCES:
+            raise ValueError(GOOGLE_PAUSED_MESSAGE)
         if MAPPED_OFFICIAL_WEBSITE in raw:
             raw = {**raw}
             del raw[MAPPED_OFFICIAL_WEBSITE]
@@ -886,6 +892,8 @@ class CanonicalRepository:
             .order_by(BusinessNicheMembershipModel.last_seen_at.desc())
             .limit(max(limit * 20, 200))
         )
+        if self.session.info.get("google_places_paused"):
+            statement = statement.where(without_google_inventory())
         matches: list[NicheBusinessMatch] = []
         for business, membership in self.session.execute(statement).all():
             if not market_is_compatible(market_key, membership.market_key):
@@ -931,6 +939,8 @@ class CanonicalRepository:
             )
             .limit(max(limit * 5, 50))
         )
+        if self.session.info.get("google_places_paused"):
+            statement = statement.where(without_google_inventory())
         matches = [
             NicheBusinessMatch(None, business, membership)
             for business, membership in self.session.execute(statement).all()
@@ -983,6 +993,8 @@ class CanonicalRepository:
             .order_by(BusinessNicheMembershipModel.last_seen_at.desc())
             .limit(limit)
         )
+        if self.session.info.get("google_places_paused"):
+            statement = statement.where(without_google_inventory())
         now = utcnow()
         changed = False
         for business, membership in self.session.execute(statement).all():

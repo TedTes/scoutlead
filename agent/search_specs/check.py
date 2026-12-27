@@ -11,6 +11,7 @@ from search_specs.schemas import (
     Channel, PlannedSearch, SearchSpec, SignalCheck, SpecCheck, SpecIssue, SpecPlace, SpecSignal,
 )
 from source_providers.catalog import SourceProviderSpec
+from source_providers.places_retirement import GOOGLE_ONLY_FILTERS
 from source_providers.registry import SourceProviderRegistry
 from source_requests.schemas import SearchCriterionMode, SearchIntentCriterion
 from territories.location_catalog import cities, regions
@@ -232,6 +233,15 @@ def check_spec(spec: SearchSpec, registry: SourceProviderRegistry) -> SpecCheck:
     signal_checks = []
     for signal in spec.signals:
         verifiable = signal_predicate(signal, registry) is not None
+        if registry.config("google_places").get("paused") and signal.attribute_key in GOOGLE_ONLY_FILTERS:
+            unavailable = "Google Places is paused."
+            signal_checks.append(SignalCheck(id=signal.id, verifiable=False, unavailable_reason=unavailable))
+            if signal.enabled:
+                issues.append(SpecIssue(
+                    field="signals", code="google_places_paused", target_id=signal.id,
+                    message=f"{unavailable} Turn off “{signal.label}” to run this search.",
+                ))
+            continue
         signal_checks.append(SignalCheck(id=signal.id, verifiable=verifiable))
         # A "nice to have" no source can check is simply not used. A must-have or exclude that can't be
         # checked blocks the run: quietly dropping it would return leads that don't meet it.

@@ -16,6 +16,7 @@ from business_attributes.repository import (
 )
 from business_attributes.source_payloads import SOURCE_PAYLOAD_PREFIX
 from business_attributes.freshness import attribute_expires_at
+from business_index.eligibility import without_google_inventory
 from canonical.normalization import normalize_domain
 from canonical.website_evidence import (
     assess_website_ownership,
@@ -37,6 +38,10 @@ GOOGLE_REPUTATION_SOURCES = frozenset({"google_places", "google_places_seed"})
 def reconcile_business_attributes(session: Session, business_id: str) -> dict[str, Any]:
     business = session.get(BusinessModel, business_id)
     if business is None:
+        return {}
+    if session.info.get("google_places_paused") and not session.scalar(
+        select(BusinessModel.id).where(BusinessModel.id == business_id, without_google_inventory())
+    ):
         return {}
     previous_website = (business.website_url, business.domain)
     observations = [

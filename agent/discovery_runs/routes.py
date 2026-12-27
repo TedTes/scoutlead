@@ -136,7 +136,7 @@ def _source_request_service(
         apify_source_provider_id=services.settings.apify_source_provider_id,
         apify_source_label=services.settings.apify_source_label,
         apify_sources=services.settings.apify_source_configs,
-        google_places_configured=bool(services.settings.google_places_api_key),
+        google_places_configured=False,
         search_configured=services.search.is_configured,
         openstreetmap_enabled=services.settings.openstreetmap_enabled,
         source_recipes=services.settings.source_template_configs,

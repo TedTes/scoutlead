@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from db.models import SourceItemModel
 from shared.errors import NotFoundError
 from shared.utils import new_id, utcnow
+from source_providers.places_retirement import GOOGLE_PAUSED_MESSAGE, GOOGLE_PLACES_SOURCES
 from source_items.schemas import (
     SourceItemCreate,
     SourceItemDecisionCreate,
@@ -21,6 +22,8 @@ class SourceItemRepository:
         self.session = session
 
     def ingest(self, value: SourceItemCreate, *, commit: bool = True) -> SourceItemModel:
+        if self.session.info.get("google_places_paused") and value.provider_id in GOOGLE_PLACES_SOURCES:
+            raise ValueError(GOOGLE_PAUSED_MESSAGE)
         content_hash = source_item_content_hash(value)
         item = SourceItemModel(
             id=new_id("source_item"),

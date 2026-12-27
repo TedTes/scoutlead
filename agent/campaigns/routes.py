@@ -23,8 +23,6 @@ def _service(
         search_tool=services.search,
         browser=services.browser,
         email=services.email,
-        google_places_api_key=services.settings.google_places_api_key,
-        google_places_api_endpoint=services.settings.google_places_api_endpoint,
         apify_api_token=services.settings.apify_api_token,
         apify_api_base_url=services.settings.apify_api_base_url,
         apify_source_provider_id=services.settings.apify_source_provider_id,

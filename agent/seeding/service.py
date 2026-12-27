@@ -7,6 +7,7 @@ from agents.embeddings import EmbeddingClient
 from canonical.semantics import semantic_key
 from seeding.repository import BusinessSeedRepository
 from seeding.schemas import BusinessSeedImportSummary, BusinessSeedInput
+from source_providers.places_retirement import GOOGLE_PAUSED_MESSAGE, GOOGLE_PLACES_SOURCES
 
 
 class BusinessSeedService:
@@ -26,6 +27,9 @@ class BusinessSeedService:
         seed_rows = list(seeds)
         if limit is not None:
             seed_rows = seed_rows[:limit]
+        if (self.session.info.get("google_places_paused") and not dry_run
+                and any(seed.source in GOOGLE_PLACES_SOURCES for seed in seed_rows)):
+            raise ValueError(GOOGLE_PAUSED_MESSAGE)
         _validate_batch_scope(seed_rows, batch_id=batch_id)
         known_business_ids = self.repository.business_ids()
         known_contact_ids = self.repository.contact_ids()

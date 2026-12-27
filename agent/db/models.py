@@ -791,6 +791,8 @@ class LeadModel(TimestampMixin, Base):
     business_id: Mapped[str | None] = mapped_column(ForeignKey("businesses.id"), nullable=True, index=True)
     contact_id: Mapped[str | None] = mapped_column(ForeignKey("contacts.id"), nullable=True, index=True)
     company_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    google_place_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    business_details_unavailable: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     website_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     contact_email: Mapped[str | None] = mapped_column(String(320), nullable=True)
     geography: Mapped[str | None] = mapped_column(String(255), nullable=True)

@@ -8,6 +8,7 @@ from typing import Any
 from business_attributes.repository import BusinessAttributeKey
 from business_index.schemas import FactOperator, FactPredicate, SearchContract
 from source_providers.registry import SourceProviderRegistry
+from source_providers.places_retirement import GOOGLE_ONLY_FILTERS
 from source_requests.schemas import (
     SearchCriterionMode,
     SearchIntentCriterion,
@@ -221,6 +222,9 @@ def fact_catalog_for_prompt(registry: SourceProviderRegistry | None = None) -> d
                     operators += ["less_than", "less_than_or_equal", "greater_than", "greater_than_or_equal"]
                 facts[key] = {"type": signal.kind, "operators": operators, "label": signal.label,
                               "provider": provider.id}
+    if registry and registry.config("google_places").get("paused"):
+        for key in GOOGLE_ONLY_FILTERS:
+            facts.pop(key, None)
     return facts
 
 

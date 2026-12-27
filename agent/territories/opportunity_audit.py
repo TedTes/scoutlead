@@ -4,7 +4,6 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from difflib import SequenceMatcher
-import math
 import re
 from urllib.parse import urlparse
 
@@ -12,9 +11,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
-from canonical.business_entity import google_place_is_business_profile
 from canonical.normalization import normalize_business_name, normalize_domain
-from canonical.repository import CanonicalLeadLink, CanonicalRepository
+from canonical.repository import CanonicalRepository
 from canonical.website_evidence import trusted_website_evidence
 from canonical.website_enrichment import (
     SOURCE_NAME,
@@ -25,7 +23,7 @@ from canonical.website_enrichment import (
 )
 from business_attributes.core_attributes import sync_branch_page_attributes
 from business_attributes.source_payloads import SOURCE_PAYLOAD_PREFIX
-from business_index.eligibility import searchable_business_conditions
+from business_index.eligibility import searchable_business_conditions, without_google_inventory
 from db.models import (
     BusinessModel,
     CampaignModel,
@@ -34,9 +32,7 @@ from db.models import (
     BusinessAttributeModel,
 )
 from shared.utils import normalize_url, utcnow
-from tools.discovery.google_places import GooglePlacesDiscoveryAdapter
-from tools.google_places_budget import GooglePlacesRequestLimitReached
-from tools.search import SearchResult, SearchTool
+from tools.search import SearchTool
 from tools.verify import EmailVerificationTool
 
 
@@ -122,7 +118,6 @@ class WebsiteConfirmation:
     negative_supported: bool = False
     google_profile_matched: bool = False
     google_website_listed: bool | None = None
-    google_result: SearchResult | None = None
     checks: list[dict] | None = None
     failures: list[str] | None = None
 
@@ -141,7 +136,6 @@ class BusinessOpportunityAuditor:
         verifier: EmailVerificationTool | None,
         timeout_seconds: float,
         search: SearchTool | None = None,
-        google_places: GooglePlacesDiscoveryAdapter | None = None,
         workers: int = 4,
         browser_render_endpoint: str | None = None,
         browser_render_api_key: str | None = None,
@@ -149,7 +143,6 @@ class BusinessOpportunityAuditor:
         self.session = session
         self.verifier = verifier
         self.search = search
-        self.google_places = google_places
         self.timeout_seconds = timeout_seconds
         self.workers = max(1, workers)
         self.browser_render_endpoint = browser_render_endpoint
@@ -174,6 +167,12 @@ class BusinessOpportunityAuditor:
                 select(LeadModel).where(LeadModel.campaign_id == campaign_id)
             )
         )
+        if self.session.info.get("google_places_paused"):
+            allowed = set(self.session.scalars(select(BusinessModel.id).where(
+                BusinessModel.id.in_([lead.business_id for lead in leads if lead.business_id]),
+                without_google_inventory(),
+            )))
+            leads = [lead for lead in leads if lead.business_id in allowed]
         business_ids = list(
             dict.fromkeys(lead.business_id for lead in leads if lead.business_id)
         )
@@ -220,11 +219,13 @@ class BusinessOpportunityAuditor:
     ) -> EnrichmentSummary:
         """Audit canonical businesses after live discovery has stored them."""
         unique_ids = list(dict.fromkeys(business_ids))
+        inventory_conditions = [without_google_inventory()] if self.session.info.get("google_places_paused") else []
         businesses = list(
             self.session.scalars(
                 select(BusinessModel).where(
                     BusinessModel.id.in_(unique_ids),
                     *searchable_business_conditions(),
+                    *inventory_conditions,
                 )
             )
         )
@@ -357,15 +358,6 @@ class BusinessOpportunityAuditor:
                 business,
                 google_already_checked=google_lists_no_website,
             )
-            if confirmation.google_result is not None:
-                google_link = self._record_google_confirmation(
-                    canonical,
-                    business,
-                    confirmation.google_result,
-                    confirmation.query,
-                )
-                if google_link.business_id and google_link.business_id != business.id:
-                    continue
             if confirmation.website_url:
                 business = canonical.business_for_website_evidence(
                     business=business,
@@ -480,15 +472,6 @@ class BusinessOpportunityAuditor:
                 business,
                 google_already_checked=_sources_include_google(lead.raw_sources),
             )
-            if confirmation.google_result is not None:
-                google_link = self._record_google_confirmation(
-                    canonical,
-                    business,
-                    confirmation.google_result,
-                    confirmation.query,
-                )
-                if google_link.business_id and google_link.business_id != business.id:
-                    continue
             if confirmation.website_url:
                 business = canonical.business_for_website_evidence(
                     business=business,
@@ -608,7 +591,6 @@ class BusinessOpportunityAuditor:
 
         google_profile_matched = google_already_checked
         google_website_listed: bool | None = False if google_already_checked else None
-        google_result: SearchResult | None = None
         negative_supported = google_already_checked
         completed = google_already_checked
         if google_already_checked:
@@ -618,54 +600,6 @@ class BusinessOpportunityAuditor:
                     "status": "cached_match_without_website",
                 }
             )
-        elif self.google_places is not None and self.google_places.is_configured:
-            google_query = _google_place_confirmation_query(business)
-            try:
-                google_results = self.google_places.lookup(google_query, limit=5)
-                completed = True
-                google_result = next(
-                    (
-                        result
-                        for result in google_results
-                        if _google_place_matches_business(result, business)
-                    ),
-                    None,
-                )
-                google_profile_matched = google_result is not None
-                checks.append(
-                    {
-                        "provider": "google_places",
-                        "status": "matched" if google_result else "no_identity_match",
-                        "query": google_query,
-                        "result_count": len(google_results),
-                    }
-                )
-                if google_result is not None:
-                    google_website_listed = bool(normalize_url(google_result.url))
-                    if google_website_listed:
-                        return WebsiteConfirmation(
-                            website_url=normalize_url(google_result.url),
-                            query=google_query,
-                            completed=True,
-                            google_profile_matched=True,
-                            google_website_listed=True,
-                            google_result=google_result,
-                            checks=checks,
-                        )
-                    negative_supported = True
-            except GooglePlacesRequestLimitReached:
-                raise
-            except Exception as exc:
-                failure = f"google_places: {exc}"
-                failures.append(failure)
-                checks.append(
-                    {
-                        "provider": "google_places",
-                        "status": "failed",
-                        "query": google_query,
-                        "error": str(exc),
-                    }
-                )
 
         if self.search is None or not self.search.is_configured:
             return WebsiteConfirmation(
@@ -675,7 +609,6 @@ class BusinessOpportunityAuditor:
                 negative_supported=negative_supported,
                 google_profile_matched=google_profile_matched,
                 google_website_listed=google_website_listed,
-                google_result=google_result,
                 checks=checks,
                 failures=failures,
             )
@@ -730,7 +663,6 @@ class BusinessOpportunityAuditor:
                         negative_supported=negative_supported,
                         google_profile_matched=google_profile_matched,
                         google_website_listed=google_website_listed,
-                        google_result=google_result,
                         checks=checks,
                         failures=failures,
                     )
@@ -742,34 +674,10 @@ class BusinessOpportunityAuditor:
             negative_supported=negative_supported,
             google_profile_matched=google_profile_matched,
             google_website_listed=google_website_listed,
-            google_result=google_result,
             checks=checks,
             failures=failures,
         )
 
-    @staticmethod
-    def _record_google_confirmation(
-        canonical: CanonicalRepository,
-        business: BusinessModel,
-        result: SearchResult,
-        query: str,
-    ) -> CanonicalLeadLink:
-        raw = {
-            **result.raw,
-            "query": query,
-            "external_id": result.raw.get("id"),
-            "provider_id": "google_places",
-            "source_url": result.raw.get("googleMapsUri") or result.url,
-            "website_url": result.url,
-            "verification_scope": "entity",
-            "verification_target_business_id": business.id,
-            "fetched_at": utcnow().isoformat(),
-        }
-        return canonical.record_business_evidence(
-            business=business,
-            source="google_places",
-            raw=raw,
-        )
 
     def _contact_domain_candidates(self, business: BusinessModel) -> list[str]:
         candidates: list[str] = []
@@ -970,93 +878,6 @@ def _sources_include_google(value: object) -> bool:
     return False
 
 
-def _google_place_confirmation_query(business: BusinessModel) -> str:
-    location = business.address or business.geography or ""
-    return " ".join(f"{business.display_name} {location}".split())
-
-
-def _google_place_matches_business(
-    result: SearchResult,
-    business: BusinessModel,
-) -> bool:
-    if not google_place_is_business_profile(result.raw or {}):
-        return False
-    expected_name = normalize_business_name(business.display_name)
-    result_name = normalize_business_name(result.title)
-    if not expected_name or not result_name:
-        return False
-    name_similarity = SequenceMatcher(None, expected_name, result_name).ratio()
-    if not (
-        name_similarity >= 0.82
-        or expected_name in result_name
-        or result_name in expected_name
-    ):
-        return False
-
-    expected_phone = re.sub(r"\D+", "", business.phone or "")[-10:]
-    result_phone = re.sub(
-        r"\D+", "", str(result.raw.get("nationalPhoneNumber") or "")
-    )[-10:]
-    if expected_phone and result_phone:
-        return expected_phone == result_phone
-
-    location = result.raw.get("location")
-    if (
-        business.latitude is not None
-        and business.longitude is not None
-        and isinstance(location, dict)
-        and isinstance(location.get("latitude"), int | float)
-        and isinstance(location.get("longitude"), int | float)
-    ):
-        return _distance_km(
-            business.latitude,
-            business.longitude,
-            float(location["latitude"]),
-            float(location["longitude"]),
-        ) <= 3.0
-
-    expected_location = business.address or business.geography or ""
-    result_location = result.geography or str(result.raw.get("formattedAddress") or "")
-    expected_postal = _postal_code(expected_location)
-    result_postal = _postal_code(result_location)
-    if expected_postal and result_postal:
-        return expected_postal == result_postal
-
-    expected_number = _street_number(expected_location)
-    result_number = _street_number(result_location)
-    expected_tokens = _confirmation_location_tokens(expected_location)
-    result_tokens = set(normalize_business_name(result_location).split())
-    if expected_number and result_number and expected_number == result_number:
-        return not expected_tokens or bool(expected_tokens & result_tokens)
-    return name_similarity >= 0.96 and bool(expected_tokens & result_tokens)
-
-
-def _postal_code(value: str) -> str | None:
-    match = re.search(r"\b([A-Z]\d[A-Z])\s*(\d[A-Z]\d)\b", value, re.IGNORECASE)
-    return "".join(match.groups()).upper() if match else None
-
-
-def _street_number(value: str) -> str | None:
-    match = re.search(r"\b(\d+[A-Za-z]?)\b", value)
-    return match.group(1).lower() if match else None
-
-
-def _distance_km(
-    latitude_a: float,
-    longitude_a: float,
-    latitude_b: float,
-    longitude_b: float,
-) -> float:
-    radius_km = 6371.0088
-    phi_a = math.radians(latitude_a)
-    phi_b = math.radians(latitude_b)
-    delta_phi = math.radians(latitude_b - latitude_a)
-    delta_lambda = math.radians(longitude_b - longitude_a)
-    haversine = (
-        math.sin(delta_phi / 2) ** 2
-        + math.cos(phi_a) * math.cos(phi_b) * math.sin(delta_lambda / 2) ** 2
-    )
-    return radius_km * 2 * math.atan2(math.sqrt(haversine), math.sqrt(1 - haversine))
 
 
 def _credible_business_website(

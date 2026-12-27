@@ -172,7 +172,9 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
   const searching = latestRun?.status === "running";
   const verifiable = new Map(check.signals.map(({ id, verifiable: value }) => [id, value]));
   // Checkable filters, plus any must-have or exclude that can't be checked: it blocks the run until turned off.
-  const checked = spec.signals.filter(({ id, enabled, mode }) => verifiable.get(id) || (enabled && mode !== "preferred"));
+  const unavailable = new Map(check.signals.map(({ id, unavailable_reason }) => [id, unavailable_reason]));
+  const checked = spec.signals.filter(({ id, enabled, mode }) =>
+    verifiable.get(id) || unavailable.get(id) || (enabled && mode !== "preferred"));
   const updateSignal = (id: string, change: Partial<SpecSignal>) => update({
     signals: spec.signals.map((item) => item.id === id ? { ...item, ...change } : item),
   });
@@ -367,17 +369,18 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
         {checked.length ? <ul className="find-leads-signals">{checked.map((signal) =>
           <li key={signal.id} className={signal.enabled ? "" : "is-off"}>
             <label className="find-leads-check">
-              <input type="checkbox" checked={signal.enabled} disabled={busy}
+              <input type="checkbox" checked={signal.enabled} disabled={busy || (!signal.enabled && Boolean(unavailable.get(signal.id)))}
                 onChange={(event) => updateSignal(signal.id, { enabled: event.target.checked })} />
               <span>{signal.label}</span>
             </label>
-            <select aria-label={`How to use ${signal.label}`} value={signal.mode} disabled={busy || !signal.enabled}
+            <select aria-label={`How to use ${signal.label}`} value={signal.mode} disabled={busy || !signal.enabled || Boolean(unavailable.get(signal.id))}
               onChange={(event) => updateSignal(signal.id, { mode: event.target.value as SpecSignalMode })}>
               <option value="preferred">Nice to have</option>
               <option value="required">Must have</option>
               <option value="excluded">Exclude</option>
             </select>
             <IssueList issues={issuesFor(check.issues, "signals", signal.id)} />
+            {!signal.enabled && unavailable.get(signal.id) ? <small>{unavailable.get(signal.id)}</small> : null}
           </li>)}</ul>
           : <p className="find-leads-muted">No filters yet. Describe one below, e.g. “only businesses without a website”.</p>}
       </div>

@@ -103,6 +103,7 @@ def create_app_services(settings: Settings) -> AppServices:
         )
 
     db = Database(settings.database_url)
+    db.session_factory.configure(info={"google_places_paused": True})
     budget_db = (
         Database(settings.google_places_budget_database_url)
         if settings.google_places_budget_database_url else db
@@ -139,9 +140,6 @@ def create_app_services(settings: Settings) -> AppServices:
             daily_send_cap=settings.daily_send_cap_per_connection,
         ),
         market_geocoder=MarketGeocoder(
-            google_places_api_key=settings.google_places_api_key,
-            google_places_endpoint=settings.google_places_api_endpoint,
-            google_places_budget=google_places_budget,
             openstreetmap_enabled=settings.openstreetmap_enabled,
             timeout_seconds=settings.request_timeout_seconds,
         ),

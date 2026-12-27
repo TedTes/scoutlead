@@ -7,6 +7,7 @@ from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from db.base import Base
+from db.places_write_policy import ScoutLeadSession
 
 
 class DatabaseConfigurationError(RuntimeError):
@@ -48,7 +49,7 @@ class Database:
     def __init__(self, database_url: str) -> None:
         database_url = normalize_database_url(database_url)
         self.engine = create_engine(database_url)
-        self.session_factory = sessionmaker(bind=self.engine, expire_on_commit=False)
+        self.session_factory = sessionmaker(bind=self.engine, class_=ScoutLeadSession, expire_on_commit=False)
 
     def session(self) -> Generator[Session, None, None]:
         db = self.session_factory()
@@ -352,6 +353,10 @@ def _ensure_lead_review_columns(engine: Engine) -> None:
             connection.execute(text(f"ALTER TABLE leads ADD COLUMN shortlisted_at {timestamp_type}"))
         if "demo" not in existing_columns:
             connection.execute(text("ALTER TABLE leads ADD COLUMN demo JSON"))
+        if "google_place_id" not in existing_columns:
+            connection.execute(text("ALTER TABLE leads ADD COLUMN google_place_id VARCHAR(255)"))
+        if "business_details_unavailable" not in existing_columns:
+            connection.execute(text("ALTER TABLE leads ADD COLUMN business_details_unavailable BOOLEAN NOT NULL DEFAULT FALSE"))
 
 
 def _ensure_lead_verification_columns(engine: Engine) -> None:

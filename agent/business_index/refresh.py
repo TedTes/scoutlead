@@ -19,6 +19,7 @@ from business_index.public_lists import (
     match_row, rows_from_payload, rows_to_payload,
 )
 from business_index.contracts import website_fact_keys
+from business_index.eligibility import without_google_inventory
 from business_index.repository import BusinessIndexRepository
 from business_index.schemas import BusinessIndexSearch, OpportunityType, SearchContract
 from business_index.search import BusinessIndexSearchService, preference_shortfall
@@ -28,6 +29,7 @@ from campaign_sources.schemas import (
     CampaignSourceSlot,
 )
 from campaigns.schemas import CampaignRead, CampaignStage, CampaignStatus
+from source_providers.places_retirement import GOOGLE_PLACES_SOURCES
 from campaigns.service import CampaignService
 from canonical.repository import CanonicalRepository
 from canonical.normalization import normalize_business_name, normalize_domain, phone_from_raw
@@ -126,6 +128,8 @@ class BusinessIndexRefreshService:
         campaigns = [prepared_run] if prepared_run is not None else self._expanding_campaigns(segment.id)
         prepared_inputs = (prepared_run.source_inputs or {}) if prepared_run is not None else {}
         tasks = prepared_inputs.get("discovery_tasks", []) if prepared_run is not None else (segment.source_plan or [])
+        if self.session.info.get("google_places_paused"):
+            tasks = [task for task in tasks if task.get("provider_id") not in GOOGLE_PLACES_SOURCES]
         pipeline_events = RunPipelineEventRepository(self.session)
         source_items = SourceItemRepository(self.session)
         attributes = BusinessAttributeRepository(self.session)
@@ -627,6 +631,11 @@ class BusinessIndexRefreshService:
         )))
         already_seen.update(seen - previous)
         candidates = list(dict.fromkeys(business_id for business_id in business_ids if business_id not in seen))
+        if candidates and self.session.info.get("google_places_paused"):
+            eligible = set(self.session.scalars(select(BusinessModel.id).where(
+                BusinessModel.id.in_(candidates), without_google_inventory(),
+            )))
+            candidates = [business_id for business_id in candidates if business_id in eligible]
         verify_website = any(
             (criterion.get("predicate") or {}).get("key") == "website_status"
             for criterion in (campaign.source_inputs or {}).get("buyer_criteria", [])

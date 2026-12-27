@@ -11,7 +11,7 @@ from business_attributes.repository import BusinessAttributeRepository, attribut
 from business_attributes.eligibility import DEFAULT_MINIMUM_FACT_CONFIDENCE, fact_is_eligible
 from business_attributes.source_payloads import SOURCE_PAYLOAD_PREFIX
 from business_attributes.service import reconcile_business_attributes
-from business_index.eligibility import searchable_business_conditions
+from business_index.eligibility import searchable_business_conditions, without_google_inventory
 from business_index.public_lists import is_recent_event
 from business_index.evidence import rank_key as evidence_rank, summarize as summarize_evidence
 from business_index.schemas import (
@@ -84,12 +84,14 @@ class BusinessIndexSearchService:
         if not memberships:
             return [], decisions
         business_ids = list(dict.fromkeys(item.business_id for item in memberships))
+        inventory_conditions = [without_google_inventory()] if self.session.info.get("google_places_paused") else []
         businesses = {
             business.id: business
             for business in self.session.scalars(
                 select(BusinessModel).where(
                     BusinessModel.id.in_(business_ids),
                     BusinessModel.status == "active",
+                    *inventory_conditions,
                 )
             )
         }

@@ -10,8 +10,22 @@ from canonical.business_entity import GOOGLE_PLACES_SOURCES
 from db.models import (
     BusinessModel,
     BusinessAttributeModel,
+    SourceItemModel,
 )
 from shared.utils import utcnow
+
+
+def without_google_inventory():
+    """Quarantine mixed canonical fields until cleanup rebuilds them from independent observations."""
+    facts = exists(select(BusinessAttributeModel.id).where(
+        BusinessAttributeModel.business_id == BusinessModel.id,
+        BusinessAttributeModel.source_provider.in_(GOOGLE_PLACES_SOURCES),
+    )).correlate(BusinessModel)
+    items = exists(select(SourceItemModel.id).where(
+        SourceItemModel.business_id == BusinessModel.id,
+        SourceItemModel.provider_id.in_(GOOGLE_PLACES_SOURCES),
+    )).correlate(BusinessModel)
+    return ~facts & ~items
 
 
 def searchable_business_conditions(*, now: datetime | None = None) -> list:
@@ -40,14 +54,15 @@ def searchable_business_conditions(*, now: datetime | None = None) -> list:
     return conditions
 
 
-def lead_eligible_business_conditions(*, now: datetime | None = None) -> tuple:
-    """Require current Google Places confirmation before offering a business as a lead."""
-    operational = aliased(BusinessAttributeModel, name="google_business_operational")
+def lead_eligible_business_conditions(*, now: datetime | None = None, independent: bool = False) -> tuple:
+    """Require current operating evidence from a source allowed for this run."""
+    operational = aliased(BusinessAttributeModel, name="lead_business_operational")
     verified = exists(
         select(operational.id).where(
             operational.business_id == BusinessModel.id,
             operational.attribute_key == "business_operational",
-            operational.source_provider.in_(GOOGLE_PLACES_SOURCES),
+            (operational.source_provider.not_in(GOOGLE_PLACES_SOURCES) if independent
+             else operational.source_provider.in_(GOOGLE_PLACES_SOURCES)),
             operational.value_type == "boolean",
             operational.value_boolean.is_(True),
             eligible_fact_condition(
@@ -57,4 +72,6 @@ def lead_eligible_business_conditions(*, now: datetime | None = None) -> tuple:
             ),
         ).correlate(BusinessModel)
     )
+    if independent:
+        return (*searchable_business_conditions(now=now), without_google_inventory(), verified)
     return BusinessModel.status == "active", verified

@@ -13,6 +13,7 @@ from business_attributes.operational import OPERATIONAL_KEY, assess_business_ope
 from business_attributes.repository import BusinessAttributeRepository, BusinessAttributeValue
 from business_attributes.source_payloads import SOURCE_PAYLOAD_PREFIX
 from business_attributes.core_attributes import sync_observed_business_attributes
+from business_index.eligibility import without_google_inventory
 from canonical.repository import CanonicalRepository
 from canonical.website_enrichment import BusinessWebsiteEnrichment, WebsiteEnrichmentClient
 from db.models import (
@@ -90,12 +91,14 @@ class SignalCollectionService:
                 "Signal collection job uses an outdated definition version",
                 {"expected": expected_version, "current": definition.version},
             )
+        inventory_conditions = [without_google_inventory()] if self.session.info.get("google_places_paused") else []
         businesses = list(
             self.session.scalars(
                 select(BusinessModel)
                 .where(
                     BusinessModel.id.in_(business_ids),
                     BusinessModel.status != "archived",
+                    *inventory_conditions,
                 )
                 .order_by(BusinessModel.id)
             )

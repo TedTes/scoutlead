@@ -150,6 +150,44 @@ def test_a_run_rejects_other_kinds_of_listing_and_the_next_run_reuses_what_was_f
         assert progress["reused"] == 1 and progress["matched"] == 1
 
 
+def test_paused_discovery_skips_cached_google_businesses_and_runs_openstreetmap(monkeypatch):
+    class Listings(MapListings):
+        def run(self, source, context):
+            assert source.provider_id == "openstreetmap"
+            self.calls.append(source)
+            return ToolResult(provider=source.provider_id, slot=ToolSlot.DISCOVERY, confidence=90, data=[{
+                "title": "New Dental Studio", "source": source.provider_id, "geography": "Toronto, ON",
+                "raw": {"id": "osm-100", "tags": {"amenity": "dentist", "phone": "4165550150"}},
+            }])
+
+    engine = create_engine("sqlite:///:memory:")
+    create_database(engine)
+    google = SourceProviderRegistry.configured(
+        google_places_configured=True, search_configured=False, openstreetmap_enabled=False,
+    )
+    paused = SourceProviderRegistry.configured(
+        google_places_configured=False, search_configured=False, openstreetmap_enabled=True,
+        google_places_config={"paused": True},
+    )
+    with Session(engine, expire_on_commit=False) as session:
+        products = ProductService(session, workspace_id="workspace:paused")
+        monkeypatch.setattr(worker, "source_provider_registry", lambda _: google)
+        _run_search(monkeypatch, session, products.create(BasicProductCreate(product_name="Seed")),
+                    MapListings(), google, limit=1)
+        google_rows = list(session.scalars(select(SourceItemModel.id).where(SourceItemModel.provider_id == "google_places")))
+
+        session.info["google_places_paused"] = True
+        monkeypatch.setattr(worker, "source_provider_registry", lambda _: paused)
+        adapter = Listings()
+        search = _run_search(monkeypatch, session, products.create(BasicProductCreate(product_name="Dental supply")),
+                             adapter, paused, limit=2)
+        assert len(adapter.calls) == 1
+        assert list(session.scalars(select(LeadModel.company_name).where(LeadModel.campaign_id == search.id))) == [
+            "New Dental Studio",
+        ]
+        assert list(session.scalars(select(SourceItemModel.id).where(SourceItemModel.provider_id == "google_places"))) == google_rows
+
+
 # --- website facts as filters ------------------------------------------------------------------------
 
 

@@ -24,6 +24,11 @@ from typing import Any, Iterable
 from sqlalchemy import MetaData, Table, bindparam, create_engine, inspect, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "agent"))
+from source_providers.places_retirement import (  # noqa: E402
+    GOOGLE_ONLY_FILTERS, contains_google_places_content, google_source,
+)
+
 
 CATALOG_TABLES = (
     "signal_definitions",
@@ -250,6 +255,15 @@ def _bulk_update_by_id(connection: Any, table: Table, rows: list[dict[str, Any]]
 def import_bundle(bundle_path: str) -> dict[str, Any]:
     bundle = json.loads(Path(bundle_path).read_text(encoding="utf-8"))
     source = bundle["tables"]
+    # This utility writes directly through SQLAlchemy Core. Check the bundle
+    # before copying business columns whose source is recorded in the facts.
+    if any(
+        attr.get("attribute_key") in GOOGLE_ONLY_FILTERS
+        or google_source(attr.get("attribute_key"))
+        or contains_google_places_content(attr)
+        for attr in source.get("business_attributes", [])
+    ) or any(contains_google_places_content(row) for row in source.get("business_niche_memberships", [])):
+        raise ValueError("This catalog bundle contains Google Places content and cannot be imported.")
     engine = _engine()
     tables = _reflect(engine)
     counts = {

@@ -47,6 +47,7 @@ from products.signal_suggestions import generate_product_signal_suggestions
 from business_index.public_lists import PublicListReader, extractor_from_ai
 from search_specs.assistant import generate_refine, generate_suggestions, mark_assistant_failed
 from search_specs.check import list_lookup_source
+from source_providers.places_retirement import GOOGLE_ONLY_FILTERS, GOOGLE_PAUSED_MESSAGE
 from source_requests.service import SourceRequestService
 from outcomes.follow_ups import OUTREACH_ZONE
 from outcomes.maintenance import run_outcome_maintenance
@@ -198,13 +199,24 @@ def _execute_job(
         if run.product.archived_at:
             _fail_product_search(session, run.id)
             return
-        configured_sources = {provider.id for provider in plan_sources(source_provider_registry(services))}
+        provider_registry = source_provider_registry(services)
+        inputs = run.source_inputs or {}
+        if provider_registry.config("google_places").get("paused") and any(
+            (criterion.get("predicate") or {}).get("key") in GOOGLE_ONLY_FILTERS
+            for criterion in inputs.get("buyer_criteria", [])
+        ):
+            CampaignRepository(session).update_status(
+                run.id, CampaignStatus.FAILED,
+                failure_reason=f"{GOOGLE_PAUSED_MESSAGE} Turn off Google-based filters and run the search again.",
+            )
+            return
+        configured_sources = {provider.id for provider in plan_sources(provider_registry)}
         listed = (run.source_inputs.get("search_spec") or {}).get("sources") or []
         # A search on public lists alone has no source tasks: its rows are searched for by name during the run,
         # which needs a source that can look a business up.
         country = (run.source_inputs.get("search_spec") or {}).get("country_code")
         lists_runnable = any(source.get("enabled") for source in listed) \
-            and list_lookup_source(source_provider_registry(services), country) is not None
+            and list_lookup_source(provider_registry, country) is not None
         if not any(task["provider_id"] in configured_sources for task in run.source_inputs["discovery_tasks"]) \
                 and not lists_runnable:
             _fail_product_search(session, run.id)
@@ -344,7 +356,7 @@ def _source_request_service(
         products=ProductRepository(session),
         campaigns=_campaign_service(session=session, services=services),
         llm=services.llm,
-        google_places_configured=bool(services.settings.google_places_api_key),
+        google_places_configured=False,
         search_configured=services.search.is_configured,
         openstreetmap_enabled=services.settings.openstreetmap_enabled,
         apify_source_provider_id=services.settings.apify_source_provider_id,

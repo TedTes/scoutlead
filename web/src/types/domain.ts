@@ -549,6 +549,8 @@ export type LeadEvidence = {
   kinds?: string[];
 };
 export type DiscoveryResult = {
+  google_place_id?: string | null;
+  business_details_unavailable?: boolean;
   evidence?: LeadEvidence | null;
   lead_match?: LeadMatchEvidence[] | null;
   buyer_match?: Array<{
@@ -1905,7 +1907,7 @@ export type SpecCheck = {
   runnable: boolean;
   issues: SpecIssue[];
   searches: { source_id: string; source_label: string; audience_id: string; query: string; place?: string | null; term?: string }[];
-  signals: { id: string; verifiable: boolean }[];
+  signals: { id: string; verifiable: boolean; unavailable_reason?: string | null }[];
 };
 export type BuyerSuggestions = {
   summary: string;

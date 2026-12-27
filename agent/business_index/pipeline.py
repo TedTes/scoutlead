@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from agents.embeddings import EmbeddingClient
 from business_attributes.source_payloads import SOURCE_PAYLOAD_PREFIX
+from business_index.eligibility import without_google_inventory
 from business_index.refresh import (
     BusinessIndexRefreshService,
     _campaign_source,
@@ -33,6 +34,7 @@ from evaluation.digital_opportunity import opportunity_evidence_from_sources
 from job_queue.schemas import JobStatus, JobType
 from job_queue.service import QueueService
 from shared.utils import utcnow
+from source_providers.places_retirement import GOOGLE_PLACES_SOURCES
 from source_items.repository import SourceItemRepository
 from source_items.schemas import (
     SourceItemCreate,
@@ -131,6 +133,9 @@ class BusinessIndexPipelineService:
         segment = self._segment(segment_id)
         product = shared_index_product(segment)
         task = SourceTask.model_validate(task_data)
+        if self.session.info.get("google_places_paused") and task.provider_id in GOOGLE_PLACES_SOURCES:
+            self._maybe_complete(segment, current_job_id=job_id)
+            return {"fetched_count": 0, "processing_job_count": 0}
         state_key = _source_state_key(task, source_index)
         attempted_at = utcnow()
         if task.provider_id == CONFIGURED_SEARCH_PROVIDER_ID:
@@ -294,6 +299,8 @@ class BusinessIndexPipelineService:
 
     def resolve_identity(self, source_item_id: str) -> dict[str, Any]:
         item = self.items.get(source_item_id)
+        if self.session.info.get("google_places_paused") and item.provider_id in GOOGLE_PLACES_SOURCES:
+            return {"business_id": None, "state": "skipped", "reason": "google_places_paused"}
         segment = self._segment(item.segment_id)
         if item.provider_id == CONFIGURED_SEARCH_PROVIDER_ID:
             self.items.add_decision(
@@ -387,6 +394,10 @@ class BusinessIndexPipelineService:
         job_id: str | None = None,
     ) -> dict[str, Any]:
         item = self.items.get(source_item_id) if source_item_id else None
+        if self.session.info.get("google_places_paused") and not self.session.scalar(
+            select(BusinessModel.id).where(BusinessModel.id == business_id, without_google_inventory())
+        ):
+            return {"state": "skipped", "reason": "google_places_paused"}
         resolved_segment_id = item.segment_id if item else segment_id
         if not resolved_segment_id:
             raise ValueError("segment_id is required when auditing without a source item")
