@@ -87,7 +87,7 @@ class MapListings:
 
 
 def _run_search(monkeypatch, session, product, adapter, providers, *, limit, signals=(), fact_collector=None,
-                spec_extra=None, public_lists=None, request_id=None):
+                spec_extra=None, public_lists=None, request_id=None, fit_checker=None):
     view = read_spec(session, product, providers)
     extra = dict(spec_extra or {})
     audiences = extra.pop("audiences", [SpecAudience(id="dentists", label="Dentists", keywords="dentists")])
@@ -112,6 +112,7 @@ def _run_search(monkeypatch, session, product, adapter, providers, *, limit, sig
     )
     refresh.fact_collector = fact_collector
     refresh.public_lists = public_lists
+    refresh.fit_checker = fit_checker
     monkeypatch.setattr(worker, "business_index_refresh_service", lambda **_: refresh)
     worker._execute_job(session, SimpleNamespace(), job)
     queue.complete(job.id)

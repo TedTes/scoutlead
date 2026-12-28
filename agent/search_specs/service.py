@@ -494,8 +494,10 @@ def _compile_search(
     limit = spec.limit
     # Map and web searches cost the same per request for a full page, so a search that filters reads one:
     # a filter can only put the right businesses first when it has more of them to choose from.
+    # Filters read from each lead's website (a "nice to have" in words) count too.
     page = (max(limit, FULL_PAGE)
-            if any(signal.enabled and signal_predicate(signal, registry) for signal in spec.signals) else limit)
+            if any(signal.enabled and (signal_predicate(signal, registry) or signal.mode == "preferred")
+                   for signal in spec.signals) else limit)
     if planned.source_id == GOOGLE_PLACES_PROVIDER_ID:
         validate_google_places_query(planned.query)
         compiler = SourceRequestCompiler(registry)
@@ -573,13 +575,18 @@ def start_spec_search(
     if not tasks and not lists:
         raise ValidationError("The connected sources couldn’t prepare this search.")
 
-    all_of, none_of, criteria = [], [], []
+    all_of, none_of, criteria, website_criteria = [], [], [], []
     for signal in spec.signals:
         if not signal.enabled:
             continue
         predicate = signal_predicate(signal, registry)
         if predicate is None:
-            continue  # A "nice to have" no source can check; must-haves like it block the run in check_spec.
+            # A "nice to have" written in words is read from each lead's website during the run;
+            # must-haves like it block the run in check_spec.
+            if signal.mode == "preferred":
+                website_criteria.append({"id": signal.id, "label": signal.label,
+                                         "evidence_needed": signal.evidence_needed})
+            continue
         enforced = signal.mode in {"required", "excluded"}
         if enforced:
             (none_of if signal.mode == "excluded" else all_of).append(predicate)
@@ -632,6 +639,7 @@ def start_spec_search(
             "business_index_segment_id": segment.id,
             "business_index_contract": {"opportunity_type": OpportunityType.ANY.value, "search_contract": contract.as_dict()},
             "buyer_criteria": criteria,
+            "website_criteria": website_criteria,
         },
         max_leads=spec.limit, channels=["manual"],
     ), commit=False)

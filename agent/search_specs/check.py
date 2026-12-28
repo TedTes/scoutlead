@@ -251,9 +251,10 @@ def check_spec(spec: SearchSpec, registry: SourceProviderRegistry) -> SpecCheck:
                     message=f"{unavailable} Turn off “{signal.label}” to run this search.",
                 ))
             continue
-        signal_checks.append(SignalCheck(id=signal.id, verifiable=verifiable))
-        # A "nice to have" no source can check is simply not used. A must-have or exclude that can't be
-        # checked blocks the run: quietly dropping it would return leads that don't meet it.
+        signal_checks.append(SignalCheck(id=signal.id, verifiable=verifiable,
+                                         read_from_website=not verifiable and signal.mode == "preferred"))
+        # A "nice to have" no source can check is read from each lead's website by the AI. A must-have or
+        # exclude that can't be checked blocks the run: quietly dropping it would return leads that don't meet it.
         if signal.enabled and signal.mode in {"required", "excluded"} and not verifiable:
             issues.append(SpecIssue(
                 field="signals", code="unverifiable_required", target_id=signal.id,

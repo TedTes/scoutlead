@@ -242,7 +242,8 @@ class BusinessIndexSearchService:
                 "raw": raw,
             }
             if request.candidate_business_ids is not None:
-                row["buyer_match"] = _buyer_findings(business_attributes, request)
+                row["buyer_match"] = [*_buyer_findings(business_attributes, request),
+                                      *request.extra_findings.get(business.id, [])]
                 row["evidence"] = summarize_evidence(row["buyer_match"], request.evidence_order)
             rank = (
                 -evidence_rank(row.get("evidence"), request.evidence_order) if "evidence" in row else 0,

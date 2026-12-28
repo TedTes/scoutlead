@@ -121,3 +121,5 @@ class BusinessIndexSearch:
     candidate_business_ids: frozenset[str] | None = None
     buyer_criteria: tuple[dict, ...] = ()
     evidence_order: tuple[str, ...] = ("need", "trigger", "fit_fact")
+    # Answers read from each business's website during a run (business id -> findings), shown with its match.
+    extra_findings: dict[str, list[dict]] = field(default_factory=dict)

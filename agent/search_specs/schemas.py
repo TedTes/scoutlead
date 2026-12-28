@@ -124,6 +124,8 @@ class SignalCheck(BaseModel):
     unavailable_reason: str | None = None
     id: str
     verifiable: bool
+    # A "nice to have" written in words: the run reads it from each lead's website.
+    read_from_website: bool = False
 
 
 class SpecCheck(BaseModel):

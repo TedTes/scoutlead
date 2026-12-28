@@ -4,6 +4,7 @@ import logging
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import replace
 from datetime import datetime, timedelta
+from hashlib import sha256
 from typing import Any
 
 from sqlalchemy import func, select, update
@@ -20,6 +21,7 @@ from business_index.public_lists import (
 )
 from business_index.contracts import website_fact_keys
 from business_index.eligibility import without_google_inventory
+from business_index.fit_check import SOURCE as FIT_SOURCE, FitChecker, KnownKind, unverified_website_findings, website_key
 from business_index.repository import BusinessIndexRepository
 from business_index.schemas import BusinessIndexSearch, OpportunityType, SearchContract
 from business_index.search import BusinessIndexSearchService, preference_shortfall
@@ -38,7 +40,8 @@ from canonical.normalization import normalize_business_name, normalize_domain, p
 from canonical.website_enrichment import SOURCE_NAME as WEBSITE_AUDIT_SOURCE
 from db.models import (
     SignalDefinitionModel,
-    BusinessAttributeModel, BusinessModel, CampaignModel, LeadModel, RunPipelineEventModel, SourceItemModel,
+    BusinessAttributeModel, BusinessModel, CampaignModel, LeadModel, ProductModel, RunPipelineEventModel,
+    SourceItemModel,
 )
 from products.schemas import ProductRead, QualificationCriterion
 from run_diagnostics.repository import RunPipelineEventRepository
@@ -72,6 +75,12 @@ logger = logging.getLogger(__name__)
 # A search run first reuses businesses that the same source search found this recently.
 INDEX_REUSE_DAYS = 30
 WEBSITE_FACT_LIMIT = 40
+# Websites a run reads to check the businesses it finds: the lead cap plus room for the ones it drops.
+FIT_CHECK_LIMIT = 60
+# What a website read found a business to be; shared by every product's search.
+BUSINESS_KIND_FACT = "website_business_kind"
+BUSINESS_KIND_DAYS = 60
+FIT_PAGE_URL_LIMIT = 1000  # Business attribute source URL and pipeline event item key.
 # Source results that resolved to a business and weren't excluded later.
 REUSABLE_SOURCE_STATES = (
     SourceItemState.AUDIT_PENDING.value, SourceItemState.AUDITED.value,
@@ -107,6 +116,10 @@ class BusinessIndexRefreshService:
         self._held_back: dict[str, dict[str, tuple[int, int]]] = {}
         # Reads the public lists a search switched on; the worker supplies it with the workspace's AI.
         self.public_lists = None
+        # Reads each found business's website against the search; the worker supplies it with the workspace's AI.
+        self.fit_checker: FitChecker | None = None
+        self._fit_findings: dict[str, dict[str, list[dict]]] = {}
+        self._fit_rejected: dict[str, set[str]] = {}  # Per run: businesses shown not to be the kind searched for.
         self._list_rows: dict[str, list] = {}
         self._list_applied: dict[str, set[tuple[str, str]]] = {}
         # Businesses found by looking up a list row by name: campaign id -> business id -> row key.
@@ -673,11 +686,13 @@ class BusinessIndexRefreshService:
                 self._collect_website_facts(campaign.id, batch, fact_keys, pipeline_events, segment.id, job_id)
             if self._list_rows.get(campaign.id):
                 self._apply_list_rows(campaign.id, batch, pipeline_events, segment.id, job_id)
+            rejected = self._check_fit(campaign, segment, batch, pipeline_events, job_id)
             if not self._prepared_run_active(campaign.id):
                 break
-            shortfall = self._preference_shortfall(campaign, batch)
+            kept = [business_id for business_id in batch if business_id not in rejected]
+            shortfall = self._preference_shortfall(campaign, kept)
             self._held_back.setdefault(campaign.id, {}).update(shortfall)
-            admitted = [business_id for business_id in batch if business_id not in shortfall]
+            admitted = [business_id for business_id in kept if business_id not in shortfall]
             if admitted:
                 self._fill_expanding_campaigns(
                     segment.id, complete=False, pipeline_events=pipeline_events, job_id=job_id,
@@ -688,13 +703,113 @@ class BusinessIndexRefreshService:
             self._set_search_progress(campaign.id, checked=len(checked), matched=matched)
         return matched
 
+    def _check_fit(self, campaign, segment, business_ids, pipeline_events, job_id) -> set[str]:
+        """Read each business's website against the search. Returns the businesses shown not to be the kind
+        searched for; the answers to the run's word filters are kept for its leads."""
+        if self.fit_checker is None or not business_ids:
+            return set()
+        findings = self._fit_findings.setdefault(campaign.id, {})
+        rejected = self._fit_rejected.setdefault(campaign.id, set())
+        room = FIT_CHECK_LIMIT - len(findings)
+        candidates = [business_id for business_id in business_ids if business_id not in findings]
+        if room <= 0 or not candidates:
+            return rejected & set(business_ids)
+        websites = dict(self.session.execute(select(BusinessModel.id, BusinessModel.website_url).where(
+            BusinessModel.id.in_(candidates), BusinessModel.website_url.is_not(None))).all())
+        targets = [business_id for business_id in candidates if (websites.get(business_id) or "").strip()][:room]
+        if not targets:
+            return rejected & set(business_ids)
+        websites = {business_id: websites[business_id] for business_id in targets}
+        inputs = campaign.source_inputs or {}
+        criteria = list(inputs.get("website_criteria") or [])
+        results = self.fit_checker.check(
+            list(websites.items()),
+            context=self._fit_context(campaign, segment), criteria=criteria, known=self._known_kinds(websites),
+        )
+        facts = BusinessAttributeRepository(self.session)
+        now = utcnow()
+        for business_id, result in results.items():
+            findings[business_id] = result.findings
+            if result.rejected_reason:
+                rejected.add(business_id)
+            page_url = result.page_url
+            long_page_url = page_url is not None and len(page_url) > FIT_PAGE_URL_LIMIT
+            if result.kind and result.kind_quote:
+                # What the business is doesn't depend on the product: every product's search can reuse it.
+                evidence = {"quote": result.kind_quote, "website": website_key(websites[business_id])}
+                if long_page_url:
+                    # Preserve the exact destination and use the requested URL in the bounded column.
+                    evidence["page_url"] = page_url
+                facts.upsert(business_id, BusinessAttributeValue(
+                    key=BUSINESS_KIND_FACT, value=result.kind, observed_at=now,
+                    expires_at=now + timedelta(days=BUSINESS_KIND_DAYS), source_provider=FIT_SOURCE,
+                    source_url=websites[business_id] if long_page_url else page_url,
+                    evidence=evidence,
+                    evidence_hash=sha256(f"{FIT_SOURCE}:{business_id}:{result.kind}".encode()).hexdigest(),
+                ))
+            if result.checked:
+                pipeline_events.create(
+                    campaign_id=campaign.id, segment_id=segment.id, job_id=job_id,
+                    stage="fit_check", event_type="website_read",
+                    status="rejected" if result.rejected_reason else "kept", business_id=business_id,
+                    item_key=business_id if long_page_url else page_url or business_id,
+                    reason=result.rejected_reason or "",
+                    response_payload={"page_url": page_url, "findings": [
+                        {"label": item["label"], "status": item["status"]} for item in result.findings
+                    ]},
+                    commit=False,
+                )
+        self.session.commit()
+        return rejected & set(business_ids)
+
+    def _known_kinds(self, websites: dict[str, str | None]) -> dict[str, KnownKind]:
+        """Saved answers to "what is this business", for businesses whose website is still the one read."""
+        rows = self.session.scalars(select(BusinessAttributeModel).where(
+            BusinessAttributeModel.business_id.in_(list(websites)),
+            BusinessAttributeModel.attribute_key == BUSINESS_KIND_FACT,
+            BusinessAttributeModel.expires_at > utcnow(),
+        ))
+        known = {}
+        for row in rows:
+            evidence = row.evidence if isinstance(row.evidence, dict) else {}
+            current = website_key(websites.get(row.business_id))
+            if row.value_text and evidence.get("quote") and current and evidence.get("website") == current:
+                known[row.business_id] = KnownKind(row.value_text, evidence["quote"],
+                                                  evidence.get("page_url") or row.source_url)
+        return known
+
+    def _fit_context(self, campaign, segment) -> dict:
+        inputs = campaign.source_inputs or {}
+        product = self.session.get(ProductModel, campaign.product_id)
+        intent = inputs.get("search_intent") or {}
+        return {
+            "product": {
+                "name": product.product_name if product else "",
+                "description": (product.product_description or product.offer_summary or "") if product else "",
+            },
+            "searched_for": intent.get("included_subcategories") or [intent.get("business_category") or ""],
+            "location": intent.get("location") or segment.market_label,
+        }
+
     def _preference_shortfall(self, campaign, business_ids) -> dict[str, tuple[int, int]]:
         inputs = campaign.source_inputs or {}
         max_age_days = int((inputs.get("business_index_contract") or {}).get("evidence_max_age_days") or 30)
-        return preference_shortfall(
+        shortfall = preference_shortfall(
             self.session, business_ids, inputs.get("buyer_criteria", []),
             evidence_fresh_after=utcnow() - timedelta(days=max_age_days),
         )
+        # Filters read from the website count the same way: a business not shown to meet them all waits.
+        # One the run had no room to read counts every website filter as unchecked.
+        read = self._fit_findings.get(campaign.id) or {}
+        website_filters = len(inputs.get("website_criteria") or []) if self.fit_checker is not None else 0
+        for business_id in business_ids:
+            statuses = ([finding["status"] for finding in read[business_id]] if business_id in read
+                        else ["unknown"] * website_filters)
+            failed, unchecked = statuses.count("contradicted"), statuses.count("unknown")
+            if failed or unchecked:
+                before = shortfall.get(business_id, (0, 0))
+                shortfall[business_id] = (before[0] + failed, before[1] + unchecked)
+        return shortfall
 
     def _fill_held_back(self, campaign, segment, pipeline_events, job_id, matched: int) -> int:
         """Room left once every candidate was checked goes to held-back businesses: fewest failed filters
@@ -1097,6 +1212,13 @@ class BusinessIndexRefreshService:
             except ValueError:
                 opportunity_type = OpportunityType.ANY
             max_age_days = int(contract.get("evidence_max_age_days") or 30)
+            extra_findings = self._fit_findings.get(campaign.id) or {}
+            website_criteria = (campaign.source_inputs or {}).get("website_criteria")
+            if candidate_business_ids and website_criteria and self.fit_checker is not None:
+                unverified = unverified_website_findings(website_criteria)
+                extra_findings = {
+                    business_id: extra_findings.get(business_id, unverified) for business_id in candidate_business_ids
+                }
             rows, decisions = BusinessIndexSearchService(
                 self.session
             ).search_with_diagnostics(
@@ -1113,6 +1235,7 @@ class BusinessIndexRefreshService:
                     candidate_business_ids=candidate_business_ids,
                     buyer_criteria=tuple((campaign.source_inputs or {}).get("buyer_criteria", [])),
                     evidence_order=order_from_inputs(campaign.source_inputs),
+                    extra_findings=extra_findings,
                 )
             )
             if pipeline_events is not None:

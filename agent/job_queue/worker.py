@@ -44,6 +44,7 @@ from signal_collection.scheduler import enqueue_due_signal_collections
 from products.repository import ProductRepository
 from products.search_planning import generate_search_plan, plan_sources
 from products.signal_suggestions import generate_product_signal_suggestions
+from business_index.fit_check import FitChecker, judge_from_ai
 from business_index.public_lists import PublicListReader, extractor_from_ai
 from search_specs.assistant import generate_refine, generate_suggestions, mark_assistant_failed
 from search_specs.check import list_lookup_source
@@ -232,6 +233,10 @@ def _execute_job(
                                   product_id=run.product_id),
                 search=services.search,
             )
+        if refresh.fit_checker is None and getattr(services, "llm", None) is not None:
+            refresh.fit_checker = FitChecker(judge_from_ai(
+                get_ai_control(services), workspace_id=run.product.workspace_id, product_id=run.product_id,
+            ))
         refresh.refresh(
             run.source_inputs["business_index_segment_id"], job_id=job.id,
             prepared_run=CampaignRead.model_validate(run),
