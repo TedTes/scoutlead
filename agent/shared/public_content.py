@@ -4,6 +4,7 @@ import ipaddress
 import re
 import socket
 from time import monotonic
+from typing import Callable
 from unicodedata import normalize
 
 import httpx
@@ -24,8 +25,12 @@ def contains_whole_words(text: str, *phrases: str | None, min_length: int = 1) -
 def fetch_public_content(
     link: str, *, max_bytes: int, timeout: float, allow_partial: bool = False,
     html_only: bool = False, https_only: bool = False, expected_host: str | None = None,
+    allow_host: Callable[[str], bool] | None = None,
 ) -> tuple[bytes, str] | None:
-    """Fetch a bounded public response and check each redirect destination."""
+    """Fetch a bounded public response and check each redirect destination.
+
+    ``allow_host`` is asked before every request, redirects included: a host it refuses is never contacted.
+    """
     try:
         url = httpx.URL(link)
         deadline = monotonic() + timeout
@@ -33,7 +38,8 @@ def fetch_public_content(
             time_left = deadline - monotonic()
             protocols = {"https"} if https_only else {"http", "https"}
             if (time_left <= 0 or url.scheme not in protocols or url.username or url.password or not url.host
-                    or (expected_host and url.host.removeprefix("www.") != expected_host)):
+                    or (expected_host and url.host.removeprefix("www.") != expected_host)
+                    or (allow_host is not None and not allow_host(url.host.lower().removeprefix("www.")))):
                 return None
             port = 443 if url.scheme == "https" else 80
             if url.port not in {None, port}:
