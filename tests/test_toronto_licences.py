@@ -37,7 +37,7 @@ def test_toronto_registry_import_cap_and_find_leads_across_products():
     licences = {
         "salon": [Licence("B56-1","Independent Studio","12 Queen St","M5H 2M9","Personal services",
                           ("hair salon",),"+14165550131","2025-01-01","2026-12-27")],
-        "garage": [Licence("B68-2","Bay Garage","20 King St","M5H 2M9","Public garage",
+        "garage": [Licence("B68-2","Salon Auto Repair","20 King St","M5H 2M9","Public garage",
                            ("auto repair",),None,"2025-01-01","2026-12-27")],
     }
 

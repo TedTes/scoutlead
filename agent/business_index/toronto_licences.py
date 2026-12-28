@@ -211,15 +211,15 @@ def indexed_licence_ids(session: Session, *, term: str, place: str, limit: int) 
     if not supports_place(place) or not term:
         return []
     rows = session.execute(
-        select(BusinessModel.id, BusinessAttributeModel.value_text, BusinessAttributeModel.evidence)
+        select(BusinessModel.id, BusinessAttributeModel.evidence)
         .join(BusinessAttributeModel, BusinessModel.id == BusinessAttributeModel.business_id)
         .where(BusinessAttributeModel.attribute_key == ATTRIBUTE, BusinessAttributeModel.source_provider == SOURCE,
                BusinessModel.status == "active")
         .order_by(BusinessAttributeModel.source_external_id, BusinessModel.id)
     )
     return [
-        business_id for business_id, name, evidence in rows
-        if check_type_fit(term, name=name or "", provider_id=SOURCE, raw=evidence).status == "fits"
+        business_id for business_id, evidence in rows
+        if check_type_fit(term, name="", provider_id=SOURCE, raw=evidence).status == "fits"
     ][:limit]
 
 
