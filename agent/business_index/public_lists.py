@@ -24,7 +24,7 @@ from urllib.parse import urlparse
 from bs4 import BeautifulSoup
 from pydantic import BaseModel, Field
 
-from shared.public_content import fetch_public_content
+from shared.public_content import contains_whole_words, fetch_public_content
 
 FACT_PREFIX = "public_list."
 MAX_SOURCES_PER_RUN = 4
@@ -127,9 +127,7 @@ def _plain(value: str | None) -> str:
 
 def quote_holds(row: AIListRow, text: str) -> bool:
     """The quote and the name must both be in the fetched text."""
-    haystack = _plain(text)
-    quote, name = _plain(row.quote), _plain(row.name)
-    return bool(quote) and bool(name) and quote in haystack and name in haystack
+    return contains_whole_words(text, row.quote, row.name)
 
 
 def _valid_date(value: str | None) -> str | None:

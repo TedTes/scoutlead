@@ -1,10 +1,24 @@
 from __future__ import annotations
 
 import ipaddress
+import re
 import socket
 from time import monotonic
+from unicodedata import normalize
 
 import httpx
+
+_WORD = re.compile(r"[^\W_]+")
+
+
+def _plain_words(value: str | None) -> str:
+    return " ".join(_WORD.findall(normalize("NFC", (value or "").casefold())))
+
+
+def contains_whole_words(text: str, *phrases: str | None, min_length: int = 1) -> bool:
+    """Check that each phrase appears as consecutive words, ignoring case and punctuation."""
+    haystack = f" {_plain_words(text)} "
+    return all(len(phrase) >= min_length and f" {phrase} " in haystack for phrase in map(_plain_words, phrases))
 
 
 def fetch_public_content(

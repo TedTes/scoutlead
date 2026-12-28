@@ -70,6 +70,14 @@ def test_a_row_is_kept_only_when_its_quote_and_name_are_on_the_page():
     assert not quote_holds(missing_name, text)
 
 
+def test_a_public_list_rejects_partial_words_in_the_name_or_quote():
+    text = "Annex Dentally — awarded the cleaning contract."
+
+    assert quote_holds(AIListRow(name="ANNEX DENTALLY", quote="dentally, awarded"), text)
+    assert not quote_holds(AIListRow(name="Annex Dental", quote="awarded the cleaning contract"), text)
+    assert not quote_holds(AIListRow(name="Annex Dentally", quote="awarded the clean"), text)
+
+
 def test_json_data_is_read_as_text():
     assert "ABC Cleaning" in page_text(b'{"rows": [{"name": "ABC Cleaning"}]}')
 
