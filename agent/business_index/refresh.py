@@ -77,6 +77,8 @@ INDEX_REUSE_DAYS = 30
 WEBSITE_FACT_LIMIT = 40
 # Websites a run reads to check the businesses it finds: the lead cap plus room for the ones it drops.
 FIT_CHECK_LIMIT = 60
+# Further batches a run reads from the licence records when checks leave room.
+MORE_LICENCE_BATCHES = 3
 # What a website read found a business to be; shared by every product's search.
 BUSINESS_KIND_FACT = "website_business_kind"
 BUSINESS_KIND_DAYS = 60
@@ -174,7 +176,7 @@ class BusinessIndexRefreshService:
                 )
                 progress_active = matched < prepared_run.max_leads
             # Index first: businesses the same searches found recently need no new source calls.
-            reused = self._indexed_candidates(segment, tasks) if progress_active else []
+            reused = self._indexed_candidates(segment, tasks, product_id=prepared_run.product_id) if progress_active else []
             successful_sources += sum(task.get("provider_id") == TORONTO_LICENCES_PROVIDER_ID for task in tasks)
             reused = [business_id for business_id in reused if business_id not in set(retained_overflow)]
             if reused:
@@ -184,6 +186,24 @@ class BusinessIndexRefreshService:
                 )
                 matched = self._match_prepared_batch(
                     prepared_run, segment, reused, tasks, pipeline_events, job_id,
+                    checked=checked, already_seen=already_seen, audited=audited,
+                )
+                progress_active = matched < prepared_run.max_leads and self._prepared_run_active(prepared_run.id)
+            # Licence records are read locally: when checks rejected or held back the first batch, read the next
+            # one instead of stopping, so businesses rejected on an earlier run can't fill every run's batch.
+            for _ in range(MORE_LICENCE_BATCHES):
+                if not progress_active:
+                    break
+                more = self._indexed_candidates(
+                    segment, [task for task in tasks if task.get("provider_id") == TORONTO_LICENCES_PROVIDER_ID],
+                    product_id=prepared_run.product_id, exclude=set(checked) | set(retained_overflow),
+                )
+                if not more:
+                    break
+                provider_business_ids.append(more)
+                self._set_search_progress(prepared_run.id, found=len(_round_robin_unique(provider_business_ids, [])))
+                matched = self._match_prepared_batch(
+                    prepared_run, segment, more, tasks, pipeline_events, job_id,
                     checked=checked, already_seen=already_seen, audited=audited,
                 )
                 progress_active = matched < prepared_run.max_leads and self._prepared_run_active(prepared_run.id)
@@ -537,7 +557,9 @@ class BusinessIndexRefreshService:
             "filled_campaign_count": filled,
         }
 
-    def _indexed_candidates(self, segment, tasks: list[dict[str, Any]]) -> list[str]:
+    def _indexed_candidates(
+        self, segment, tasks: list[dict[str, Any]], *, product_id: str | None = None, exclude: set[str] = frozenset(),
+    ) -> list[str]:
         """Businesses the run's own source searches found within the reuse window.
 
         Only results of the same provider and the same query count, so a reused
@@ -552,6 +574,7 @@ class BusinessIndexRefreshService:
             if task.provider_id == TORONTO_LICENCES_PROVIDER_ID:
                 business_ids.extend(indexed_licence_ids(
                     self.session, term=term, place=str(task.input.get("location") or ""), limit=task.max_results,
+                    exclude_product_id=product_id, exclude_ids=exclude,
                 ))
                 continue
             rows = self.session.execute(
