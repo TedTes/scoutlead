@@ -47,6 +47,7 @@ from products.signal_suggestions import generate_product_signal_suggestions
 from business_index.public_lists import PublicListReader, extractor_from_ai
 from search_specs.assistant import generate_refine, generate_suggestions, mark_assistant_failed
 from search_specs.check import list_lookup_source
+from source_providers.catalog import TORONTO_LICENCES_PROVIDER_ID
 from source_providers.places_retirement import GOOGLE_ONLY_FILTERS, GOOGLE_PAUSED_MESSAGE
 from source_requests.service import SourceRequestService
 from outcomes.follow_ups import OUTREACH_ZONE
@@ -211,6 +212,9 @@ def _execute_job(
             )
             return
         configured_sources = {provider.id for provider in plan_sources(provider_registry)}
+        licences = provider_registry.provider(TORONTO_LICENCES_PROVIDER_ID)
+        if licences and licences.enabled:
+            configured_sources.add(licences.id)
         listed = (run.source_inputs.get("search_spec") or {}).get("sources") or []
         # A search on public lists alone has no source tasks: its rows are searched for by name during the run,
         # which needs a source that can look a business up.

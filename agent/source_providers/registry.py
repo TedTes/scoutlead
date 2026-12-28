@@ -9,6 +9,7 @@ from source_providers.catalog import (
     OPENSTREETMAP_PROVIDER_ID,
     SOURCE_PROVIDERS,
     SOURCE_TEMPLATES,
+    TORONTO_LICENCES_PROVIDER_ID,
     SourceProviderSpec,
     SourceTemplateSpec,
     niche_slug_for_category,
@@ -58,6 +59,7 @@ class SourceProviderRegistry:
         google_places_configured: bool,
         search_configured: bool,
         openstreetmap_enabled: bool,
+        toronto_business_licences_enabled: bool = False,
         apify_sources: Iterable[dict[str, Any]] = (),
         structured_sources: Iterable[dict[str, Any]] = (),
         source_templates: Iterable[dict[str, Any]] = (),
@@ -87,6 +89,7 @@ class SourceProviderRegistry:
             },
             {"id": CONFIGURED_SEARCH_PROVIDER_ID, "enabled": search_configured},
             {"id": OPENSTREETMAP_PROVIDER_ID, "enabled": openstreetmap_enabled},
+            {"id": TORONTO_LICENCES_PROVIDER_ID, "enabled": toronto_business_licences_enabled},
             *configured_apify_sources,
         ]
         occupied = set(SOURCE_PROVIDERS) | {

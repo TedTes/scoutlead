@@ -23,6 +23,7 @@ from business_index.eligibility import without_google_inventory
 from business_index.repository import BusinessIndexRepository
 from business_index.schemas import BusinessIndexSearch, OpportunityType, SearchContract
 from business_index.search import BusinessIndexSearchService, preference_shortfall
+from business_index.toronto_licences import indexed_licence_ids
 from campaign_sources.schemas import (
     CampaignSourceMode,
     CampaignSourceRead,
@@ -30,6 +31,7 @@ from campaign_sources.schemas import (
 )
 from campaigns.schemas import CampaignRead, CampaignStage, CampaignStatus
 from source_providers.places_retirement import GOOGLE_PLACES_SOURCES
+from source_providers.catalog import TORONTO_LICENCES_PROVIDER_ID
 from campaigns.service import CampaignService
 from canonical.repository import CanonicalRepository
 from canonical.normalization import normalize_business_name, normalize_domain, phone_from_raw
@@ -160,6 +162,7 @@ class BusinessIndexRefreshService:
                 progress_active = matched < prepared_run.max_leads
             # Index first: businesses the same searches found recently need no new source calls.
             reused = self._indexed_candidates(segment, tasks) if progress_active else []
+            successful_sources += sum(task.get("provider_id") == TORONTO_LICENCES_PROVIDER_ID for task in tasks)
             reused = [business_id for business_id in reused if business_id not in set(retained_overflow)]
             if reused:
                 provider_business_ids.append(reused)
@@ -175,7 +178,8 @@ class BusinessIndexRefreshService:
         # Rows read from public lists are searched for by name first: being listed is the strongest evidence.
         lookup_tasks = self._list_lookup_tasks(prepared_run) if prepared_run is not None else []
         sources = self._fetch_sources(
-            lookup_tasks + list(tasks), segment.source_state or {} if prepared_run is None else {},
+            lookup_tasks + [task for task in tasks if task.get("provider_id") != TORONTO_LICENCES_PROVIDER_ID],
+            segment.source_state or {} if prepared_run is None else {},
             product, context_campaign, executor=executor, can_fetch=lambda: progress_active,
         )
         for task, state_key, attempted_at, fetch in sources:
@@ -532,6 +536,11 @@ class BusinessIndexRefreshService:
         for task_data in tasks:
             task = SourceTask.model_validate(task_data)
             term = str(task.input.get("business_category") or "")
+            if task.provider_id == TORONTO_LICENCES_PROVIDER_ID:
+                business_ids.extend(indexed_licence_ids(
+                    self.session, term=term, place=str(task.input.get("location") or ""), limit=task.max_results,
+                ))
+                continue
             rows = self.session.execute(
                 select(SourceItemModel.business_id, SourceItemModel.title, SourceItemModel.raw_payload)
                 .where(

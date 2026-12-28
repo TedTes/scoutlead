@@ -512,6 +512,13 @@ def _compile_search(
             reason=f"Find {audience.label} on the map.",
             input={"business_category": keywords, "location": planned.place or ""},
         )]
+    if provider.adapter_kind == "registry_index":
+        return [SourceTask(
+            provider_id=provider.id, query=planned.query, max_results=min(page, 50),
+            stage=provider.stage, priority=provider.priority,
+            reason=f"Find {audience.label} in Toronto's business licence records.",
+            input={"business_category": keywords, "location": planned.place or ""},
+        )]
     if planned.source_id == CONFIGURED_SEARCH_PROVIDER_ID or provider.adapter_kind == "configured_search":
         return [SourceTask(
             provider_id=provider.id, query=planned.query, max_results=min(page, 20),

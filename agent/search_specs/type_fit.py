@@ -14,6 +14,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from source_providers.catalog import TORONTO_LICENCES_PROVIDER_ID
+
 FitStatus = Literal["fits", "conflict", "unknown"]
 
 # Words that say nothing about what a business does.
@@ -151,6 +153,8 @@ def listing_types(provider_id: str, raw: dict[str, Any] | None) -> list[str]:
             value = tags.get(key)
             if isinstance(value, str) and value not in {"yes", "company", "commercial", "retail", "general"}:
                 labels.append(value)
+    elif provider_id == TORONTO_LICENCES_PROVIDER_ID:
+        labels.extend(value for value in raw.get("listing_types", []) if isinstance(value, str))
     return [label for label in dict.fromkeys(labels) if label.casefold() not in GENERIC_TYPES]
 
 

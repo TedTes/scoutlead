@@ -9,6 +9,7 @@ from niches.catalog import NICHE_BY_SLUG
 GOOGLE_PLACES_PROVIDER_ID = "google_places"
 AUTO_PROVIDER_ID = "auto"
 OPENSTREETMAP_PROVIDER_ID = "openstreetmap"
+TORONTO_LICENCES_PROVIDER_ID = "toronto_business_licences"
 CONFIGURED_SEARCH_PROVIDER_ID = "configured_search"
 SEED_PROVIDER_ID = "seed"
 
@@ -63,6 +64,19 @@ SOURCE_PROVIDERS: dict[str, SourceProviderSpec] = {
         priority=20,
         cost="free",
         detail="Public map-based local-business discovery.",
+    ),
+    TORONTO_LICENCES_PROVIDER_ID: SourceProviderSpec(
+        id=TORONTO_LICENCES_PROVIDER_ID,
+        label="Toronto business licences",
+        adapter_kind="registry_index",
+        capabilities=frozenset({"local_business"}),
+        enabled=False,
+        stage=1,
+        priority=15,
+        cost="free",
+        detail="Licensed business locations from City of Toronto open data.",
+        country_codes=frozenset({"CA"}),
+        retention="mapped_records",
     ),
     CONFIGURED_SEARCH_PROVIDER_ID: SourceProviderSpec(
         id=CONFIGURED_SEARCH_PROVIDER_ID,

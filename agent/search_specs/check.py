@@ -11,6 +11,7 @@ from search_specs.schemas import (
     Channel, PlannedSearch, SearchSpec, SignalCheck, SpecCheck, SpecIssue, SpecPlace, SpecSignal,
 )
 from source_providers.catalog import SourceProviderSpec
+from business_index.toronto_licences import supports_place as toronto_licences_cover
 from source_providers.places_retirement import GOOGLE_ONLY_FILTERS
 from source_providers.registry import SourceProviderRegistry
 from source_requests.schemas import SearchCriterionMode, SearchIntentCriterion
@@ -21,7 +22,7 @@ MAX_PLANNED_SEARCHES = 24
 MAX_TERMS_PER_AUDIENCE = 3
 CHANNEL_CAPABILITY = {"local": "local_business", "web": "public_web"}
 CHANNEL_ADAPTERS = {
-    "local": {"google_places", "openstreetmap", "apify_actor"},
+    "local": {"google_places", "openstreetmap", "apify_actor", "registry_index"},
     "web": {"configured_search", "apify_actor"},
 }
 
@@ -210,13 +211,21 @@ def check_spec(spec: SearchSpec, registry: SourceProviderRegistry) -> SpecCheck:
             needs_place_sources.update(source.label for source in sources)
             continue
         places: list[str | None] = [label for _, label in place_labels] or [None]
+        start = len(searches)
         for source in sources:
             for term in terms:
                 for place in places:
+                    if source.adapter_kind == "registry_index" and not toronto_licences_cover(place):
+                        continue
                     searches.append(PlannedSearch(
                         source_id=source.id, source_label=source.label, audience_id=audience.id,
                         query=audience_query(term, audience.channel, place, country), place=place, term=term,
                     ))
+        if len(searches) == start:
+            issues.append(SpecIssue(
+                field="audiences", code="no_source_for_channel", target_id=audience.id,
+                message=f"No connected source covers the places selected for “{audience.label}”.",
+            ))
     if needs_place_sources:
         issues.append(SpecIssue(
             field="places", code="needs_place",

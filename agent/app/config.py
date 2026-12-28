@@ -60,6 +60,7 @@ class Settings(BaseSettings):
     search_provider: str = "generic"
     discovery_source_recipes: str | None = None
     structured_sources: str | None = None
+    toronto_business_licences_enabled: bool = False
     google_places_monthly_request_limit: int = Field(default=1000, ge=0, le=1_000_000)
     google_places_budget_database_url: str | None = None
     pagespeed_api_key: str | None = None
