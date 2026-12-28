@@ -322,6 +322,8 @@ export function ResultsScreen({
     .filter((contact) => isGlobalView || matchesLeadText(contact, leadSearch))
     .sort((a, b) => {
       if (workflowView === "contacted") return 0;
+      const matchDifference = verifiedMatchCount(b) - verifiedMatchCount(a);
+      if (matchDifference) return matchDifference;
       const opportunityDifference = contactOpportunityReasons(b).length
         - contactOpportunityReasons(a).length;
       if (opportunityDifference) return opportunityDifference;
@@ -6401,6 +6403,10 @@ function contactResolvedWebsiteStatus(contact: DiscoveryResult) {
   }
   if (contact.website_url || contact.research?.website_url) return "present";
   return storedStatus || "unknown";
+}
+
+function verifiedMatchCount(contact: DiscoveryResult) {
+  return (contact.buyer_match ?? []).filter(({ status }) => status === "verified").length;
 }
 
 function contactOpportunityReasons(contact: DiscoveryResult) {

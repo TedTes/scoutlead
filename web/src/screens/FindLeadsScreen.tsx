@@ -171,10 +171,12 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
   const busy = saving || view.refine_pending;
   const searching = latestRun?.status === "running";
   const verifiable = new Map(check.signals.map(({ id, verifiable: value }) => [id, value]));
+  // A "nice to have" written in words is read from each lead's website during the run.
+  const fromWebsite = new Set(check.signals.filter(({ read_from_website }) => read_from_website).map(({ id }) => id));
   // Checkable filters, plus any must-have or exclude that can't be checked: it blocks the run until turned off.
   const unavailable = new Map(check.signals.map(({ id, unavailable_reason }) => [id, unavailable_reason]));
   const checked = spec.signals.filter(({ id, enabled, mode }) =>
-    verifiable.get(id) || unavailable.get(id) || (enabled && mode !== "preferred"));
+    verifiable.get(id) || fromWebsite.has(id) || unavailable.get(id) || (enabled && mode !== "preferred"));
   const updateSignal = (id: string, change: Partial<SpecSignal>) => update({
     signals: spec.signals.map((item) => item.id === id ? { ...item, ...change } : item),
   });
@@ -380,7 +382,8 @@ export function FindLeadsScreen({ onRunStarted }: { onOpenLeads?: () => void; on
               <option value="excluded">Exclude</option>
             </select>
             <IssueList issues={issuesFor(check.issues, "signals", signal.id)} />
-            {!signal.enabled && unavailable.get(signal.id) ? <small>{unavailable.get(signal.id)}</small> : null}
+            {!signal.enabled && unavailable.get(signal.id) ? <small>{unavailable.get(signal.id)}</small>
+              : fromWebsite.has(signal.id) ? <small>Read from each lead's website</small> : null}
           </li>)}</ul>
           : <p className="find-leads-muted">No filters yet. Describe one below, e.g. “only businesses without a website”.</p>}
       </div>

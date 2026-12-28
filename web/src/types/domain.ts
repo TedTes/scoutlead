@@ -1907,7 +1907,7 @@ export type SpecCheck = {
   runnable: boolean;
   issues: SpecIssue[];
   searches: { source_id: string; source_label: string; audience_id: string; query: string; place?: string | null; term?: string }[];
-  signals: { id: string; verifiable: boolean; unavailable_reason?: string | null }[];
+  signals: { id: string; verifiable: boolean; read_from_website?: boolean; unavailable_reason?: string | null }[];
 };
 export type BuyerSuggestions = {
   summary: string;
