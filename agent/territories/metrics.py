@@ -153,10 +153,13 @@ class TerritoryMetricsService:
         ]
         if product_id:
             filters.append(TerritoryModel.product_id == product_id)
+        else:
+            filters.append(ProductModel.archived_at.is_(None))
         audience_rows = list(
             self.session.execute(
                 select(TerritoryModel, NicheModel.label)
                 .join(NicheModel, NicheModel.id == TerritoryModel.niche_id)
+                .join(ProductModel, ProductModel.id == TerritoryModel.product_id)
                 .where(*filters)
                 .order_by(TerritoryModel.created_at.desc())
             )

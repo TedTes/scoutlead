@@ -89,6 +89,10 @@ def test_product_switcher_scopes_businesses_before_deduplication() -> None:
         assert WorkspaceLeadService(session, workspace_id="user:other").page(
             view="shortlisted", product_id=second.id,
         ).total == 0
+        products.archive(first.id)
+        assert service.page(view="contacted").total == 0
+        assert service.page(view="contacted", product_id=first.id).total == 1
+        assert service.page(view="shortlisted").total == 1
 
 
 def test_campaign_lead_and_message_reads_are_scoped_by_product_workspace() -> None:

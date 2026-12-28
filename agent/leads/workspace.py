@@ -679,7 +679,7 @@ class WorkspaceLeadService:
             .where(
                 TerritoryModel.workspace_id == self.workspace_id,
                 TerritoryModel.status != "archived",
-                TerritoryModel.product_id == product_id if product_id is not None else True,
+                TerritoryModel.product_id == product_id if product_id is not None else ProductModel.archived_at.is_(None),
                 or_(
                     and_(
                         AudienceResultModel.rank_position >= 1,
@@ -783,7 +783,7 @@ class WorkspaceLeadService:
             .outerjoin(CampaignModel, CampaignModel.id == LeadModel.campaign_id)
             .where(
                 ProductModel.workspace_id == self.workspace_id,
-                LeadModel.product_id == product_id if product_id is not None else True,
+                LeadModel.product_id == product_id if product_id is not None else ProductModel.archived_at.is_(None),
             )
         ).all()
         linked_results = {}

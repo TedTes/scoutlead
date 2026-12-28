@@ -194,6 +194,7 @@ function AppShell({
     updateProfile,
   } = useAppData();
   const activeProducts = products.filter((product) => !product.archived_at);
+  const activeProductIds = new Set(activeProducts.map((product) => product.id));
   const selectedProductName = activeProducts.find((product) => product.id === selectedProductId)?.product_name;
   const isTraceRoute =
     routePath === "/trace" ||
@@ -235,7 +236,8 @@ function AppShell({
     allProductsSelected || row.product_id === leadProductId).length;
   const savedSearchCount = loading ? (workspaceOverview ? workspaceOverview.audiences.filter((row) =>
     allProductsSelected || row.product_id === leadProductId).length + overviewRunCount : undefined)
-    : (allProductsSelected ? territories.length : productProfiles.length) + overviewRunCount;
+    : (allProductsSelected ? territories.filter((profile) => activeProductIds.has(profile.product_id)).length
+      : productProfiles.length) + overviewRunCount;
   const savedSearchLabel = savedSearchCount === undefined ? undefined
     : `${savedSearchCount} ${savedSearchCount === 1 ? "search" : "searches"}`;
   const needsLeadCountFallback = Boolean(hasLeadScope && activeProducts.length && (workspaceOverview || error) &&
