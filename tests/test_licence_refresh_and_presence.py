@@ -115,7 +115,7 @@ def test_a_licence_that_moved_out_of_toronto_stops_being_searchable_and_comes_ba
         assert len(indexed_licence_ids(db, term="personal services", place="Toronto", limit=10)) == 2
 
 
-def run_salon_search(limit, rejected):
+def run_salon_search(limit, rejected, contexts=None):
     """A Find leads run over three licensed salons with websites; returns lead names, progress and pages read."""
     from types import SimpleNamespace
 
@@ -143,6 +143,8 @@ def run_salon_search(limit, rejected):
     fetched = []
 
     def judge(*, context, page_text):
+        if contexts is not None:
+            contexts.append(context)
         return (AIFitAnswer(business="no", reason="A school", quote=page_text) if page_text in rejected
                 else AIFitAnswer(business="yes"))
 
@@ -182,6 +184,17 @@ def test_a_run_reads_the_next_licences_when_checks_reject_the_first_batch():
     assert [lead.company_name for lead in leads] == ["Salon 2"]
     # The next batch read counts in "found", not only the first one.
     assert progress["found"] == 2
+
+
+def test_the_website_check_judges_the_kind_by_the_search_words_and_keeps_the_product_apart():
+    contexts = []
+    run_salon_search(limit=1, rejected={"Salon 1"}, contexts=contexts)
+    context = contexts[0]
+    # The kind searched for comes with the words it was searched by, not only its label.
+    assert context["searched_for"] == [{"kind": "Hair salons", "searched_as": "hair salon"}]
+    # The product is named as what is sold to these businesses, not as what is searched for.
+    assert "product" not in context
+    assert context["product_sold_to_these_businesses"]["name"] == "Salon software"
 
 
 def test_businesses_past_the_website_check_cap_still_become_leads_on_their_type(monkeypatch):

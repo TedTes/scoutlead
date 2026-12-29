@@ -805,13 +805,22 @@ class BusinessIndexRefreshService:
         inputs = campaign.source_inputs or {}
         product = self.session.get(ProductModel, campaign.product_id)
         intent = inputs.get("search_intent") or {}
+        # Each kind of business the search asked for, with the words it was searched by: a label alone
+        # ("Travel and experience operators") reads narrower than what the search meant ("travel agencies").
+        audiences = [
+            {"kind": audience.get("label") or "", "searched_as": audience.get("keywords") or ""}
+            for audience in (inputs.get("search_spec") or {}).get("audiences") or []
+            if audience.get("selected") and audience.get("label")
+        ] or [{"kind": label, "searched_as": ""}
+              for label in intent.get("included_subcategories") or [intent.get("business_category") or ""]]
         return {
-            "product": {
+            "searched_for": audiences,
+            "location": intent.get("location") or segment.market_label,
+            # Only the filters are about the product; what kind of business this is doesn't depend on it.
+            "product_sold_to_these_businesses": {
                 "name": product.product_name if product else "",
                 "description": (product.product_description or product.offer_summary or "") if product else "",
             },
-            "searched_for": intent.get("included_subcategories") or [intent.get("business_category") or ""],
-            "location": intent.get("location") or segment.market_label,
         }
 
     def _preference_shortfall(self, campaign, business_ids) -> dict[str, tuple[int, int]]:

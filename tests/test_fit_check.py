@@ -133,7 +133,7 @@ def test_a_run_drops_what_isnt_the_business_searched_for_and_shows_the_filter_it
         match = LeadRead.model_validate(leads[0]).buyer_match
         assert [(item.label, item.status, item.value, item.source) for item in match] == [
             ("Books by phone only", "verified", "Call us to book", "website")]
-        assert judge.calls[0]["product"]["name"] == "Online booking for clinics"
+        assert judge.calls[0]["product_sold_to_these_businesses"]["name"] == "Online booking for clinics"
         assert judge.calls[0]["filters"] == [
             {"id": "s1", "filter": "Books by phone only", "shown_by": "Asks clients to call to book"}]
         dropped = session.scalar(select(RunPipelineEventModel).where(
