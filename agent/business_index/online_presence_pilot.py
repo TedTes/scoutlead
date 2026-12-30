@@ -37,7 +37,7 @@ from sqlalchemy.orm import Session
 
 from business_attributes.repository import BusinessAttributeRepository, BusinessAttributeValue
 from business_index.online_presence import (
-    FACT_KEY, SOURCE, Identity, PresenceFinder, PresenceResult, SearchUnavailable,
+    FACT_KEY, SOURCE, Identity, PresenceFinder, PresenceResult, SearchUnavailable, presence_judge_from_ai,
 )
 from business_index.toronto_licences import ATTRIBUTE, licence_in_force
 from db.models import BusinessAttributeModel, BusinessModel
@@ -123,8 +123,10 @@ def outcome(result: PresenceResult) -> str:
         return "only_unverified"
     if result.page_limit_reached:
         return "page_limit_reached"
+    if not result.search_calls:
+        return "not_guessed"  # Only guessed domains were tried: that says nothing about other sites.
     failed_searches = sum(error.startswith("search:") for error in result.errors)
-    return "search_failed" if result.search_calls and failed_searches == result.search_calls else "nothing_found"
+    return "search_failed" if failed_searches == result.search_calls else "nothing_found"
 
 
 def preview_record(identity: Identity, licence: dict, result: PresenceResult) -> dict:
@@ -132,12 +134,16 @@ def preview_record(identity: Identity, licence: dict, result: PresenceResult) ->
         "business_id": identity.business_id, "name": identity.name, **licence,
         "shared_phone": identity.shared_phone, "outcome": outcome(result), "queries": result.queries,
         "search_calls": result.search_calls, "pages_read": result.pages_read, "errors": result.errors,
-        "page_limit_reached": result.page_limit_reached,
+        "page_limit_reached": result.page_limit_reached, "guesses_read": result.guesses_read,
         "pages": [{
             "url": item.url, "found_url": item.found_url, "kind": item.kind, "status": item.status,
             "matched_on": item.matched_on, "evidence": item.evidence, "emails": item.emails,
+            "via": item.via, "judged": item.judged, "judge_reason": item.judge_reason,
             "approved": None,
         } for item in result.found],
+        # Pages that matched the record but the AI showed to be another business: not proposed, kept to check
+        # the AI against.
+        "judge_rejected": result.judge_rejected,
         "reviewed": False, "previewed_at": utcnow().isoformat(),
     }
 
@@ -172,6 +178,9 @@ def summarize_preview(records: list[dict]) -> dict:
             any(page["status"] == "confirmed" and page["kind"] == "website" for page in record["pages"])
             for record in records),
         "businesses_with_email": sum(any(page["emails"] for page in record["pages"]) for record in records),
+        "found_by_guess": sum(any(page["status"] == "confirmed" and page.get("via") == "guess"
+                                  for page in record["pages"]) for record in records),
+        "judge_rejected_pages": sum(len(record.get("judge_rejected") or []) for record in records),
         "confirmed_by_category": {
             category: f"{sum(r['outcome'] == 'confirmed' for r in records if r['category'] == category)}/"
                       f"{sum(r['category'] == category for r in records)}"
@@ -281,6 +290,10 @@ def main() -> None:
     preview.add_argument("--limit", type=int, default=100)
     preview.add_argument("--max-searches", type=int, default=DEFAULT_SEARCH_BUDGET)
     preview.add_argument("--out", help="File for the per-business lines. Default: standard output.")
+    preview.add_argument("--guess-only", action="store_true",
+                         help="Only try domains named like each business: no search credits are spent.")
+    preview.add_argument("--judge", action="store_true",
+                         help="Ask the AI whether each matching page is the business, and what kind of page it is.")
     apply = commands.add_parser("apply")
     apply.add_argument("reviewed", help='The reviewed preview file, or "-" for standard input.')
     args = parser.parse_args()
@@ -288,10 +301,18 @@ def main() -> None:
     database = Database(settings.database_url)
     with database.session_factory() as session:
         if args.command == "preview":
-            search = SearchTool(endpoint=settings.search_api_endpoint, api_key=settings.search_api_key,
-                                provider=settings.search_provider, timeout_seconds=settings.request_timeout_seconds,
-                                require_config=True)
-            finder = PresenceFinder(search, search_budget=args.max_searches)
+            search = None if args.guess_only else SearchTool(
+                endpoint=settings.search_api_endpoint, api_key=settings.search_api_key,
+                provider=settings.search_provider, timeout_seconds=settings.request_timeout_seconds,
+                require_config=True)
+            judge = None
+            if args.judge:
+                from ai_controls.service import AIControl
+                from app.dependencies import create_app_services
+
+                services = create_app_services(settings)
+                judge = presence_judge_from_ai(AIControl(settings, services.db.session_factory, services.llm))
+            finder = PresenceFinder(search, search_budget=args.max_searches, judge=judge)
             out = open(args.out, "w", encoding="utf-8") if args.out else sys.stdout
             try:
                 summary = run_preview(session, finder, args.limit, out)
