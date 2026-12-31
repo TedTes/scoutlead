@@ -96,7 +96,11 @@ def test_product_switcher_scopes_businesses_before_deduplication() -> None:
 
 
 def test_a_search_lead_shows_the_phone_stored_on_its_business() -> None:
+    from agents.llm import MissingLLMClient
+    from campaigns.service import CampaignService
     from db.models import BusinessModel
+    from tools.browser import DirectHttpBrowserTool
+    from tools.search import SearchTool
 
     with _session_factory()() as session:
         workspace = "user:first"
@@ -112,6 +116,10 @@ def test_a_search_lead_shows_the_phone_stored_on_its_business() -> None:
         session.commit()
 
         [item] = WorkspaceLeadService(session, workspace_id=workspace).page(view="shortlisted").items
+        assert item.contact_phone == "+19056047224"
+        service = CampaignService(session=session, llm=MissingLLMClient(), search_tool=SearchTool(),
+                                  browser=DirectHttpBrowserTool(), workspace_id=workspace)
+        [item] = service.results(campaign.id)
         assert item.contact_phone == "+19056047224"
 
 

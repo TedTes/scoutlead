@@ -29,6 +29,7 @@ from leads.schemas import (
     LeadRead,
     QualificationResult,
 )
+from leads.workspace import leads_with_phones
 from messages.repository import MessageRepository
 from messages.schemas import MessageRead
 from products.discovery_policy import validate_google_places_query
@@ -159,7 +160,7 @@ class CampaignService:
             LeadRead.model_validate(lead)
             for lead in self.leads.list_by_campaign(campaign_id)
         ]
-        return select_campaign_results(campaign, leads)
+        return leads_with_phones(self.session, select_campaign_results(campaign, leads))
 
     def materialize_existing_matches(
         self,
