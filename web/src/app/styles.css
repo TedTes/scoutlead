@@ -23030,3 +23030,92 @@ details.find-leads-notes ul {
   margin-left: auto;
   padding: 4px 10px;
 }
+
+/* Lead card: filters the website couldn't confirm. */
+.run-lead-facts > .run-lead-unconfirmed {
+  color: var(--muted);
+}
+
+/* Lead overview: what the website check found for each filter. */
+.drawer-buyer-signals {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.drawer-buyer-group h4 {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  margin: 0;
+  text-transform: uppercase;
+}
+
+.drawer-opportunity-panel .drawer-buyer-group ul {
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.drawer-opportunity-panel .drawer-buyer-group li {
+  display: grid;
+  gap: 2px;
+}
+
+.drawer-opportunity-panel .drawer-buyer-group.is-verified li::before {
+  background: var(--green);
+}
+
+.drawer-opportunity-panel .drawer-buyer-group.is-contradicted li::before {
+  background: var(--red, #d64545);
+}
+
+.drawer-opportunity-panel .drawer-buyer-group.is-unknown li::before {
+  background: var(--faint);
+}
+
+.drawer-buyer-group.is-unknown li {
+  color: var(--muted);
+}
+
+.drawer-buyer-group q {
+  color: var(--muted);
+  font-size: 12px;
+  font-style: italic;
+  overflow-wrap: anywhere;
+}
+
+.drawer-phone {
+  align-items: center;
+  display: inline-flex;
+  gap: 8px;
+}
+
+.drawer-phone button {
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+  cursor: pointer;
+  display: inline-flex;
+  padding: 2px;
+}
+
+.drawer-phone button:hover {
+  color: var(--text);
+}
+
+.drawer-buyer-source {
+  color: var(--muted);
+  font-size: 11px;
+  margin-left: 6px;
+}
+
+.drawer-buyer-source::before {
+  content: "· ";
+}
+
+.drawer-listings {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}

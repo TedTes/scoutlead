@@ -4134,7 +4134,9 @@ function RunLeadCard({
   const phone = Boolean(getPhone(contact));
   const found = (contact.buyer_match ?? []).filter(({ status }) => status === "verified").map(({ label }) => label);
   const evidence = contact.evidence ?? null;
-  const facts = found.length ? found.slice(0, 2) : evidence?.label === "category" ? [] : [contactListPrimarySignal(contact)];
+  const unconfirmed = (contact.buyer_match ?? []).filter(({ status }) => status === "unknown").map(({ label }) => label);
+  const facts = found.length || unconfirmed.length ? found.slice(0, 2)
+    : evidence?.label === "category" ? [] : [contactListPrimarySignal(contact)];
   const stage = dismissedView ? "Dismissed" : contact.last_contacted_at ? "Contacted" : contact.shortlisted_at ? "Shortlisted" : "";
   const needsVerification = searchMatchStatus(contact) === "unknown";
   const mapsListing = usesGoogleListing(contact);
@@ -4175,6 +4177,10 @@ function RunLeadCard({
                   <Check size={11} aria-hidden="true" />{evidence.why}
                 </span> : null}
                 {facts.map((fact) => <span key={fact} title={fact}>{found.length ? <Check size={11} aria-hidden="true" /> : null}{fact}</span>)}
+                {!found.length && unconfirmed.length ? <span className="run-lead-unconfirmed"
+                  title="The website didn't show whether this holds. Check before reaching out.">
+                  Not confirmed: {unconfirmed.slice(0, 2).join(", ")}
+                </span> : null}
                 {evidence?.source_url ? <a className="run-lead-source" href={evidence.source_url} target="_blank"
                   rel="noreferrer noopener" title="Open the source" onClick={(event) => event.stopPropagation()}>
                   Source <ExternalLink size={10} aria-hidden="true" />
@@ -4396,6 +4402,53 @@ function ContactCard({
       </article>
     </li>
   );
+}
+
+// Findings from the AI website check carry a quote from the page; stored facts carry a plain value.
+const WEBSITE_CHECK_SOURCE = "website";
+
+/** What the website check found for each filter of the search, in the lead's overview. */
+function BuyerMatchSignals({ contact }: { contact: DiscoveryResult }) {
+  const findings = contact.buyer_match ?? [];
+  const groups = [
+    { status: "verified", title: "Confirmed", items: findings.filter(({ status }) => status === "verified") },
+    { status: "contradicted", title: "Contradicted", items: findings.filter(({ status }) => status === "contradicted") },
+    { status: "unknown", title: "Not confirmed yet", items: findings.filter(({ status }) => status === "unknown") },
+  ].filter(({ items }) => items.length);
+  return (
+    <div className="drawer-buyer-signals">
+      {groups.map((group) => (
+        <div key={group.status} className={`drawer-buyer-group is-${group.status}`}>
+          <h4>{group.title}</h4>
+          <ul>
+            {group.items.map((finding, index) => (
+              <li key={`${finding.label}-${index}`}>
+                <span>
+                  {finding.label}
+                  {finding.source_label && group.status !== "unknown"
+                    ? <small className="drawer-buyer-source">{finding.source_label}</small> : null}
+                </span>
+                {finding.source === WEBSITE_CHECK_SOURCE && typeof finding.value === "string" && finding.value
+                  ? <q title="Quoted from the website">{finding.value}</q> : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// The server names the discovering source from its registry; without one, the search matched a business
+// already in ScoutLead's index. The stored source code names the last check run, so it is never shown.
+function leadSourceLabel(contact: DiscoveryResult) {
+  return contact.found_in || "ScoutLead business index";
+}
+
+function formatPhone(phone: string) {
+  const digits = phone.replace(/\D/g, "");
+  const local = digits.length === 11 && digits.startsWith("1") ? digits.slice(1) : digits;
+  return local.length === 10 ? `(${local.slice(0, 3)}) ${local.slice(3, 6)}-${local.slice(6)}` : phone;
 }
 
 function BuyerMatch({ contact }: { contact: DiscoveryResult }) {
@@ -4950,7 +5003,7 @@ function ContactDrawer({
                         </span> : null}
                       </div>
                       {opportunity.services?.length ? <div className="drawer-matched-services">{opportunity.services.map((service) => <span key={service}>{service}</span>)}</div> : null}
-                      {opportunityReasons.length ? (
+                      {contact.buyer_match?.length ? <BuyerMatchSignals contact={contact} /> : opportunityReasons.length ? (
                         <ul>
                           {opportunityReasons.slice(0, 4).map((reason) => (
                             <li key={reason}>{reason}</li>
@@ -4998,9 +5051,18 @@ function ContactDrawer({
                   {!mapsListing ? <section className="drawer-structured-section">
                     <h3>Evidence</h3>
                     <dl className="drawer-detail-list drawer-info-card">
-                    <DrawerRow icon={<Sparkles size={16} />} label="Source">
-                      {contact.source || "Public business source"}
+                    <DrawerRow icon={<Sparkles size={16} />} label="Found in">
+                      {leadSourceLabel(contact)}
                     </DrawerRow>
+                    {contact.also_listed_in?.length ? (
+                      <DrawerRow icon={<FileText size={16} />} label="Also listed in">
+                        <span className="drawer-listings">
+                          {contact.also_listed_in.map((listing) => listing.url && /^https?:\/\//i.test(listing.url)
+                            ? <a key={listing.label} href={listing.url} target="_blank" rel="noreferrer">{listing.label}</a>
+                            : <span key={listing.label}>{listing.label}</span>)}
+                        </span>
+                      </DrawerRow>
+                    ) : null}
                     <DrawerRow icon={<Globe size={16} />} label="Website">
                       {website ? (
                         <a href={website} target="_blank" rel="noreferrer">
@@ -5030,7 +5092,7 @@ function ContactDrawer({
                         <span>No email found</span>
                       )}
                     </DrawerRow>
-                    {!mapsListing ? <DrawerRow icon={<ExternalLink size={16} />} label="Form / Contact URL">
+                    {!mapsListing ? <DrawerRow icon={<ExternalLink size={16} />} label="Contact page">
                       {contactUrl ? (
                         <a href={contactUrl} target="_blank" rel="noreferrer">Open contact page</a>
                       ) : (
@@ -5038,7 +5100,14 @@ function ContactDrawer({
                       )}
                     </DrawerRow> : null}
                     {!mapsListing ? <DrawerRow icon={<Phone size={16} />} label="Phone">
-                      {phone || "No phone found"}
+                      {phone ? (
+                        <span className="drawer-phone">
+                          <a href={`tel:${phone.replace(/[^\d+]/g, "")}`}>{formatPhone(phone)}</a>
+                          <button type="button" aria-label="Copy phone" title="Copy phone" onClick={() => copy(phone, "Phone")}>
+                            <Copy size={13} />
+                          </button>
+                        </span>
+                      ) : "No phone found"}
                     </DrawerRow> : null}
                   </dl>
                   </section>

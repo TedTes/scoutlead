@@ -560,7 +560,14 @@ export type DiscoveryResult = {
     source: string | null;
     source_url: string | null;
     evidence_needed: string;
+    key?: string | null;
+    /** What the finding was read from: "Website", "Domain registration", a public list's name. */
+    source_label?: string | null;
   }> | null;
+  /** The source that discovered the business; none when a search matched one ScoutLead already had. */
+  found_in?: string | null;
+  /** Public lists the business is on: evidence of fit, not where it was found. */
+  also_listed_in?: Array<{ label: string; url?: string | null }>;
   outreach_stage?: OutreachStage | null;
   next_follow_up_at?: string | null;
   last_touch_at?: string | null;
