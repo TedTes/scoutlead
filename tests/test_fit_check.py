@@ -4,7 +4,9 @@ import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
-from business_index.fit_check import AIFilterAnswer, AIFitAnswer, FitChecker, quote_on_page, website_key
+from business_index.fit_check import (
+    AIFilterAnswer, AIFitAnswer, AIQuoteReview, AIQuoteReviews, FitChecker, quote_on_page, website_key,
+)
 from db.models import LeadModel, RunPipelineEventModel
 from db.session import create_database
 from leads.schemas import LeadRead
@@ -16,10 +18,10 @@ from shared.errors import ConfigurationError
 from tests.test_search_run_sourcing import ClinicWebsites, MapListings, _facts_registry, _run_search
 
 PAGES = {
-    "https://bloorsmiles.example": "Bloor Smiles Dental. Family dentistry on Bloor. Call us to book: 416 555 0101.",
+    "https://bloorsmiles.example": "Bloor Smiles Dental. Family dentistry on Bloor. Booking is by phone only: 416 555 0101.",
     "https://annexdental.example": "Annex Smile Week 2026 - Toronto's biggest dental trade show. Buy tickets.",
 }
-CRITERIA = [{"id": "phone-only", "label": "Books by phone only", "evidence_needed": "Asks clients to call to book"}]
+CRITERIA = [{"id": "phone-only", "label": "Books by phone only", "evidence_needed": "Says booking is by phone only"}]
 
 
 def fake_fetch(url, **_):
@@ -39,19 +41,84 @@ class FakeJudge:
         return AIFitAnswer(business="unknown")
 
 
+def review_supporting_quotes(*, candidates, page_text):
+    return AIQuoteReviews(reviews=[
+        AIQuoteReview(id=item["id"], required_state="present", observed_state="present")
+        for item in candidates
+    ])
+
+
+@pytest.mark.parametrize(("label", "quote", "observed", "status"), [
+    ("Needs a booking system", "Book Now: Choose your date and pay online", "present", "contradicted"),
+    ("Needs a booking system", "Book Now", "unknown", "unknown"),
+    ("Needs a booking system", "Check Availability", "unknown", "unknown"),
+    ("Needs social media integration", "Follow Us", "unknown", "unknown"),
+    ("Needs a booking system", "obtaining your tourist visa", "unknown", "unknown"),
+    ("Needs a portfolio", "Gallery", "unknown", "unknown"),
+    ("Needs a portfolio", "Browse our completed projects in the gallery", "present", "contradicted"),
+    ("Outdated website", "Copyright 2013-2014", "unknown", "unknown"),
+    ("Needs a booking system", "Call to book", "unknown", "unknown"),
+    ("Needs a booking system", "Online bookings are unavailable", "absent", "verified"),
+])
+def test_website_filter_uses_independent_quote_review(label, quote, observed, status):
+    criteria = [{"id": "filter", "label": label}]
+    answer = AIFitAnswer(business="yes", filters=[AIFilterAnswer(id="filter", answer="met", quote=quote)])
+
+    def review(*, candidates, page_text):
+        assert candidates == [{"id": "filter", "filter": label, "shown_by": None, "quote": quote}]
+        assert quote in page_text
+        return AIQuoteReviews(reviews=[
+            AIQuoteReview(id="filter", required_state="absent", observed_state=observed),
+        ])
+
+    checker = FitChecker(FakeJudge({quote: answer}), quote_reviewer=review,
+                         fetch=lambda url, **_: (f"<p>{quote}</p>".encode(), url))
+    result = checker.check([("a", "https://example.com")], context={}, criteria=criteria)["a"]
+    finding, = result.findings
+    assert finding["status"] == status
+    assert finding["value"] == (None if status == "unknown" else quote)
+
+
+def test_a_failed_quote_review_keeps_the_business_and_leaves_the_filter_unconfirmed():
+    answer = AIFitAnswer(business="yes", filters=[
+        AIFilterAnswer(id="phone-only", answer="met", quote="Booking is by phone only"),
+    ])
+
+    def unavailable(**_):
+        raise ConfigurationError("No reviewer")
+
+    checker = FitChecker(FakeJudge({"Bloor Smiles": answer}), quote_reviewer=unavailable, fetch=fake_fetch)
+    result = checker.check([("a", "https://bloorsmiles.example")], context={}, criteria=CRITERIA)["a"]
+    assert result.checked and not result.rejected_reason
+    assert result.findings[0]["status"] == "unknown"
+
+
+def test_unreviewed_legacy_website_evidence_is_hidden_from_the_lead_summary():
+    from business_index.evidence import current_buyer_findings, lead_evidence, summarize
+
+    website = {"label": "Needs a booking system", "status": "verified", "value": "Book Now", "source": "website"}
+    registry = {"label": "Listed in a business directory", "status": "verified", "value": True, "source": "public_list"}
+    findings = [website, registry]
+    summary = summarize(findings)
+    assert summary["why"] == website["label"]
+    assert lead_evidence([{"evidence": summary, "buyer_match": findings}])["why"] == registry["label"]
+    assert [item["status"] for item in current_buyer_findings(findings)] == ["unknown", "verified"]
+    assert website["status"] == "verified"
+
+
 def test_an_answer_counts_only_with_a_quote_from_the_page():
     judge = FakeJudge({
         "Bloor Smiles": AIFitAnswer(business="yes", filters=[
-            AIFilterAnswer(id="phone-only", answer="met", quote="Call us to book")]),
+            AIFilterAnswer(id="phone-only", answer="met", quote="Booking is by phone only")]),
         "Smile Week": AIFitAnswer(business="no", reason="A trade show", quote="biggest dental trade show",
                                   filters=[AIFilterAnswer(id="phone-only", answer="met", quote="Book online now")]),
     })
-    results = FitChecker(judge, fetch=fake_fetch).check(
+    results = FitChecker(judge, quote_reviewer=review_supporting_quotes, fetch=fake_fetch).check(
         [("a", "https://bloorsmiles.example"), ("b", "https://annexdental.example"), ("c", None)],
         context={}, criteria=CRITERIA,
     )
     assert results["a"].rejected_reason is None
-    assert results["a"].findings[0]["status"] == "verified" and results["a"].findings[0]["value"] == "Call us to book"
+    assert results["a"].findings[0]["status"] == "verified" and results["a"].findings[0]["value"] == "Booking is by phone only"
     assert results["b"].rejected_reason == "A trade show"
     assert results["b"].findings[0]["status"] == "unknown"  # The quote isn't on the page.
     assert not results["c"].checked and results["c"].findings[0]["status"] == "unknown"  # No website to read.
@@ -114,7 +181,7 @@ def test_a_run_drops_what_isnt_the_business_searched_for_and_shows_the_filter_it
     providers = _facts_registry(monkeypatch)
     judge = FakeJudge({
         "Bloor Smiles": AIFitAnswer(business="yes", filters=[
-            AIFilterAnswer(id="s1", answer="met", quote="Call us to book")]),
+            AIFilterAnswer(id="s1", answer="met", quote="Booking is by phone only")]),
         "Smile Week": AIFitAnswer(business="no", reason="A dental trade show, not a clinic",
                                   quote="biggest dental trade show"),
     })
@@ -122,20 +189,20 @@ def test_a_run_drops_what_isnt_the_business_searched_for_and_shows_the_filter_it
         product = ProductService(session, workspace_id="workspace:fit").create(
             BasicProductCreate(product_name="Online booking for clinics"))
         signal = SpecSignal(id="s1", label="Books by phone only", mode="preferred",
-                            evidence_needed="Asks clients to call to book")
+                            evidence_needed="Says booking is by phone only")
         run = _run_search(monkeypatch, session, product, ClinicWebsites(), providers, limit=10, signals=[signal],
-                          fit_checker=FitChecker(judge, fetch=fake_fetch))
+                          fit_checker=FitChecker(judge, quote_reviewer=review_supporting_quotes, fetch=fake_fetch))
 
         assert run.source_inputs["website_criteria"] == [
-            {"id": "s1", "label": "Books by phone only", "evidence_needed": "Asks clients to call to book"}]
+            {"id": "s1", "label": "Books by phone only", "evidence_needed": "Says booking is by phone only"}]
         leads = session.scalars(select(LeadModel).where(LeadModel.campaign_id == run.id)).all()
         assert [lead.company_name for lead in leads] == ["Bloor Smiles Dental"]
         match = LeadRead.model_validate(leads[0]).buyer_match
         assert [(item.label, item.status, item.value, item.source) for item in match] == [
-            ("Books by phone only", "verified", "Call us to book", "website")]
+            ("Books by phone only", "verified", "Booking is by phone only", "website")]
         assert judge.calls[0]["product_sold_to_these_businesses"]["name"] == "Online booking for clinics"
         assert judge.calls[0]["filters"] == [
-            {"id": "s1", "filter": "Books by phone only", "shown_by": "Asks clients to call to book"}]
+            {"id": "s1", "filter": "Books by phone only", "shown_by": "Says booking is by phone only"}]
         dropped = session.scalar(select(RunPipelineEventModel).where(
             RunPipelineEventModel.campaign_id == run.id, RunPipelineEventModel.status == "rejected"))
         assert dropped.reason == "A dental trade show, not a clinic"
@@ -182,7 +249,7 @@ def test_a_business_shown_to_meet_a_website_filter_gets_the_room_first(monkeypat
     create_database(engine)
     providers = _facts_registry(monkeypatch)
     pages = {"https://bloorsmiles.example": "Bloor Smiles Dental. Book online in seconds.",
-             "https://annexdental.example": "Annex Family Dentistry. Call us to book an appointment."}
+             "https://annexdental.example": "Annex Family Dentistry. Booking is by phone only an appointment."}
 
     def fetch(url, **_):
         return (f"<p>{pages[url]}</p>".encode(), url) if url in pages else None
@@ -190,14 +257,14 @@ def test_a_business_shown_to_meet_a_website_filter_gets_the_room_first(monkeypat
     judge = FakeJudge({
         "Bloor Smiles": AIFitAnswer(business="yes"),
         "Annex Family": AIFitAnswer(business="yes", filters=[
-            AIFilterAnswer(id="s1", answer="met", quote="Call us to book")]),
+            AIFilterAnswer(id="s1", answer="met", quote="Booking is by phone only")]),
     })
     with Session(engine, expire_on_commit=False) as session:
         product = ProductService(session, workspace_id="workspace:room").create(
             BasicProductCreate(product_name="Online booking for clinics"))
         signal = SpecSignal(id="s1", label="Books by phone only", mode="preferred")
         run = _run_search(monkeypatch, session, product, ClinicWebsites(), providers, limit=1, signals=[signal],
-                          fit_checker=FitChecker(judge, fetch=fetch))
+                          fit_checker=FitChecker(judge, quote_reviewer=review_supporting_quotes, fetch=fetch))
         names = session.scalars(select(LeadModel.company_name).where(LeadModel.campaign_id == run.id)).all()
         assert names == ["Annex Family Dentistry"]
 
@@ -339,7 +406,7 @@ def test_skipped_website_checks_still_show_unverified_filters(monkeypatch, adapt
             BasicProductCreate(product_name="Clinic software"),
         )
         run = _run_search(monkeypatch, session, product, adapter(), providers, limit=10, signals=[signal],
-                          fit_checker=FitChecker(judge, fetch=fetch))
+                          fit_checker=FitChecker(judge, quote_reviewer=review_supporting_quotes, fetch=fetch))
         leads = session.scalars(select(LeadModel).where(LeadModel.campaign_id == run.id)).all()
         findings = [finding for lead in leads for finding in (LeadRead.model_validate(lead).buyer_match or [])
                     if finding.label == signal.label]

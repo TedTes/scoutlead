@@ -21,6 +21,8 @@ FIT_FACT = "fit_fact"
 CATEGORY = "category"
 EVIDENCE_KINDS = (NEED, TRIGGER, FIT_FACT)
 DEFAULT_ORDER = (NEED, TRIGGER, FIT_FACT)
+WEBSITE_CHECK_SOURCE = "website"
+WEBSITE_QUOTE_REVIEW = "quote_review"
 
 _GAP_WEBSITE_STATES = {"missing", "not_listed", "unavailable", "parked"}
 _LOW = {"less_than", "less_than_or_equal"}
@@ -93,10 +95,26 @@ def rank_key(evidence: dict | None, order: Iterable[str] = DEFAULT_ORDER) -> int
     return kinds.index(label) if label in kinds else len(kinds)
 
 
+def current_buyer_findings(findings: list[dict]) -> list[dict]:
+    """Older website checks established quote presence only. Keep those filters unconfirmed."""
+    return [
+        {**finding, "status": "unknown", "value": None, "source": None, "source_url": None}
+        if finding.get("source") == WEBSITE_CHECK_SOURCE and not finding.get(WEBSITE_QUOTE_REVIEW)
+        else finding
+        for finding in findings
+    ]
+
+
 def lead_evidence(raw_sources: list[dict] | None) -> dict | None:
     """The evidence summary stored with a lead's latest match."""
     for item in reversed(raw_sources or []):
         evidence = item.get("evidence") if isinstance(item, dict) else None
         if isinstance(evidence, dict) and evidence.get("label"):
+            findings = item.get("buyer_match")
+            if isinstance(findings, list):
+                current = current_buyer_findings(findings)
+                if current != findings:
+                    order = tuple(dict.fromkeys([*(evidence.get("kinds") or []), *DEFAULT_ORDER]))
+                    return summarize(current, order)
             return evidence
     return None

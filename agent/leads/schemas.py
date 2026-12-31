@@ -4,7 +4,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
-from business_index.evidence import lead_evidence
+from business_index.evidence import current_buyer_findings, lead_evidence
 from leads.provenance import (
     discovery_source_label, evidence_source_label, is_public_list_fact, public_list_name,
 )
@@ -311,7 +311,7 @@ class LeadRead(LeadCreate):
         for item in reversed(self.raw_sources):
             findings = item.get("buyer_match")
             if isinstance(findings, list):
-                return [BuyerMatchEvidence.model_validate(finding) for finding in findings]
+                return [BuyerMatchEvidence.model_validate(finding) for finding in current_buyer_findings(findings)]
         return None
 
     @computed_field
