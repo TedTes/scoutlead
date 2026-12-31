@@ -263,3 +263,78 @@ def test_names_escaped_twice_read_normally(sites):
         b'<body>info@ellesboutique.ca</body></html>')
     shop, = screen_web_results([result("https://ellesboutique.ca/")], location="", country="CA")[0]
     assert shop.title == "Elle's Boutique"
+
+
+def _name(html: str, host: str):
+    from bs4 import BeautifulSoup
+    return public_web._site_name(BeautifulSoup(html, "html.parser"), host)
+
+
+def test_the_name_is_the_part_of_a_title_that_matches_the_sites_address():
+    assert _name(
+        "<head><title>Zenfolio | Boa Solutions - Mir Lada - equipment and studio rentals for film, video, "
+        "photography in Toronto</title></head>", "mirlada.zenfolio.com",
+    ) == "Mir Lada"
+    assert _name(
+        '<head><meta property="og:site_name" content="Avangard Photography Toronto Wedding Photographer | We are '
+        'wedding visual narrators, dedicated to capturing every moment"><script type="application/ld+json">'
+        '{"@type": "Organization", "name": "Avangard Photography", "url": "https://www.avangardphoto.com/blog/"}'
+        "</script></head>", "avangardphoto.com",
+    ) == "Avangard Photography"
+
+
+def test_a_descriptive_title_gives_way_to_the_name_the_page_shows_or_the_address_spells():
+    page = "<head><title>Wedding Photographers Toronto</title></head><body><footer>© 2026 Calin</footer></body>"
+    assert _name(page, "bycalin.com") == "Calin"
+    assert _name("<head><title>Toronto Photographer - Architecture</title></head>", "christopher-dew.com") \
+        == "Christopher Dew"
+
+
+def test_a_partial_match_on_the_address_does_not_cut_a_name_short():
+    page = ("<head><title>Christopher Luk Photography</title></head>"
+            "<body><p>Chris shoots portraits</p></body>")
+    assert _name(page, "chrisluk.com") == "Christopher Luk Photography"
+
+
+def test_the_sites_own_branding_wins_over_a_name_spelled_from_its_address():
+    page = '<head><meta property="og:site_name" content="Cedar Studio"><title>Cedar Studio</title></head>'
+    assert _name(page, "north-wind-photo.example") == "Cedar Studio"
+
+
+def test_words_from_separate_parts_of_the_page_never_form_a_name():
+    page = ("<head><title>Portraits and Weddings</title></head>"
+            "<body><p>Book with Christopher today.</p><p>Dew drops at sunrise.</p></body>")
+    assert _name(page, "christopherdew.com") == "Portraits and Weddings"
+    page = "<head><title>Portraits</title></head><body><footer>© 2026 Christopher Dew</footer></body>"
+    assert _name(page, "christopherdew.com") == "Christopher Dew"
+
+
+def test_a_name_in_the_pages_text_never_overrides_the_sites_own_branding():
+    page = ('<head><meta property="og:site_name" content="Cedar Studio"><title>Cedar Studio</title></head>'
+            "<body><p>We used Oak Studio for the photos last year.</p></body>")
+    assert _name(page, "oakstudio.example") == "Cedar Studio"
+
+
+def test_a_business_logo_is_used_before_guessing_a_name_from_the_domain(sites):
+    sites.pages["north-wind-photo.ca"] = page(
+        '<header><img src="/logo.svg" alt="Cedar Studio"></header>'
+        '<p>Call 416-555-0199 for more information.</p>',
+        title="Toronto Wedding Photography",
+    )
+    studio, = screen_web_results(
+        [result("https://north-wind-photo.ca/")], location="", country="CA",
+    )[0]
+    assert studio.title == "Cedar Studio"
+    assert _name('<img src="/logo.svg" alt="Company logo">', "north-wind-photo.ca") == "North Wind Photo"
+
+
+def test_logo_tagline_does_not_override_the_business_name_in_the_domain(sites):
+    sites.pages["christopher-dew.com"] = page(
+        '<header><img src="/logo.svg" alt="Toronto Photographer - Architecture, Interior Design"></header>'
+        '<p>Call 416-555-0199 for more information.</p>',
+        title="Toronto Photographer - Architecture",
+    )
+    studio, = screen_web_results(
+        [result("https://christopher-dew.com/")], location="", country="CA",
+    )[0]
+    assert studio.title == "Christopher Dew"

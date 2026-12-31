@@ -197,7 +197,7 @@ def _business(content: bytes, host: str) -> dict | str:
             found["emails"].insert(0, entity["email"].strip())
         return {**found, "name": _clean(entity["name"]), "proof": "structured_data", "address": address,
                 "address_text": _address_text(address)}
-    name = _site_name(soup)
+    name = _site_name(soup, host)
     if not name:
         return "not_a_business"
     return {**found, "name": name, "proof": "site_contact", "address": None, "address_text": None}
@@ -310,17 +310,167 @@ def _organizations(soup: BeautifulSoup, host: str):
                 yield entity
 
 
-def _site_name(soup: BeautifulSoup) -> str | None:
-    site_name = _meta(soup, "og:site_name")
-    if site_name:
-        return site_name[:120]
+def _site_name(soup: BeautifulSoup, host: str = "") -> str | None:
+    """The business's name as its own site gives it.
+
+    What the site says it is comes first, and the address only decides between its own pieces:
+
+    1. its branding (organization data, site name, logo): the piece that matches the address, since a
+       site name often carries a tagline or a platform's name ("Zenfolio | Boa Solutions - Mir Lada - …")
+    2. its organization data, site name, or logo text without a tagline when no piece matches the address
+    3. the piece of its title that matches the address
+    4. a run of adjacent words on the page that spells the address, for a site with no branding at all
+    5. the address itself, when the business split it into words (christopher-dew.com)
+    6. the logo text with a tagline, then the shortest piece of its title
+    """
+    labels = _host_labels(host)
     title = _clean(soup.title.get_text(" ") if soup.title else "")
-    parts = [part.strip() for part in re.split(r"\s[|–—\-:•]\s", title) if part.strip()]
-    parts = [part for part in parts if part.casefold() not in GENERIC_TITLE]
-    if not parts:
+    organizations = _organization_names(soup, host)
+    site_parts = _name_parts(_meta(soup, "og:site_name"))
+    logos, logo_with_tagline = _logo_names(soup)
+    title_parts = _name_parts(title)
+
+    def matching(names: list[str]) -> str | None:
+        for label in labels:
+            matched = [name for name in names if _names_host(name, label)]
+            if matched:
+                return min(matched, key=len)[:120]
         return None
-    name = parts[0] if len(parts) == 1 else min(parts, key=len)
-    return name[:120] if 2 <= len(name) <= 120 else None
+
+    branded = matching([*organizations, *site_parts, *logos, *logo_with_tagline])
+    if branded:
+        return branded
+    if organizations:
+        return organizations[0][:120]
+    if site_parts:
+        return min(site_parts, key=len)[:120]
+    if logos:
+        return logos[0][:120]
+    titled = matching(title_parts)
+    if titled:
+        return titled
+    for label in labels:
+        found = _name_in_text(soup, label)
+        if found:
+            return found
+    spelled = _hyphenated_host_name(host)
+    if spelled:
+        return spelled
+    if logo_with_tagline:
+        return logo_with_tagline[0]
+    return min(title_parts, key=len)[:120] if title_parts else None
+
+
+MAX_NAME_WORDS = 8
+NAME_SEPARATOR = re.compile(r"\s[|–—\-:•]\s|\s\|\s?|\s?\|\s")
+
+
+def _hyphenated_host_name(host: str) -> str | None:
+    """"Christopher Dew" for christopher-dew.com: an address split into words by the business itself."""
+    parts = (host or "").lower().removeprefix("www.").split(".")
+    words = parts[0].split("-") if len(parts) == 2 else []
+    if len(words) < 2 or not all(word.isalpha() for word in words):
+        return None
+    return " ".join(word.capitalize() for word in words)
+
+
+def _name_parts(text: str) -> list[str]:
+    """The separated pieces of a site name or title that could be a name: not generic, not a sentence."""
+    parts = [part.strip(" ,") for part in NAME_SEPARATOR.split(text or "") if part.strip(" ,")]
+    return [part for part in parts if part.casefold() not in GENERIC_TITLE
+            and 2 <= len(part) <= 120 and len(part.split()) <= MAX_NAME_WORDS]
+
+
+def _compact(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", text.casefold().replace("&", "and"))
+
+
+def _host_labels(host: str) -> list[str]:
+    """The parts of an address a name can match, most specific first: "mirlada" then "zenfolio" for
+    mirlada.zenfolio.com, "christopherdew" for christopher-dew.com."""
+    parts = [part for part in (host or "").lower().removeprefix("www.").split(".") if part]
+    if len(parts) < 2:
+        return []
+    labels = [parts[0]] if len(parts) == 2 else [parts[0], parts[-2]]
+    return [_compact(label) for label in labels if len(_compact(label)) >= 3]
+
+
+def _names_host(name: str, label: str) -> bool:
+    """True when a name and an address label spell the same business: "Mir Lada" and mirlada,
+    "Avangard Photography" and avangardphoto, "Calin" and bycalin."""
+    compact = _compact(name)
+    if len(compact) < 3:
+        return False
+    if compact == label or (len(label) >= 4 and label in compact):
+        return True
+    # A name inside the address leaves at most a two-letter word over ("by" in bycalin): "Chris" isn't
+    # chrisluk, and "Toronto" isn't torontophoto.
+    return len(compact) >= 4 and compact in label and len(label) - len(compact) <= 2
+
+
+# Text in separate elements or sentences never forms one name.
+TEXT_BREAK = re.compile(r"\n|[|•·,;:!?()\[\]{}\"“”]|\.\s|\s[-–—]\s")
+
+
+def _name_in_text(soup: BeautifulSoup, label: str) -> str | None:
+    """One to four capitalized words, next to each other on the page, that spell the address ("Christopher
+    Dew" for christopher-dew.com): the name a site without usable branding shows in its header or footer.
+    A run that spells the whole address wins over one that only contains it."""
+    found: list[str] = []
+    for segment in TEXT_BREAK.split(soup.get_text("\n")):
+        words = segment.split()
+        for start in range(len(words)):
+            for size in range(1, 5):
+                run = words[start:start + size]
+                if len(run) < size or not run[-1][:1].isupper():
+                    break
+                if not run[0][:1].isupper():
+                    break
+                name = " ".join(run).strip(".-")
+                if _names_host(name, label):
+                    found.append(name)
+    if not found:
+        return None
+    return min(found, key=lambda name: (_compact(name) != label, abs(len(_compact(name)) - len(label))))[:120]
+
+
+def _organization_names(soup: BeautifulSoup, host: str) -> list[str]:
+    """Names of organizations the site's structured data places on its own address, any page."""
+    names = []
+    for script in soup.find_all("script", attrs={"type": "application/ld+json"}):
+        try:
+            document = json.loads(script.get_text() or script.string or "")
+        except (TypeError, ValueError):
+            continue
+        entities = document.get("@graph", [document]) if isinstance(document, dict) else document
+        for entity in entities if isinstance(entities, list) else []:
+            if not isinstance(entity, dict) or not isinstance(entity.get("name"), str):
+                continue
+            types = entity.get("@type") or []
+            types = [types] if isinstance(types, str) else types
+            if not isinstance(types, list) or not STRUCTURED_TYPES.intersection(x for x in types if isinstance(x, str)):
+                continue
+            try:
+                website = urlsplit(str(entity.get("url") or ""))
+            except ValueError:
+                continue
+            if (website.hostname or "").lower().removeprefix("www.") == host:
+                names += _name_parts(_clean(entity["name"]))
+    return names
+
+
+def _logo_names(soup: BeautifulSoup) -> tuple[list[str], list[str]]:
+    names, with_tagline = [], []
+    for image in soup.find_all("img", alt=True)[:40]:
+        marker = " ".join(str(image.get(key) or "") for key in ("class", "src", "id")).casefold()
+        if "logo" in marker:
+            alt = _clean(str(image.get("alt") or ""))
+            candidates = with_tagline if NAME_SEPARATOR.search(alt) else names
+            candidates.extend(
+                name for name in _name_parts(alt)
+                if name.casefold() not in {"logo", "site logo", "company logo"}
+            )
+    return names, with_tagline
 
 
 def _address_text(address: dict | None) -> str | None:
