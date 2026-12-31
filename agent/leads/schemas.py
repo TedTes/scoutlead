@@ -5,6 +5,9 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
 from business_index.evidence import lead_evidence
+from leads.provenance import (
+    discovery_source_label, evidence_source_label, is_public_list_fact, public_list_name,
+)
 from source_providers.places_retirement import existing_place_id
 
 
@@ -233,6 +236,20 @@ class BuyerMatchEvidence(BaseModel):
     source: str | None = None
     source_url: str | None = None
     evidence_needed: str
+    key: str | None = None
+
+    @computed_field
+    @property
+    def source_label(self) -> str | None:
+        """What this finding was read from, in words: "Website", "Domain registration", a list's name."""
+        return evidence_source_label(self.source, key=self.key, label=self.label)
+
+
+class LeadListing(BaseModel):
+    """A public list the business is on, with the list's page."""
+
+    label: str
+    url: str | None = None
 
 
 class LeadRead(LeadCreate):
@@ -241,6 +258,8 @@ class LeadRead(LeadCreate):
     id: str
     google_place_id: str | None = None
     business_details_unavailable: bool = False
+    # The business's own phone, from the business record: a lead row doesn't store one.
+    contact_phone: str | None = None
     territory_id: str | None = None
     business_id: str | None = None
     audience_result_id: str | None = None
@@ -294,6 +313,23 @@ class LeadRead(LeadCreate):
             if isinstance(findings, list):
                 return [BuyerMatchEvidence.model_validate(finding) for finding in findings]
         return None
+
+    @computed_field
+    @property
+    def found_in(self) -> str | None:
+        """The source that discovered the business. None when the search matched a business ScoutLead
+        already had, so the app says it came from the business index."""
+        return discovery_source_label(self.raw_sources)
+
+    @computed_field
+    @property
+    def also_listed_in(self) -> list[LeadListing]:
+        """Public lists the business is on: evidence of fit, not where it was found."""
+        return [
+            LeadListing(label=public_list_name(finding.label), url=finding.source_url)
+            for finding in self.buyer_match or []
+            if finding.status == "verified" and is_public_list_fact(finding.key)
+        ]
 
 
 class WorkspaceLeadCounts(BaseModel):

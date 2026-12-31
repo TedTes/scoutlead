@@ -95,6 +95,73 @@ def test_product_switcher_scopes_businesses_before_deduplication() -> None:
         assert service.page(view="shortlisted").total == 1
 
 
+def test_a_search_lead_shows_the_phone_stored_on_its_business() -> None:
+    from db.models import BusinessModel
+
+    with _session_factory()() as session:
+        workspace = "user:first"
+        product = ProductRepository(session, workspace_id=workspace).create(_product("BookDesk", "source:bookdesk"))
+        campaign = CampaignRepository(session, workspace_id=workspace).create(
+            CampaignCreate(product_id=product.id, name="Photographers", max_leads=5))
+        lead = LeadRepository(session, workspace_id=workspace).create_from_search_result(
+            campaign.id, product.id, {"title": "Focus Photography", "url": "https://focus.example", "source": "seed"},
+        )
+        assert lead.business_id
+        session.get(BusinessModel, lead.business_id).phone = "+19056047224"
+        lead.shortlisted_at = utcnow()
+        session.commit()
+
+        [item] = WorkspaceLeadService(session, workspace_id=workspace).page(view="shortlisted").items
+        assert item.contact_phone == "+19056047224"
+
+
+@pytest.mark.parametrize("proof", ["structured_data", None])
+def test_an_updated_lead_comes_back_with_its_phone_and_where_it_was_found(proof: str | None) -> None:
+    from db.models import BusinessModel
+    from leads.schemas import LeadUpdate
+    from leads.workspace import lead_with_phone
+
+    with _session_factory()() as session:
+        workspace = "user:first"
+        product = ProductRepository(session, workspace_id=workspace).create(_product("BookDesk", "source:bookdesk"))
+        campaign = CampaignRepository(session, workspace_id=workspace).create(
+            CampaignCreate(product_id=product.id, name="Photographers", max_leads=5))
+        leads = LeadRepository(session, workspace_id=workspace)
+        lead = leads.create_from_search_result(campaign.id, product.id, {
+            "title": "Dave Abreu Photography", "url": "https://dave.example", "source": "configured_search",
+            "raw": {"business_proof": proof} if proof else {},
+            "buyer_match": [
+                {"label": "Listed in Professional Photographers Directory", "status": "verified", "value": True,
+                 "source": "public_list", "source_url": "https://list.example/photographers",
+                 "evidence_needed": "A row", "key": "public_list.photographers"},
+                {"label": "No online booking", "status": "verified", "value": False, "source": "company_website_signal",
+                 "source_url": "https://rdap.example/dave", "evidence_needed": "Website", "key": "online_booking_present"},
+            ],
+        })
+        session.get(BusinessModel, lead.business_id).phone = "+16472817979"
+        session.commit()
+
+        updated = lead_with_phone(session, leads.update(lead.id, LeadUpdate(shortlisted=True)))
+        assert updated.contact_phone == "+16472817979"
+        expected_label = "Public web search" if proof else None
+        assert updated.found_in == expected_label
+        assert updated.also_listed_in[0].label == "Professional Photographers Directory"
+        assert updated.also_listed_in[0].url == "https://list.example/photographers"
+        assert [finding.source_label for finding in updated.buyer_match] == [
+            "Professional Photographers Directory", "Website",
+        ]
+        refreshed = leads.sync_search_match(lead.id, {
+            "source": "domain_rdap",
+            "raw": {"match_origin": "business_index", "canonical_business_id": lead.business_id},
+        })
+        assert lead_with_phone(session, refreshed).found_in == expected_label
+        assert len(refreshed.raw_sources) == 2
+        original, indexed = refreshed.raw_sources
+        expected_provider = "configured_search" if proof else None
+        assert original["raw"].get("discovery_provider_id") == expected_provider
+        assert indexed["raw"].get("discovery_provider_id") == expected_provider
+
+
 def test_campaign_lead_and_message_reads_are_scoped_by_product_workspace() -> None:
     session_factory = _session_factory()
 

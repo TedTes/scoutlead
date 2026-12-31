@@ -11,6 +11,7 @@ from business_attributes.repository import BusinessAttributeRepository, attribut
 from business_attributes.eligibility import DEFAULT_MINIMUM_FACT_CONFIDENCE, fact_is_eligible
 from business_attributes.source_payloads import SOURCE_PAYLOAD_PREFIX
 from business_attributes.service import reconcile_business_attributes
+from business_evidence.families import DISCOVERY_PROVIDER_KEY, discovery_provider_id
 from business_index.eligibility import searchable_business_conditions, without_google_inventory
 from business_index.public_lists import is_recent_event
 from business_index.evidence import rank_key as evidence_rank, summarize as summarize_evidence
@@ -127,6 +128,7 @@ class BusinessIndexSearchService:
                 continue
             observations[observation.business_id].append(observation)
         latest_listings: dict[str, BusinessAttributeModel] = {}
+        first_discoveries: dict[str, tuple[datetime, str]] = {}
         for observation in self.session.scalars(
             select(BusinessAttributeModel)
             .where(
@@ -141,6 +143,10 @@ class BusinessIndexSearchService:
             if observation_is_quarantined(self.session, observation):
                 continue
             latest_listings.setdefault(observation.business_id, observation)
+            provider = discovery_provider_id(observation.source, observation.raw_payload or {})
+            first = first_discoveries.get(observation.business_id)
+            if provider and (first is None or observation.created_at < first[0]):
+                first_discoveries[observation.business_id] = (observation.created_at, provider)
 
         ranked: list[tuple[tuple, dict]] = []
         unresolved: list[tuple[tuple, dict]] = []
@@ -232,6 +238,8 @@ class BusinessIndexSearchService:
                     "confidence": membership.confidence,
                 },
             }
+            if discovery := first_discoveries.get(business.id):
+                raw[DISCOVERY_PROVIDER_KEY] = discovery[1]
             row = {
                 "title": business.display_name,
                 "url": business.website_url,

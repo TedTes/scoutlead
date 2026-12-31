@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from agents.embeddings import EmbeddingClient
 from business_attributes.repository import BusinessAttributeRepository, BusinessAttributeValue
 from business_attributes.source_payloads import SOURCE_PAYLOAD_PREFIX
+from business_evidence.families import DISCOVERY_PROVIDER_KEY, web_search_has_business_proof
 from business_index.evidence import order_from_inputs
 from business_index.public_lists import (
     LOOKUPS_PER_LEAD, MAX_SOURCES_PER_RUN, REUSE_DAYS, fact_for as list_fact_for, is_recent_event, list_row_key,
@@ -1502,6 +1503,10 @@ def _indexed_row(
         },
         "niche_id": niche_id,
     }
+    if task.provider_id == CONFIGURED_SEARCH_PROVIDER_ID:
+        raw.pop(DISCOVERY_PROVIDER_KEY, None)
+        if web_search_has_business_proof(raw):
+            raw[DISCOVERY_PROVIDER_KEY] = task.provider_id
     return {**result.model_dump(mode="json"), "source": task.provider_id, "raw": raw}
 
 

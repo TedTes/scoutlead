@@ -6,6 +6,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from agents.embeddings import EmbeddingClient
+from business_evidence.families import (
+    DISCOVERY_PROVIDER_KEY, lead_discovery_provider, web_search_has_business_proof,
+)
 from campaigns.schemas import LeadSeedInput
 from canonical.repository import CanonicalRepository
 from canonical.normalization import normalize_email
@@ -36,6 +39,7 @@ from leads.schemas import (
 )
 from shared.errors import ConflictError, NotFoundError
 from shared.utils import new_id, normalize_url, utcnow
+from source_providers.catalog import CONFIGURED_SEARCH_PROVIDER_ID
 from suppressions.repository import ContactSuppressionRepository, is_blocked_contact_policy
 
 
@@ -104,6 +108,15 @@ class LeadRepository:
         if existing:
             return ContactSuppressionRepository(self.session).apply_to_lead_model(existing)
 
+        source = result.get("provider_id") or result.get("source") or "search"
+        raw = result.get("raw")
+        raw = raw if isinstance(raw, dict) else {}
+        if source == CONFIGURED_SEARCH_PROVIDER_ID and raw.get("match_origin") != "business_index":
+            raw = dict(raw)
+            raw.pop(DISCOVERY_PROVIDER_KEY, None)
+            if web_search_has_business_proof(result):
+                raw[DISCOVERY_PROVIDER_KEY] = source
+            result = {**result, "raw": raw}
         canonical = CanonicalRepository(
             self.session,
             embedding=self.embedding,
@@ -113,7 +126,7 @@ class LeadRepository:
             contact_email=result.get("contact_email"),
             geography=result.get("geography"),
             description=result.get("snippet") or result.get("description"),
-            source=result.get("provider_id") or result.get("source") or "search",
+            source=source,
             raw=result,
         )
         model = LeadModel(
@@ -215,7 +228,12 @@ class LeadRepository:
     def sync_search_match(self, lead_id: str, result: dict[str, Any]) -> LeadModel:
         """Update the run-specific match state without changing canonical business facts."""
         model = self.get(lead_id)
-        business_id = (result.get("raw") or {}).get("canonical_business_id")
+        raw = result.get("raw") or {}
+        business_id = raw.get("canonical_business_id")
+        if business_id and business_id == model.business_id and not raw.get(DISCOVERY_PROVIDER_KEY):
+            provider = lead_discovery_provider(model.raw_sources)
+            if provider:
+                result = {**result, "raw": {**raw, DISCOVERY_PROVIDER_KEY: provider}}
         retained = [
             source
             for source in model.raw_sources or []

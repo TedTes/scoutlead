@@ -765,6 +765,38 @@ def test_explicit_present_website_contract_returns_current_present_website() -> 
         ]
 
 
+def test_indexed_match_keeps_web_discovery_when_a_later_check_supplies_the_listing() -> None:
+    with _session_factory()() as session:
+        niche = _add_painting_niche(session)
+        link = CanonicalRepository(session).upsert_from_discovery_result(
+            company_name="Beta Coatings",
+            website_url="https://website-painter.example",
+            geography="Toronto",
+            source="configured_search",
+            mapped_official_website=True,
+            raw={**_source_payload("active"), "business_proof": "site_contact"},
+        )
+        BusinessAttributeRepository(session).upsert(
+            link.business_id,
+            BusinessAttributeValue(
+                key=source_payload_attribute_key("domain_rdap"),
+                value="Beta Coatings",
+                observed_at=utcnow(),
+                source_provider="domain_rdap",
+            ),
+        )
+        rows = BusinessIndexSearchService(session).search(BusinessIndexSearch(
+            niche_id=niche.id,
+            market_key="toronto",
+            opportunity_type=OpportunityType.ANY,
+            evidence_fresh_after=utcnow() - timedelta(days=30),
+            result_count=10,
+        ))
+        row, = rows
+        assert row["source"] == "domain_rdap"
+        assert row["raw"]["discovery_provider_id"] == "configured_search"
+
+
 def test_unconfirmed_website_absence_is_unknown_not_rejected() -> None:
     session_factory = _session_factory()
     with session_factory() as session:

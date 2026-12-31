@@ -19,6 +19,8 @@ from leads.evaluation import (
 )
 from leads.schemas import LeadContactPolicyUpdate, LeadRead, LeadUpdate
 from leads.workspace import (
+    lead_with_phone,
+    leads_with_phones,
     WorkspaceLeadPage,
     WorkspaceLeadService,
     WorkspaceLeadSort,
@@ -37,7 +39,7 @@ router = APIRouter(tags=["leads"])
 @router.get("/campaigns/{campaign_id}/leads", response_model=list[LeadRead])
 def list_campaign_leads(campaign_id: str, session: DbSession, auth: CurrentAuth):
     CampaignRepository(session, workspace_id=auth.workspace_id).get(campaign_id)
-    return LeadRepository(session, workspace_id=auth.workspace_id).list_by_campaign(campaign_id)
+    return leads_with_phones(session, LeadRepository(session, workspace_id=auth.workspace_id).list_by_campaign(campaign_id))
 
 
 @router.post("/campaigns/{campaign_id}/leads/seeds", response_model=list[LeadRead])
@@ -49,7 +51,7 @@ def add_campaign_seed_leads(
 ):
     campaign = CampaignRepository(session, workspace_id=auth.workspace_id).get(campaign_id)
     leads = LeadRepository(session, workspace_id=auth.workspace_id)
-    return [leads.create_from_seed(campaign_id, campaign.product_id, seed) for seed in seeds]
+    return leads_with_phones(session, [leads.create_from_seed(campaign_id, campaign.product_id, seed) for seed in seeds])
 
 
 @router.get("/leads", response_model=WorkspaceLeadPage)
@@ -138,7 +140,7 @@ def start_evaluation_rejudge(data: RejudgeStart, session: DbSession, auth: Curre
 
 @router.get("/leads/{lead_id}", response_model=LeadRead)
 def get_lead(lead_id: str, session: DbSession, auth: CurrentAuth):
-    return LeadRepository(session, workspace_id=auth.workspace_id).get(lead_id)
+    return lead_with_phone(session, LeadRepository(session, workspace_id=auth.workspace_id).get(lead_id))
 
 
 @router.patch("/leads/{lead_id}", response_model=LeadRead)
@@ -161,7 +163,7 @@ def update_lead(lead_id: str, update: LeadUpdate, session: DbSession, auth: Curr
             ),
         )
     enqueue_refill_if_depleted(session, lead.territory_id)
-    return lead
+    return lead_with_phone(session, lead)
 
 
 @router.patch("/leads/{lead_id}/contact-policy", response_model=LeadRead)
@@ -171,7 +173,9 @@ def update_lead_contact_policy(
     session: DbSession,
     auth: CurrentAuth,
 ):
-    return LeadRepository(session, workspace_id=auth.workspace_id).update_contact_policy(lead_id, update)
+    return lead_with_phone(
+        session, LeadRepository(session, workspace_id=auth.workspace_id).update_contact_policy(lead_id, update),
+    )
 
 
 @router.post("/leads/{lead_id}/qualify", response_model=LeadRead)
@@ -182,11 +186,11 @@ def qualify_lead(
     auth: CurrentAuth,
 ):
     LeadRepository(session, workspace_id=auth.workspace_id).get(lead_id)
-    return LeadQualificationService(
+    return lead_with_phone(session, LeadQualificationService(
         session=session,
         llm=services.llm,
         workspace_id=auth.workspace_id,
-    ).qualify(lead_id)
+    ).qualify(lead_id))
 
 
 @router.post("/leads/{lead_id}/approach", response_model=LeadRead)
@@ -196,8 +200,8 @@ def generate_lead_approach(
     services: Annotated[AppServices, Depends(get_services)],
     auth: CurrentAuth,
 ):
-    return LeadApproachService(
+    return lead_with_phone(session, LeadApproachService(
         session=session,
         llm=services.llm,
         workspace_id=auth.workspace_id,
-    ).generate(lead_id)
+    ).generate(lead_id))

@@ -6,6 +6,7 @@ from business_index.refresh import (
     _audit_candidate_priority,
     _canonical_contact_email,
     _canonical_website_url,
+    _indexed_row,
     _observation_has_website,
     _round_robin_unique,
 )
@@ -33,7 +34,7 @@ from leads.repository import LeadRepository
 from run_diagnostics.service import build_run_diagnostics
 from seeding.service import BusinessSeedService
 from shared.utils import utcnow
-from source_requests.schemas import SourceRequestCreate
+from source_requests.schemas import SourceRequestCreate, SourceTask
 from source_requests.service import SourceRequestService
 from territories.opportunity_audit import BusinessOpportunityAuditor
 from tests.test_business_seeding import painting_seed
@@ -191,6 +192,25 @@ def test_only_structured_business_sources_set_canonical_contact_email() -> None:
     assert _canonical_contact_email(
         "hello@shop.example", provider_id="configured_search", raw={"business_proof": "site_contact"},
     ) == "hello@shop.example"
+
+
+def test_web_search_index_only_records_discovery_after_site_screening() -> None:
+    task = SourceTask(
+        provider_id="configured_search",
+        query="photography Toronto",
+        max_results=5,
+        reason="Discover photographers",
+    )
+    for proof in ("site_contact", None):
+        row = _indexed_row(
+            {"title": "Studio", "url": "https://studio.example", "raw": {"business_proof": proof}},
+            task=task,
+            segment_id="segment",
+            niche_id="niche",
+            market_label="Toronto",
+            fetched_at=utcnow(),
+        )
+        assert row["raw"].get("discovery_provider_id") == ("configured_search" if proof else None)
 
 
 def test_shared_segment_survives_product_deletion_and_keeps_first_source_plan() -> None:

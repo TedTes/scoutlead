@@ -507,6 +507,9 @@ class WorkspaceLeadService:
                     select(LeadModel).where(LeadModel.id.in_(remaining_lead_ids))
                 )
             )
+        lead_phones = business_phones(
+            self.session, {leads[lead_id].business_id for lead_id in legacy_lead_ids if lead_id in leads},
+        )
         contacted_ids = [lead.id for lead in leads.values() if lead.last_contacted_at]
         last_touches = {}
         visited = set()
@@ -570,7 +573,9 @@ class WorkspaceLeadService:
                     preloaded=True,
                 ).model_dump()
             else:
-                item = LeadRead.model_validate(leads[candidate.model_id]).model_dump()
+                lead = leads[candidate.model_id]
+                item = LeadRead.model_validate(lead).model_dump()
+                item["contact_phone"] = lead_phones.get(lead.business_id or "")
             item["shortlisted_at"] = candidate.shortlisted_at
             item["last_contacted_at"] = candidate.contacted_at
             item["audience_result_id"] = candidate.audience_result_id
@@ -885,3 +890,29 @@ class WorkspaceLeadService:
             dismissed=sum(item.dismissed for item in candidates),
             all=len(candidates),
         )
+
+
+def business_phones(session: Session, business_ids: set[str | None]) -> dict[str, str]:
+    """The stored phone of each business, for leads that point at one."""
+    ids = {business_id for business_id in business_ids if business_id}
+    if not ids:
+        return {}
+    rows = session.execute(
+        select(BusinessModel.id, BusinessModel.phone).where(BusinessModel.id.in_(ids), BusinessModel.phone.is_not(None))
+    )
+    return {row.id: row.phone.strip() for row in rows if row.phone and row.phone.strip()}
+
+
+def leads_with_phones(session: Session, leads: list) -> list[LeadRead]:
+    """Leads as the app reads them, each with its business's stored phone. Every endpoint that returns
+    a lead goes through here, so an update never comes back without the phone a read showed."""
+    reads = [lead if isinstance(lead, LeadRead) else LeadRead.model_validate(lead) for lead in leads]
+    phones = business_phones(session, {read.business_id for read in reads})
+    return [
+        read.model_copy(update={"contact_phone": phones.get(read.business_id or "") or read.contact_phone})
+        for read in reads
+    ]
+
+
+def lead_with_phone(session: Session, lead) -> LeadRead:
+    return leads_with_phones(session, [lead])[0]
